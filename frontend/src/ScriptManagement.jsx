@@ -1,9 +1,13 @@
-import { useState } from 'react'
-import { FileText, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { FileText, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
+import { ExtractAssets } from './ExtractAssets'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
+import { ScriptAssets } from './ScriptAssets'
+import { assetExtractionCompleteEvent, trackAssetExtractionJobs } from './AssetExtractionMonitor'
 
 export function ScriptManagement() {
   const { project, user } = useOutletContext()
@@ -15,6 +19,7 @@ export function ScriptManagement() {
   const [checkedIds, setCheckedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [startingExtractions, setStartingExtractions] = useState(false)
   const [error, setError] = useState('')
   const scripts = useResource(user, query ? `${route}?q=${encodeURIComponent(query)}` : route)
   const results = scripts.data ?? []
@@ -24,6 +29,15 @@ export function ScriptManagement() {
   const targets = selecting ? checked : viewed ? [viewed] : []
   const scriptRoute = viewed ? `${route}/${encodeURIComponent(viewed.id)}` : null
   const detail = useResource(user, scriptRoute)
+  const scriptAssets = useResource(user, scriptRoute ? `${scriptRoute}/assets` : null)
+
+  useEffect(() => {
+    function refreshLinkedAssets(event) {
+      if (event.detail.projectId === project.id && event.detail.scriptId === viewed?.id) scriptAssets.reload()
+    }
+    window.addEventListener(assetExtractionCompleteEvent, refreshLinkedAssets)
+    return () => window.removeEventListener(assetExtractionCompleteEvent, refreshLinkedAssets)
+  }, [project.id, viewed?.id])
   const deleting = dialog?.type === 'delete'
   const editing = dialog?.type === 'edit'
   const dialogTitle = deleting ? 'Delete scripts' : editing ? 'Edit script' : 'Add script'
@@ -75,6 +89,27 @@ export function ScriptManagement() {
     })
   }
 
+  async function extractSelected() {
+    if (!checked.length || startingExtractions) return
+    setStartingExtractions(true)
+    try {
+      const { jobs } = await api(user, `${route}/bulk-extract-assets`, {
+        method: 'POST',
+        body: { ids: checked.map(({ id }) => id) },
+      })
+      trackAssetExtractionJobs(user.uid, project.id, jobs)
+      toast.success(`Asset extraction started for ${jobs.length} script${jobs.length === 1 ? '' : 's'}`, {
+        description: 'You can keep working while they run.',
+      })
+      setCheckedIds(new Set())
+      setSelecting(false)
+    } catch (error) {
+      toast.error('Could not start asset extraction', { description: error.message })
+    } finally {
+      setStartingExtractions(false)
+    }
+  }
+
   async function submit(event) {
     event.preventDefault()
     const body = deleting ? undefined : Object.fromEntries(new FormData(event.currentTarget))
@@ -120,6 +155,11 @@ export function ScriptManagement() {
           </form>
           {project.canEdit && (
             <>
+              {selecting && checked.length > 0 && (
+                <button className="button button-outline" type="button" disabled={startingExtractions} onClick={extractSelected}>
+                  <Sparkles size={17} aria-hidden="true" /> {startingExtractions ? 'Starting…' : `Extract assets (${checked.length})`}
+                </button>
+              )}
               <button className="button button-outline" type="button" disabled={!targets.length} onClick={() => openDialog('delete')}>
                 <Trash2 size={17} aria-hidden="true" /> {targets.length > 1 ? `Delete (${targets.length})` : 'Delete'}
               </button>
@@ -166,11 +206,14 @@ export function ScriptManagement() {
               <strong>{viewed?.scriptNumber ?? '—'}</strong>
             </div>
             {project.canEdit && viewed && detail.data && (
-              <button className="button button-outline script-edit-button" type="button"
-                aria-label="Edit script" title="Edit script" onClick={() => openDialog('edit')}>
-                <Pencil size={16} aria-hidden="true" />
-                <span>Edit</span>
-              </button>
+              <div className="script-reader-actions">
+                <button className="button button-outline script-edit-button" type="button"
+                  aria-label="Edit script" title="Edit script" onClick={() => openDialog('edit')}>
+                  <Pencil size={16} aria-hidden="true" />
+                  <span>Edit</span>
+                </button>
+                <ExtractAssets user={user} script={detail.data} scriptRoute={scriptRoute} projectId={project.id} />
+              </div>
             )}
           </div>
           <div className="script-reader-body">
@@ -182,6 +225,8 @@ export function ScriptManagement() {
               <div className="script-reader-empty"><FileText size={26} aria-hidden="true" /><p>{query ? 'Try a different search.' : 'Scripts appear here when added.'}</p></div>
             )}
           </div>
+          {viewed && detail.data && <ScriptAssets user={user} project={project} script={detail.data}
+            scriptRoute={scriptRoute} assets={scriptAssets} />}
         </section>
       </div>
       {dialog && (

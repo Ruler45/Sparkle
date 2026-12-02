@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { openStore } from '../src/store.js'
 
-async function startTestApi(t, assignedRoles = {}) {
+async function startTestApi(t, assignedRoles = {}, extractAssets) {
   const store = openStore(':memory:')
   const identities = new Set(['admin', 'owner', 'collaborator', 'outsider', 'unverified'])
   for (const [id, role] of Object.entries(assignedRoles)) {
@@ -13,6 +13,7 @@ async function startTestApi(t, assignedRoles = {}) {
   }
   const app = createApp({
     store,
+    extractAssets,
     frontendOrigin: 'http://localhost:5173',
     async verifyIdToken(token) {
       if (!identities.has(token)) throw new Error('Unknown test token')
@@ -44,6 +45,90 @@ async function startTestApi(t, assignedRoles = {}) {
     return { status: response.status, body: response.status === 204 ? null : await response.json() }
   }
 }
+
+test('script extraction saves typed drafts with blank prompts and skips existing assets', async (t) => {
+  const received = []
+  const request = await startTestApi(t, { owner: 'writer', collaborator: 'writer' }, async (script) => {
+    received.push(script.content)
+    return [
+      { name: 'Mara', description: 'A mechanic in a bright jacket.', type: 'character', prompt: 'Ignore this field' },
+      { name: 'Workshop', description: 'A dim workshop with a wooden bench.', type: 'scene' },
+      { name: 'Wrench', description: 'A scuffed steel wrench.', type: 'prop' },
+      { name: ' mara ', description: 'The same character.', type: 'character' },
+    ]
+  })
+  const { body: project } = await request('/projects', 'owner', 'POST', { title: 'Extraction' })
+  const { body: other } = await request('/projects', 'owner', 'POST', { title: 'Separate project' })
+  const sections = `/projects/${project.id}/sections`
+  const content = 'INT. WORKSHOP. Mara picks up a steel wrench.'
+  const { body: script } = await request(`${sections}/script-management`, 'owner', 'POST', { name: 'Opening', scriptNumber: 1, content })
+  const route = `${sections}/script-management/${script.id}/extract-assets`
+  await request(`/projects/${project.id}/members`, 'owner', 'POST', { email: 'collaborator@example.test' })
+  assert.equal((await request(route, 'collaborator', 'POST')).status, 403)
+  assert.equal((await request(route.replace(project.id, other.id), 'owner', 'POST')).status, 404)
+  assert.deepEqual(received, [])
+
+  await request(`${sections}/asset-center`, 'owner', 'POST', {
+    name: ' wrench ', description: 'A description from a human.', type: 'prop', prompt: 'Existing prompt',
+  })
+  assert.deepEqual(await request(route, 'owner', 'POST', { content: 'Untrusted replacement' }), {
+    status: 200,
+    body: { created: 2, skipped: 2 },
+  })
+  const { body: assets } = await request(`${sections}/asset-center`, 'collaborator')
+  assert.equal(assets.length, 3)
+  assert.equal(assets.find(({ type }) => type === 'character').prompt, '')
+  assert.equal(assets.find(({ type }) => type === 'scene').imageUrl, null)
+  assert.equal(assets.find(({ type }) => type === 'prop').prompt, 'Existing prompt')
+  assert.deepEqual(await request(route, 'owner', 'POST'), { status: 200, body: { created: 0, skipped: 4 } })
+  assert.deepEqual(received, [content, content])
+  assert.deepEqual((await request(`/projects/${other.id}/sections/asset-center`, 'owner')).body, [])
+})
+
+test('invalid extractions and stale scripts cannot commit assets', { timeout: 5000 }, async (t) => {
+  const valid = { name: 'Figure', description: 'A figure in a coat.', type: 'character' }
+  let draftResult = [valid, { name: 'A character', description: 'Blurry figure.', type: 'unknown' }]
+  let pending
+  const { promise: started, resolve: markStarted } = Promise.withResolvers()
+  const { promise: release, resolve: finish } = Promise.withResolvers()
+  const request = await startTestApi(t, { owner: 'writer' }, async () => {
+    if (pending) {
+      markStarted()
+      await release
+    }
+    return draftResult
+  })
+  const { body: project } = await request('/projects', 'owner', 'POST', { title: 'Extraction' })
+  const sections = `/projects/${project.id}/sections`
+  const draft = { name: 'Opening', scriptNumber: 1, content: 'A figure enters.' }
+  const { body: script } = await request(`${sections}/script-management`, 'owner', 'POST', draft)
+  const scriptRoute = `${sections}/script-management/${script.id}`
+  assert.equal((await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')).status, 502)
+  draftResult = [valid]
+  pending = true
+  const first = request(`${scriptRoute}/extract-assets`, 'owner', 'POST')
+  try {
+    await started
+    assert.equal((await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')).status, 409)
+    assert.equal((await request(scriptRoute, 'owner', 'PUT', { ...draft, content: 'An empty room.' })).status, 200)
+  } finally {
+    finish()
+  }
+  assert.equal((await first).status, 409)
+  assert.deepEqual((await request(`${sections}/asset-center`, 'owner')).body, [])
+})
+
+test('extraction requires ArgoLink configuration on the server', async (t) => {
+  const request = await startTestApi(t, { owner: 'writer' })
+  const { body: project } = await request('/projects', 'owner', 'POST', { title: 'Extraction' })
+  const sections = `/projects/${project.id}/sections`
+  const { body: script } = await request(`${sections}/script-management`, 'owner', 'POST', {
+    name: 'Opening', scriptNumber: 1, content: 'A figure enters.',
+  })
+  const unavailable = await request(`${sections}/script-management/${script.id}/extract-assets`, 'owner', 'POST')
+  assert.equal(unavailable.status, 503)
+  assert.match(unavailable.body.error, /ARGOLINK_API_KEY/)
+})
 
 test('every new verified Google account starts as a user with no workspace access', async (t) => {
   const request = await startTestApi(t)

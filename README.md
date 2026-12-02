@@ -45,6 +45,10 @@ Overview remains the project’s home page. Script Management stores a script na
 
 Asset Center stores image drafts for characters, props, and scenes. Each draft has a UUID, name, description, type, and optional prompt. The asset table reserves a CDN provider, storage key, and image URL for generated images. Generation controls become available when an agent and image storage are connected. Schema version 5 preserves earlier file links in `legacy_project_asset_links`.
 
+In Script Management, select a script and choose **Extract assets**. The workflow sends its saved title and text to ArgoLink, then saves the returned characters, scenes, and props with short descriptions and blank prompts. It skips assets with a matching type and name.
+
+Set `ARGOLINK_API_KEY` in the backend’s ignored `.env` and restart the API to enable extraction. The default OpenAI model is `gpt-5.6-luna`. Use `ARGOLINK_MODEL` to select another compatible GPT model. [ArgoLink integration guide](https://argolink.io/en/docs)
+
 The SQLite adapter applies versioned migrations for `project_scripts`, `project_assets`, and `project_video_productions`. Each table has a UUID primary key, project and creator foreign keys, and an index for listing records by project. Project deletion cascades to its records. The tables store timestamps in UTC. Schema version 3 maps existing script titles and summaries to names and content. Version 4 preserves previously displayed script numbers and stores the base and suffix as separate integers. Keep the API’s displayed script number as a string and preserve atomic suffix allocation when implementing the PostgreSQL adapter.
 
 To switch to PostgreSQL, implement the awaited store methods in a PostgreSQL adapter and run an equivalent schema migration. Map project and record IDs to `uuid`, keep Firebase user IDs as text, and map timestamp columns to `timestamptz`. Keep the API response shape and UTC ISO timestamp serialization at the adapter boundary. [PostgreSQL constraints](https://www.postgresql.org/docs/current/ddl-constraints.html)

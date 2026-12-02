@@ -31,19 +31,19 @@ export default function AssetCenter() {
   const [searchText, setSearchText] = useState('')
   const [query, setQuery] = useState('')
   const [type, setType] = useState('')
-  const [needPrompt, setNeedPrompt] = useState(false)
-  const [needImage, setNeedImage] = useState(false)
+  const [status, setStatus] = useState('')
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const results = (assets.data ?? []).filter((asset) => (
     (!type || asset.type === type) &&
-    (!needPrompt || !asset.prompt) &&
-    (!needImage || !asset.imageUrl) &&
+    (!status || (status === 'need-prompt' && !asset.prompt && !asset.imageUrl) ||
+      (status === 'need-image' && Boolean(asset.prompt) && !asset.imageUrl)) &&
     (!query || [asset.name, asset.description, asset.prompt].some((value) => value.toLowerCase().includes(query)))
   ))
   const selected = results.filter((asset) => selectedIds.has(asset.id))
+  const allSelected = results.length > 0 && results.every((asset) => selectedIds.has(asset.id))
   const deleting = dialog?.type === 'delete'
   const asset = dialog?.asset
   const viewing = Boolean(asset) && !project.canEdit
@@ -83,8 +83,7 @@ export default function AssetCenter() {
         setType(fields.type)
         setQuery('')
         setSearchText('')
-        setNeedPrompt(false)
-        setNeedImage(false)
+        setStatus('')
       }
       setSelectedIds(new Set())
       setDialog(null)
@@ -109,6 +108,10 @@ export default function AssetCenter() {
           </form>
           {project.canEdit && (
             <>
+              <button className="button button-outline" type="button" disabled={!results.length}
+                onClick={() => setSelectedIds(allSelected ? new Set() : new Set(results.map(({ id }) => id)))}>
+                {allSelected ? 'Deselect all' : 'Select all'}
+              </button>
               <button className="button button-outline" type="button" disabled={!selected.length}
                 onClick={() => openDialog({ type: 'delete', selection: selected })}>
                 <Trash2 size={17} aria-hidden="true" /> {selected.length ? `Delete (${selected.length})` : 'Delete'}
@@ -123,15 +126,19 @@ export default function AssetCenter() {
       <div className="surface asset-board">
         <div className="asset-board-tools">
           <div className="asset-filters">
-            <div className="filter-list asset-types" role="group" aria-label="Asset type">
-              {[{ value: '', label: 'All' }, ...assetTypes].map((item) => (
-                <button key={item.value} type="button" aria-pressed={type === item.value} onClick={() => setType(item.value)}>{item.label}</button>
-              ))}
-            </div>
-            <div className="asset-status-filters" role="group" aria-label="Missing asset fields">
-              <button className="button button-outline" type="button" aria-pressed={needPrompt} onClick={() => setNeedPrompt(!needPrompt)}>Need prompt</button>
-              <button className="button button-outline" type="button" aria-pressed={needImage} onClick={() => setNeedImage(!needImage)}>Need image</button>
-            </div>
+            <label className="asset-filter">Type
+              <select aria-label="Filter by type" value={type} onChange={(event) => setType(event.target.value)}>
+                <option value="">All types</option>
+                {assetTypes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </select>
+            </label>
+            <label className="asset-filter">Status
+              <select aria-label="Filter by asset status" value={status} onChange={(event) => setStatus(event.target.value)}>
+                <option value="">All assets</option>
+                <option value="need-prompt">Need prompt</option>
+                <option value="need-image">Need image</option>
+              </select>
+            </label>
           </div>
           {project.canEdit && (
             <div className="asset-generation" title="Available when generation is connected">

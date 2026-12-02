@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { createApp } from './app.js'
+import { createArgoLinkAssetExtractor } from './asset-extraction.js'
 import { openWorkspaceStore } from './store.js'
 
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
@@ -13,6 +14,10 @@ const app = createApp({
   store: await openWorkspaceStore(),
   verifyIdToken: (token) => auth.verifyIdToken(token),
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
+  extractAssets: createArgoLinkAssetExtractor({
+    apiKey: process.env.ARGOLINK_API_KEY,
+    model: process.env.ARGOLINK_MODEL?.trim() || undefined,
+  }),
 })
 const port = Number(process.env.PORT || 3001)
 const host = process.env.HOST || 'localhost'

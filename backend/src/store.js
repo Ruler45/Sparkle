@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createAssetStore, imageAssetSchema } from './asset-store.js'
+import { createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
+import { canEditProject, workspaceRoles } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
 
@@ -96,6 +97,7 @@ export function openStore(path) {
   migrate(db, 3, () => db.exec(scriptSchema))
   migrate(db, 4, () => db.exec(scriptNumberSchema))
   migrate(db, 5, () => db.exec(imageAssetSchema))
+  migrate(db, 6, () => db.exec(scriptAssetSchema))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
@@ -143,10 +145,32 @@ export function openStore(path) {
   const getUser = db.prepare('SELECT * FROM users WHERE id = ?')
   const setRole = db.prepare('UPDATE users SET role = ? WHERE id = ? RETURNING *')
 
+  const assets = createAssetStore(db)
+  const scripts = createScriptStore(db)
+
   return {
-    ...createAssetStore(db),
+    ...assets,
     ...createProjectSectionStore(db),
-    ...createScriptStore(db),
+    ...scripts,
+    saveExtractedAssets(projectId, userId, source, drafts) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const user = getUser.get(userId)
+        const project = getProject.get(projectId, userId, userId)
+        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) {
+          return { status: 'access-changed' }
+        }
+        const current = scripts.getScript(projectId, source.id)
+        if (!current || current.name !== source.name || current.content !== source.content) {
+          return { status: 'script-changed' }
+        }
+        const result = assets.createMissingAssets(projectId, userId, source.id, drafts)
+        db.exec('COMMIT')
+        return { status: 'saved', ...result }
+      } finally {
+        if (db.isTransaction) db.exec('ROLLBACK')
+      }
+    },
     close: () => db.close(),
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
     listProjects: (userId) => listProjects.all(userId, userId),

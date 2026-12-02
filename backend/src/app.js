@@ -1,7 +1,9 @@
 import cors from 'cors'
+import { randomUUID } from 'node:crypto'
 import express from 'express'
+import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
+import { canEditProject, workspaceRoles } from './project-access.js'
 
-const workspaceRoles = new Set(['admin', 'producer', 'writer'])
 const roles = new Set(['user', ...workspaceRoles])
 const formats = new Set(['Feature film', 'Short film', 'Series', 'Documentary', 'Other'])
 const statuses = new Set(['Development', 'Pre-production', 'Production', 'Post-production', 'Complete'])
@@ -77,6 +79,21 @@ function readSelection(body, itemName) {
   return ids
 }
 
+function readExtractedAssets(values) {
+  const invalid = () => new HttpError(502, 'ArgoLink returned an invalid asset list. No assets were saved.')
+  if (!Array.isArray(values) || values.length > maxExtractedAssets) throw invalid()
+  return values.map((entry) => {
+    if (typeof entry?.description !== 'string' || entry.description.trim().length > maxExtractedDescription) {
+      throw invalid()
+    }
+    try {
+      return readAsset({ ...entry, prompt: '' })
+    } catch {
+      throw invalid()
+    }
+  })
+}
+
 function readScript(body) {
   const name = typeof body?.name === 'string' ? body.name.trim() : ''
   if (!name || name.length > 120 || name.includes('\0')) {
@@ -100,13 +117,17 @@ function withAccess(project, user) {
   return {
     ...project,
     access: owned ? 'owned' : 'shared',
-    canEdit: owned || user.role === 'admin' || user.role === 'producer',
+    canEdit: canEditProject(project, user),
     canShare: owned,
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets }) {
   const app = express()
+  const activeExtractions = new Map()
+  const extractionJobs = new Map()
+  const extractionQueue = []
+  let processingExtractions = false
   const json = express.json({ limit: '16kb' })
   const scriptJson = express.json({ limit: '2mb' })
   app.disable('x-powered-by')
@@ -177,6 +198,94 @@ export function createApp({ store, verifyIdToken, frontendOrigin }) {
     next()
   }
 
+  function publicExtractionJob(job) {
+    return {
+      id: job.id,
+      scriptId: job.scriptId,
+      scriptName: job.scriptName,
+      status: job.status,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      result: job.result,
+      error: job.error,
+    }
+  }
+
+  async function processExtractionQueue() {
+    if (processingExtractions) return
+    processingExtractions = true
+    try {
+      while (extractionQueue.length) {
+        const job = extractionQueue.shift()
+        job.status = 'running'
+        job.startedAt = new Date().toISOString()
+        try {
+          const drafts = readExtractedAssets(await extractAssets(job.script))
+          const result = await store.saveExtractedAssets(job.projectId, job.userId, job.script, drafts)
+          if (result.status === 'access-changed') {
+            throw new HttpError(403, 'Your project editing access changed. No assets were saved.')
+          }
+          if (result.status === 'script-changed') {
+            throw new HttpError(409, 'The script changed during extraction. Run extraction on the updated script.')
+          }
+          job.result = { created: result.created, skipped: result.skipped }
+          job.status = 'completed'
+        } catch (error) {
+          if (!(error instanceof HttpError) && !(error instanceof AssetExtractionError)) {
+            console.error('Asset extraction job failed:', error)
+          }
+          job.error = error instanceof HttpError || error instanceof AssetExtractionError
+            ? error.message
+            : 'Asset extraction failed. Try again.'
+          job.status = 'failed'
+        } finally {
+          job.completedAt = new Date().toISOString()
+          activeExtractions.delete(job.scriptId)
+        }
+      }
+    } finally {
+      processingExtractions = false
+    }
+  }
+
+  function enqueueAssetExtractions(projectId, userId, scriptsToExtract) {
+    if (!extractAssets) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use asset extraction.')
+    if (scriptsToExtract.some((script) => !script.content.trim())) {
+      throw new HttpError(422, 'Every selected script needs content before extracting assets.')
+    }
+    if (scriptsToExtract.some((script) => activeExtractions.has(script.id))) {
+      throw new HttpError(409, 'One or more selected scripts are already queued for asset extraction.')
+    }
+
+    const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
+    for (const [id, job] of extractionJobs) {
+      if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) extractionJobs.delete(id)
+    }
+
+    const jobs = scriptsToExtract.map((script) => ({
+      id: randomUUID(),
+      projectId,
+      userId,
+      scriptId: script.id,
+      scriptName: script.name,
+      script,
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+      startedAt: null,
+      completedAt: null,
+      result: null,
+      error: null,
+    }))
+    for (const job of jobs) {
+      extractionJobs.set(job.id, job)
+      activeExtractions.set(job.scriptId, job.id)
+      extractionQueue.push(job)
+    }
+    setImmediate(() => { void processExtractionQueue() })
+    return jobs
+  }
+
   app.patch('/api/projects/:projectId', requireEditor, json, async (req, res) => {
     const values = readProject(req.body, req.project)
     const project = await store.updateProject(req.project.id, req.user.id, values)
@@ -212,6 +321,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin }) {
   })
 
   const scripts = '/api/projects/:projectId/sections/script-management'
+  const assetJson = express.json({ limit: '80kb' })
 
   app.get(scripts, async (req, res) => {
     const query = req.query.q ?? ''
@@ -234,10 +344,47 @@ export function createApp({ store, verifyIdToken, frontendOrigin }) {
     res.status(204).end()
   })
 
+  app.post(`${scripts}/bulk-extract-assets`, requireEditor, json, async (req, res) => {
+    const ids = readSelection(req.body, 'scripts')
+    if (ids.length > 100) throw new HttpError(400, 'Select 100 scripts or fewer at a time.')
+    const selectedScripts = ids.map((id) => store.getScript(req.project.id, id))
+    if (selectedScripts.some((script) => !script)) throw new HttpError(404, 'Some selected scripts are unavailable.')
+    const jobs = enqueueAssetExtractions(req.project.id, req.user.id, selectedScripts)
+    res.status(202).json({ jobs: jobs.map(publicExtractionJob) })
+  })
+
   app.get(`${scripts}/:scriptId`, async (req, res) => {
     const script = await store.getScript(req.project.id, req.params.scriptId)
     if (!script) throw new HttpError(404, 'Script not found.')
     res.json(script)
+  })
+
+  app.get(`${scripts}/:scriptId/assets`, async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    res.json(await store.listScriptAssets(req.project.id, script.id))
+  })
+
+  app.get(`${scripts}/extractions/:jobId`, async (req, res) => {
+    const job = extractionJobs.get(req.params.jobId)
+    if (!job || job.projectId !== req.project.id || job.userId !== req.user.id) {
+      throw new HttpError(404, 'Asset extraction job not found.')
+    }
+    res.json(publicExtractionJob(job))
+  })
+
+  app.post(`${scripts}/:scriptId/assets`, requireEditor, assetJson, async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const result = await store.createAssetForScript(req.project.id, req.user.id, script.id, readAsset(req.body))
+    res.status(result.created ? 201 : 200).json({ ...result.asset, created: result.created })
+  })
+
+  app.post(`${scripts}/:scriptId/extract-assets`, requireEditor, async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const [job] = enqueueAssetExtractions(req.project.id, req.user.id, [script])
+    res.status(202).json({ job: publicExtractionJob(job) })
   })
 
   app.put(`${scripts}/:scriptId`, requireEditor, scriptJson, async (req, res) => {
@@ -253,7 +400,6 @@ export function createApp({ store, verifyIdToken, frontendOrigin }) {
   })
 
   const assets = '/api/projects/:projectId/sections/asset-center'
-  const assetJson = express.json({ limit: '80kb' })
 
   app.get(assets, async (req, res) => {
     res.json(await store.listAssets(req.project.id))
@@ -313,7 +459,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin }) {
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error)
-    if (error instanceof HttpError) return res.status(error.status).json({ error: error.message })
+    if (error instanceof HttpError || error instanceof AssetExtractionError) {
+      return res.status(error.status).json({ error: error.message })
+    }
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' })
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request body is too large.' })
     console.error(error)
