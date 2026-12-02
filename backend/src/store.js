@@ -1,0 +1,172 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { createAssetStore, imageAssetSchema } from './asset-store.js'
+import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
+import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
+
+const userColumns = `
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'producer', 'writer'))
+`
+
+function migrate(db, version, apply) {
+  const readVersion = db.prepare('PRAGMA user_version')
+  if (readVersion.get().user_version >= version) return
+
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    if (readVersion.get().user_version < version) {
+      apply()
+      db.exec(`PRAGMA user_version = ${version}`)
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+function migrateUsers(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version >= 1) return
+  db.exec('PRAGMA foreign_keys = OFF')
+  try {
+    migrate(db, 1, () => {
+      const hasUsers = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'users'").get()
+      if (hasUsers) {
+        db.exec(`
+          CREATE TABLE users_new (${userColumns});
+          INSERT INTO users_new (id, email, name, role) SELECT id, email, name, role FROM users;
+          DROP TABLE users;
+          ALTER TABLE users_new RENAME TO users;
+          CREATE INDEX users_email ON users(email);
+        `)
+        if (db.prepare('PRAGMA foreign_key_check').get()) {
+          throw new Error('Could not migrate users because the workspace has invalid references.')
+        }
+      } else {
+        db.exec(`CREATE TABLE users (${userColumns})`)
+      }
+    })
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON')
+  }
+}
+
+export function openWorkspaceStore() {
+  const path = resolve(process.env.DATABASE_PATH || './data/kronicle.sqlite')
+  mkdirSync(dirname(path), { recursive: true })
+  return openStore(path)
+}
+
+export function openStore(path) {
+  const db = new DatabaseSync(path)
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+  `)
+  migrateUsers(db)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL REFERENCES users(id),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      format TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS project_members (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      PRIMARY KEY (project_id, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS projects_owner ON projects(owner_id);
+    CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
+  `)
+  migrate(db, 2, () => db.exec(projectSectionSchema))
+  migrate(db, 3, () => db.exec(scriptSchema))
+  migrate(db, 4, () => db.exec(scriptNumberSchema))
+  migrate(db, 5, () => db.exec(imageAssetSchema))
+
+  const projectFields = `
+    p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
+    p.title, p.description, p.format, p.status,
+    p.created_at AS "createdAt", p.updated_at AS "updatedAt"
+  `
+  const upsertUser = db.prepare(`
+    INSERT INTO users (id, email, name) VALUES (?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET email = excluded.email, name = excluded.name
+    RETURNING *
+  `)
+  const listProjects = db.prepare(`
+    SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id
+    WHERE p.owner_id = ? OR EXISTS (
+      SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?
+    )
+    ORDER BY p.updated_at DESC, p.id
+  `)
+  const getProject = db.prepare(`
+    SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id
+    WHERE p.id = ? AND (p.owner_id = ? OR EXISTS (
+      SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?
+    ))
+  `)
+  const insertProject = db.prepare(`
+    INSERT INTO projects (id, owner_id, title, description, format, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  const updateProject = db.prepare(`
+    UPDATE projects SET title = ?, description = ?, format = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `)
+  const listMembers = db.prepare(`
+    SELECT u.id, u.email, u.name FROM project_members m
+    JOIN users u ON u.id = m.user_id WHERE m.project_id = ?
+    ORDER BY lower(u.name), u.email
+  `)
+  const addMember = db.prepare(`
+    INSERT INTO project_members (project_id, user_id) VALUES (?, ?)
+    ON CONFLICT (project_id, user_id) DO NOTHING
+  `)
+  const removeMember = db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?')
+  const findUsers = db.prepare('SELECT * FROM users WHERE email = ? LIMIT 2')
+  const listUsers = db.prepare('SELECT * FROM users ORDER BY lower(name), email')
+  const getUser = db.prepare('SELECT * FROM users WHERE id = ?')
+  const setRole = db.prepare('UPDATE users SET role = ? WHERE id = ? RETURNING *')
+
+  return {
+    ...createAssetStore(db),
+    ...createProjectSectionStore(db),
+    ...createScriptStore(db),
+    close: () => db.close(),
+    upsertUser: (id, email, name) => upsertUser.get(id, email, name),
+    listProjects: (userId) => listProjects.all(userId, userId),
+    getProject: (id, userId) => getProject.get(id, userId, userId),
+    createProject(userId, { title, description, format, status }) {
+      const id = randomUUID()
+      const now = new Date().toISOString()
+      insertProject.run(id, userId, title, description, format, status, now, now)
+      return getProject.get(id, userId, userId)
+    },
+    updateProject(id, userId, { title, description, format, status }) {
+      updateProject.run(title, description, format, status, new Date().toISOString(), id)
+      return getProject.get(id, userId, userId)
+    },
+    listMembers: (id) => listMembers.all(id),
+    addMember: (id, userId) => addMember.run(id, userId),
+    removeMember: (id, userId) => removeMember.run(id, userId),
+    findUsers: (email) => findUsers.all(email),
+    listUsers: () => listUsers.all(),
+    getUser: (id) => getUser.get(id),
+    setRole: (id, role) => setRole.get(role, id),
+  }
+}

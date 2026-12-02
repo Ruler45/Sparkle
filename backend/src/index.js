@@ -1,0 +1,19 @@
+import { initializeApp } from 'firebase-admin/app'
+import { getAuth } from 'firebase-admin/auth'
+import { createApp } from './app.js'
+import { openWorkspaceStore } from './store.js'
+
+const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
+if (!projectId) {
+  throw new Error('Set FIREBASE_PROJECT_ID in backend/.env to enable authentication.')
+}
+// ID token verification uses the project ID and Google's public signing keys.
+const auth = getAuth(initializeApp({ projectId }))
+const app = createApp({
+  store: await openWorkspaceStore(),
+  verifyIdToken: (token) => auth.verifyIdToken(token),
+  frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
+})
+const port = Number(process.env.PORT || 3001)
+const host = process.env.HOST || 'localhost'
+app.listen(port, host, () => console.log(`Kronicle API at http://${host}:${port}`))
