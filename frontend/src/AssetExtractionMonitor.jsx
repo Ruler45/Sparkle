@@ -46,10 +46,10 @@ export function trackAssetGenerationJobs(userId, projectId, jobs) {
   trackJobs(userId, projectId, jobs, 'asset-generation')
 }
 
-export function getGeneratingAssetIds(userId, projectId) {
+export function getGeneratingAssetIds(userId, projectId, kind = 'image') {
   return new Set(readJobs()
     .filter((job) => job.userId === userId && job.projectId === projectId &&
-      job.taskType === 'asset-generation' && job.kind === 'image')
+      job.taskType === 'asset-generation' && job.kind === kind)
     .map(({ assetId }) => assetId)
     .filter(Boolean))
 }

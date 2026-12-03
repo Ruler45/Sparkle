@@ -124,7 +124,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -136,6 +136,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   let processingAssetGenerations = false
   const json = express.json({ limit: '16kb' })
   const scriptJson = express.json({ limit: '2mb' })
+  const imageUploadJson = express.json({ limit: '14mb' })
   app.disable('x-powered-by')
   app.use(cors({ origin: frontendOrigin }))
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
@@ -326,7 +327,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         job.startedAt = new Date().toISOString()
         try {
           if (job.kind === 'prompt') {
-            const prompt = await generateAssetPrompt(job.asset)
+            const prompt = await generateAssetPrompt(job.asset, { mode: job.mode })
             const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
             if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Run it again.')
             job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
@@ -338,7 +339,6 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
               if (!current || current.prompt !== job.asset.prompt) {
                 throw new HttpError(409, 'The asset changed during image generation. Run it again.')
               }
-              if ((current.images ?? []).some(({ viewKey }) => viewKey === view.key)) continue
               const image = await generateAssetImage(job.asset, view)
               const updated = store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
               if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
@@ -366,7 +366,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     }
   }
 
-  function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind) {
+  function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate') {
     const generator = kind === 'prompt' ? generateAssetPrompt : generateAssetImage
     if (!generator) {
       throw new HttpError(503, kind === 'prompt'
@@ -376,8 +376,8 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (assetsToGenerate.some((asset) => activeAssetGenerations.has(asset.id))) {
       throw new HttpError(409, 'One or more selected assets are already being generated.')
     }
-    if (kind === 'image' && assetsToGenerate.some((asset) => !asset.prompt || asset.imageGenerationComplete)) {
-      throw new HttpError(409, 'Images can only be generated for assets with a prompt and missing reference views.')
+    if (kind === 'image' && assetsToGenerate.some((asset) => !asset.prompt)) {
+      throw new HttpError(409, 'Images can only be generated for assets with a prompt.')
     }
 
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
@@ -389,6 +389,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       projectId,
       userId,
       kind,
+      mode,
       assetId: asset.id,
       assetName: asset.name,
       asset,
@@ -532,6 +533,16 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
   })
 
+  app.post(`${assets}/refine-prompts`, requireEditor, assetJson, async (req, res) => {
+    const ids = readSelection(req.body, 'assets')
+    if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
+    const selectedAssets = ids.map((id) => store.getAsset(req.project.id, id))
+    if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
+    if (selectedAssets.some((asset) => !asset.prompt)) throw new HttpError(409, 'Generate a prompt before refining it.')
+    const jobs = enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'prompt', 'refine')
+    res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
+  })
+
   app.post(`${assets}/generate-images`, requireEditor, assetJson, async (req, res) => {
     const ids = readSelection(req.body, 'assets')
     if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
@@ -564,6 +575,26 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       throw new HttpError(404, 'Some selected assets are unavailable. Refresh the list and try again.')
     }
     res.status(204).end()
+  })
+
+  app.post(`${assets}/:assetId/images`, requireEditor, imageUploadJson, async (req, res) => {
+    if (!uploadAssetImage) throw new HttpError(503, 'Configure Cloudinary on the backend to upload images.')
+    const dataUrl = req.body?.data
+    const match = typeof dataUrl === 'string' && dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/)
+    if (!match) throw new HttpError(400, 'Upload a PNG, JPEG, or WebP image.')
+    if (Buffer.byteLength(match[2], 'base64') > 10 * 1024 * 1024) throw new HttpError(413, 'Image files must be 10 MB or smaller.')
+    const asset = await store.getAsset(req.project.id, req.params.assetId)
+    if (!asset) throw new HttpError(404, 'Asset not found.')
+    const image = await uploadAssetImage({ asset, contentType: match[1], base64: match[2] })
+    const updated = await store.addUploadedAssetImage(req.project.id, asset.id, image)
+    if (!updated) throw new HttpError(404, 'Asset not found.')
+    res.status(201).json(updated)
+  })
+
+  app.patch(`${assets}/:assetId/images/:imageId/select`, requireEditor, assetJson, async (req, res) => {
+    const updated = await store.selectAssetImage(req.project.id, req.params.assetId, req.params.imageId)
+    if (!updated) throw new HttpError(404, 'Image not found for this asset.')
+    res.json(updated)
   })
 
   app.put(`${assets}/:assetId`, requireEditor, assetJson, async (req, res) => {

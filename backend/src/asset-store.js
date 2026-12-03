@@ -50,6 +50,34 @@ export const assetImageViewSchema = `
   CREATE INDEX project_asset_images_by_asset ON project_asset_images(asset_id, created_at, id);
 `
 
+export const assetImageOptionsSchema = `
+  ALTER TABLE project_asset_images RENAME TO project_asset_images_old;
+  DROP INDEX IF EXISTS project_asset_images_by_asset;
+  CREATE TABLE project_asset_images (
+    id TEXT PRIMARY KEY NOT NULL,
+    asset_id TEXT NOT NULL REFERENCES project_assets(id) ON DELETE CASCADE,
+    view_key TEXT NOT NULL CHECK (length(view_key) BETWEEN 1 AND 80),
+    view_label TEXT NOT NULL CHECK (length(view_label) BETWEEN 1 AND 120),
+    image_url TEXT NOT NULL CHECK (length(image_url) BETWEEN 1 AND 2048),
+    image_provider TEXT NOT NULL CHECK (length(image_provider) BETWEEN 1 AND 80),
+    image_storage_key TEXT NOT NULL CHECK (length(image_storage_key) BETWEEN 1 AND 512),
+    aspect_ratio TEXT NOT NULL CHECK (aspect_ratio IN ('16:9', 'unknown')),
+    is_selected INTEGER NOT NULL DEFAULT 0 CHECK (is_selected IN (0, 1)),
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO project_asset_images
+    (id, asset_id, view_key, view_label, image_url, image_provider, image_storage_key, aspect_ratio, is_selected, created_at)
+  SELECT i.id, i.asset_id, i.view_key, i.view_label, i.image_url, i.image_provider, i.image_storage_key, i.aspect_ratio,
+    CASE WHEN a.image_url = i.image_url AND i.id = (
+      SELECT MIN(i2.id) FROM project_asset_images_old i2
+      WHERE i2.asset_id = i.asset_id AND i2.image_url = a.image_url
+    ) THEN 1 ELSE 0 END, i.created_at
+  FROM project_asset_images_old i JOIN project_assets a ON a.id = i.asset_id;
+  DROP TABLE project_asset_images_old;
+  CREATE INDEX project_asset_images_by_asset ON project_asset_images(asset_id, created_at DESC, id);
+  CREATE UNIQUE INDEX project_asset_images_one_selected ON project_asset_images(asset_id) WHERE is_selected = 1;
+`
+
 export function createAssetStore(db) {
   const fields = `id, name, description, prompt, asset_type AS "type", image_url AS "imageUrl",
     project_id AS "projectId", created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`
@@ -71,7 +99,7 @@ export function createAssetStore(db) {
   `)
   const setPrompt = db.prepare(`
     UPDATE project_assets SET prompt = ?, updated_at = ?
-    WHERE project_id = ? AND id = ? AND updated_at = ? AND prompt = ''
+    WHERE project_id = ? AND id = ? AND updated_at = ?
     RETURNING ${fields}
   `)
   const get = db.prepare(`SELECT ${fields} FROM project_assets WHERE project_id = ? AND id = ?`)
@@ -88,14 +116,19 @@ export function createAssetStore(db) {
   const imageViewsByAsset = db.prepare(`
     SELECT id, asset_id AS "assetId", view_key AS "viewKey", view_label AS "viewLabel",
       image_url AS "imageUrl", image_provider AS "imageProvider", image_storage_key AS "imageStorageKey",
-      aspect_ratio AS "aspectRatio", created_at AS "createdAt"
-    FROM project_asset_images WHERE asset_id = ? ORDER BY created_at, id
+      aspect_ratio AS "aspectRatio", is_selected AS "isSelected", created_at AS "createdAt"
+    FROM project_asset_images WHERE asset_id = ? ORDER BY created_at DESC, id DESC
   `)
   const insertImageView = db.prepare(`
     INSERT INTO project_asset_images
-      (id, asset_id, view_key, view_label, image_url, image_provider, image_storage_key, aspect_ratio, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, asset_id, view_key, view_label, image_url, image_provider, image_storage_key, aspect_ratio, is_selected, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
+  const hasSelectedImage = db.prepare('SELECT 1 FROM project_asset_images WHERE asset_id = ? AND is_selected = 1')
+  const clearImageSelection = db.prepare('UPDATE project_asset_images SET is_selected = 0 WHERE asset_id = ?')
+  const selectImage = db.prepare('UPDATE project_asset_images SET is_selected = 1 WHERE asset_id = ? AND id = ?')
+  const getImage = db.prepare(`SELECT image_url AS imageUrl, image_provider AS imageProvider,
+    image_storage_key AS imageStorageKey FROM project_asset_images WHERE asset_id = ? AND id = ?`)
   const setPrimaryImage = db.prepare(`
     UPDATE project_assets SET image_url = ?, image_provider = ?, image_storage_key = ?, updated_at = ?
     WHERE project_id = ? AND id = ? AND image_url IS NULL
@@ -179,6 +212,26 @@ export function createAssetStore(db) {
     updateAssetPrompt(projectId, assetId, expectedUpdatedAt, prompt) {
       return setPrompt.get(prompt, new Date().toISOString(), projectId, assetId, expectedUpdatedAt)
     },
+    selectAssetImage(projectId, assetId, imageId) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const image = getImage.get(assetId, imageId)
+        if (!image || !get.get(projectId, assetId)) {
+          db.exec('ROLLBACK')
+          return null
+        }
+        clearImageSelection.run(assetId)
+        selectImage.run(assetId, imageId)
+        const now = new Date().toISOString()
+        db.prepare(`UPDATE project_assets SET image_url = ?, image_provider = ?, image_storage_key = ?, updated_at = ?
+          WHERE project_id = ? AND id = ?`).run(image.imageUrl, image.imageProvider, image.imageStorageKey, now, projectId, assetId)
+        db.exec('COMMIT')
+        return hydrateAsset(get.get(projectId, assetId))
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
+      }
+    },
     saveAssetImageView(projectId, assetId, expectedPrompt, view, image) {
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -188,12 +241,35 @@ export function createAssetStore(db) {
           return null
         }
         const now = new Date().toISOString()
+        const imageId = randomUUID()
+        const isSelected = !hasSelectedImage.get(assetId)
         insertImageView.run(
-          randomUUID(), assetId, view.key, view.label, image.imageUrl, image.imageProvider,
-          image.imageStorageKey, image.aspectRatio ?? '16:9', now,
+          imageId, assetId, view.key, view.label, image.imageUrl, image.imageProvider,
+          image.imageStorageKey, image.aspectRatio ?? '16:9', isSelected ? 1 : 0, now,
         )
-        setPrimaryImage.run(image.imageUrl, image.imageProvider, image.imageStorageKey, now, projectId, assetId)
+        if (isSelected) setPrimaryImage.run(image.imageUrl, image.imageProvider, image.imageStorageKey, now, projectId, assetId)
         updateAssetTimestamp.run(now, projectId, assetId, expectedPrompt)
+        db.exec('COMMIT')
+        return hydrateAsset(get.get(projectId, assetId))
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
+      }
+    },
+    addUploadedAssetImage(projectId, assetId, image) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (!get.get(projectId, assetId)) {
+          db.exec('ROLLBACK')
+          return null
+        }
+        const now = new Date().toISOString()
+        const imageId = randomUUID()
+        const isSelected = !hasSelectedImage.get(assetId)
+        insertImageView.run(imageId, assetId, 'upload', 'Uploaded image', image.imageUrl,
+          image.imageProvider, image.imageStorageKey, image.aspectRatio ?? 'unknown', isSelected ? 1 : 0, now)
+        if (isSelected) setPrimaryImage.run(image.imageUrl, image.imageProvider, image.imageStorageKey, now, projectId, assetId)
+        updateAssetTimestamp.run(now, projectId, assetId, get.get(projectId, assetId).prompt)
         db.exec('COMMIT')
         return hydrateAsset(get.get(projectId, assetId))
       } catch (error) {
