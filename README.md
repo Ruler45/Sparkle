@@ -45,6 +45,8 @@ Overview remains the project’s home page. Script Management stores a script na
 
 Asset Center stores image drafts for characters, props, and scenes. Each draft has a UUID, name, description, type, and optional prompt. The asset table reserves a CDN provider, storage key, and image URL for generated images. Generation controls become available when an agent and image storage are connected. Schema version 5 preserves earlier file links in `legacy_project_asset_links`.
 
+Image generation combines the generated asset prompt with a project-wide visual manual and a preset for the asset type. The default visual manual is **US Drama**. Character images use one four-panel standing turnaround sheet on a plain off-white or light-gray background; props use one four-quadrant reference sheet on the same kind of background; scenes use a cinematic 16:9 establishing image. The generated asset prompt remains the source for subject appearance and condition.
+
 In Script Management, select a script and choose **Extract assets**. The workflow sends its saved title and text to ArgoLink, then saves the returned characters, scenes, and props with short descriptions and blank prompts. It skips assets with a matching type and name.
 
 Set `ARGOLINK_API_KEY` in the backend’s ignored `.env` and restart the API to enable extraction. The default OpenAI model is `gpt-5.6-luna`. Use `ARGOLINK_MODEL` to select another compatible GPT model. [ArgoLink integration guide](https://argolink.io/en/docs)

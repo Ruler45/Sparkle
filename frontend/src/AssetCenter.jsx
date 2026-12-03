@@ -1,9 +1,11 @@
-import { useState } from 'react'
-import { ImageIcon, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Download, ExternalLink, ImageIcon, LoaderCircle, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
+import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
 
 const assetTypes = [
   { value: 'character', name: 'Character', label: 'Characters' },
@@ -11,12 +13,29 @@ const assetTypes = [
   { value: 'scene', name: 'Scene', label: 'Scenes' },
 ]
 
+function getAssetImages(asset) {
+  const images = asset.images ?? []
+  const referenceSheet = images.find(({ viewKey }) => viewKey === 'reference-sheet')
+  if (referenceSheet) return [referenceSheet]
+  const currentScene = images.find(({ viewKey }) => viewKey === 'wide')
+  if (currentScene) return [currentScene]
+  const original = images.find(({ viewKey }) => viewKey === 'original')
+  if (original) return [original]
+  if (images.length) return [images[0]]
+  return asset.imageUrl ? [{ id: 'primary', viewKey: 'original', viewLabel: 'Original image', imageUrl: asset.imageUrl }] : []
+}
+
+function getCardImageUrl(asset) {
+  return getAssetImages(asset)[0]?.imageUrl ?? asset.imageUrl
+}
+
 function AssetImage({ asset }) {
   const [failed, setFailed] = useState(false)
+  const imageUrl = getCardImageUrl(asset)
   return (
     <div className="asset-preview">
-      {asset.imageUrl && !failed ? (
-        <img src={asset.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+      {imageUrl && !failed ? (
+        <img src={imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
       ) : (
         <><ImageIcon size={29} strokeWidth={1.4} aria-hidden="true" /><span className="visually-hidden">{failed ? 'Image unavailable' : 'Image pending'}</span></>
       )}
@@ -35,6 +54,10 @@ export default function AssetCenter() {
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [startingGeneration, setStartingGeneration] = useState(false)
+  const [generatingAssetIds, setGeneratingAssetIds] = useState(() => getGeneratingAssetIds(user.uid, project.id))
+  const [downloadingAssetId, setDownloadingAssetId] = useState(null)
+  const [imagePreview, setImagePreview] = useState(null)
   const [error, setError] = useState('')
   const results = (assets.data ?? []).filter((asset) => (
     (!type || asset.type === type) &&
@@ -43,10 +66,72 @@ export default function AssetCenter() {
     (!query || [asset.name, asset.description, asset.prompt].some((value) => value.toLowerCase().includes(query)))
   ))
   const selected = results.filter((asset) => selectedIds.has(asset.id))
+  const promptEligible = selected
+  const imageEligible = selected.filter((asset) => asset.prompt && !asset.imageGenerationComplete)
   const allSelected = results.length > 0 && results.every((asset) => selectedIds.has(asset.id))
   const deleting = dialog?.type === 'delete'
   const asset = dialog?.asset
   const viewing = Boolean(asset) && !project.canEdit
+
+  useEffect(() => {
+    function refreshGenerating() {
+      setGeneratingAssetIds(getGeneratingAssetIds(user.uid, project.id))
+    }
+    function onGenerationComplete(event) {
+      if (event.detail?.projectId === project.id) assets.reload()
+      refreshGenerating()
+    }
+    window.addEventListener(assetGenerationJobsUpdatedEvent, refreshGenerating)
+    window.addEventListener(assetGenerationCompleteEvent, onGenerationComplete)
+    return () => {
+      window.removeEventListener(assetGenerationJobsUpdatedEvent, refreshGenerating)
+      window.removeEventListener(assetGenerationCompleteEvent, onGenerationComplete)
+    }
+  }, [project.id, user.uid])
+
+  async function generate(kind) {
+    const candidates = kind === 'prompt' ? promptEligible : imageEligible
+    if (!candidates.length || startingGeneration) return
+    setStartingGeneration(true)
+    try {
+      const response = await api(user, `${route}/generate-${kind === 'prompt' ? 'prompts' : 'images'}`, {
+        method: 'POST', body: { ids: candidates.map(({ id }) => id) },
+      })
+      trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
+      toast.success(`${kind === 'prompt' ? 'Prompt' : 'Image'} generation started for ${response.jobs.length} asset${response.jobs.length === 1 ? '' : 's'}.`)
+    } catch (generationError) {
+      toast.error(`Could not start ${kind} generation`, { description: generationError.message })
+    } finally {
+      setStartingGeneration(false)
+    }
+  }
+
+  function openImagePreview(record) {
+    if (getCardImageUrl(record)) setImagePreview(record)
+  }
+
+  async function downloadImage(record) {
+    const imageUrl = getCardImageUrl(record)
+    if (!imageUrl) return
+    setDownloadingAssetId(record.id)
+    try {
+      const response = await fetch(imageUrl)
+      if (!response.ok) throw new Error('Image download failed.')
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${record.name.replace(/[^a-z0-9-_]+/gi, '-').replace(/^-|-$/g, '') || 'asset'}.png`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (downloadError) {
+      toast.error('Could not download image', { description: downloadError.message })
+    } finally {
+      setDownloadingAssetId(null)
+    }
+  }
 
   function submitSearch(event) {
     event.preventDefault()
@@ -141,13 +226,19 @@ export default function AssetCenter() {
             </label>
           </div>
           {project.canEdit && (
-            <div className="asset-generation" title="Available when generation is connected">
-              <button className="button button-outline" type="button" disabled><Sparkles size={15} aria-hidden="true" /> Generate prompt</button>
-              <button className="button button-outline" type="button" disabled><ImageIcon size={15} aria-hidden="true" /> Generate image</button>
+            <div className="asset-generation">
+              <button className="button button-outline" type="button" disabled={!promptEligible.length || startingGeneration}
+                title="Generate or replace prompts for selected assets" onClick={() => generate('prompt')}>
+                {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} aria-hidden="true" />} {selected.some((record) => record.prompt) ? 'Regenerate prompt' : 'Generate prompt'}
+              </button>
+              <button className="button button-outline" type="button" disabled={!imageEligible.length || startingGeneration}
+                title="Uses each selected asset's saved prompt as-is to generate its 16:9 image" onClick={() => generate('image')}>
+                {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} aria-hidden="true" />} Generate image
+              </button>
             </div>
           )}
         </div>
-        {!assets.data ? <Feedback resource={assets} loading="Loading assets…" /> : results.length ? (
+        {!assets.data ? <Feedback resource={assets} loading="Loading assets..." /> : results.length ? (
           <ul className="asset-cards" aria-label="Project assets">
             {results.map((record) => (
               <li key={record.id} className={`asset-card${selectedIds.has(record.id) ? ' is-selected' : ''}`}>
@@ -155,6 +246,15 @@ export default function AssetCenter() {
                   <AssetImage asset={record} key={record.imageUrl} />
                   <span className="asset-card-name">{record.name}</span>
                 </button>
+                {generatingAssetIds.has(record.id) && <span className="asset-generation-loader" role="status" aria-label={`Generating image for ${record.name}`}><LoaderCircle className="asset-spinner" size={24} /><span>Generating image</span></span>}
+                {getCardImageUrl(record) && <div className="asset-card-actions">
+                  <button className="asset-card-action" type="button" aria-label={`Open ${record.name} image`} title="Open image"
+                    onClick={() => openImagePreview(record)}><ExternalLink size={15} aria-hidden="true" /></button>
+                  <button className="asset-card-action" type="button" aria-label={`Download ${record.name} image`} title="Download image"
+                    disabled={downloadingAssetId === record.id} onClick={() => downloadImage(record)}>
+                    {downloadingAssetId === record.id ? <LoaderCircle className="asset-spinner" size={15} /> : <Download size={15} aria-hidden="true" />}
+                  </button>
+                </div>}
                 {project.canEdit && <input className="asset-card-check" type="checkbox" aria-label={`Select ${record.name}`}
                   checked={selectedIds.has(record.id)} onChange={() => toggleAsset(record.id)} />}
               </li>
@@ -181,7 +281,7 @@ export default function AssetCenter() {
             <form className="project-form" onSubmit={submit}>
               {deleting ? (
                 <p className="description">{dialog.selection.length === 1
-                  ? `Permanently delete “${dialog.selection[0].name}”?`
+                  ? `Permanently delete "${dialog.selection[0].name}"?`
                   : `Permanently delete the ${dialog.selection.length} selected assets?`}</p>
               ) : (
                 <>
@@ -198,13 +298,16 @@ export default function AssetCenter() {
               <div className="form-actions">
                 <button className="button button-outline" type="button" disabled={busy} onClick={() => setDialog(null)} data-initial-focus={deleting ? '' : undefined}>Cancel</button>
                 <button className={`button ${deleting ? 'button-danger' : 'button-primary'}`} type="submit" disabled={busy}>
-                  {busy ? 'Saving…' : deleting ? 'Delete' : asset ? 'Save changes' : 'Add asset'}
+                  {busy ? 'Saving...' : deleting ? 'Delete' : asset ? 'Save changes' : 'Add asset'}
                 </button>
               </div>
             </form>
           )}
         </Modal>
       )}
+      {imagePreview && <Modal title={imagePreview.name} close={() => setImagePreview(null)} className="asset-image-dialog">
+        <img className="asset-image-full" src={getCardImageUrl(imagePreview)} alt={`${imagePreview.name} generated image`} />
+      </Modal>}
     </section>
   )
 }

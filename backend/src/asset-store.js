@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { getAssetImageViews } from './asset-image-views.js'
 
 export const imageAssetSchema = `
   ALTER TABLE project_assets RENAME TO legacy_project_asset_links;
@@ -33,6 +34,22 @@ export const scriptAssetSchema = `
   CREATE INDEX project_script_assets_by_asset ON project_script_assets(asset_id, script_id);
 `
 
+export const assetImageViewSchema = `
+  CREATE TABLE project_asset_images (
+    id TEXT PRIMARY KEY NOT NULL,
+    asset_id TEXT NOT NULL REFERENCES project_assets(id) ON DELETE CASCADE,
+    view_key TEXT NOT NULL CHECK (length(view_key) BETWEEN 1 AND 80),
+    view_label TEXT NOT NULL CHECK (length(view_label) BETWEEN 1 AND 120),
+    image_url TEXT NOT NULL CHECK (length(image_url) BETWEEN 1 AND 2048),
+    image_provider TEXT NOT NULL CHECK (length(image_provider) BETWEEN 1 AND 80),
+    image_storage_key TEXT NOT NULL CHECK (length(image_storage_key) BETWEEN 1 AND 512),
+    aspect_ratio TEXT NOT NULL CHECK (aspect_ratio IN ('16:9', 'unknown')),
+    created_at TEXT NOT NULL,
+    UNIQUE (asset_id, view_key)
+  );
+  CREATE INDEX project_asset_images_by_asset ON project_asset_images(asset_id, created_at, id);
+`
+
 export function createAssetStore(db) {
   const fields = `id, name, description, prompt, asset_type AS "type", image_url AS "imageUrl",
     project_id AS "projectId", created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`
@@ -49,6 +66,15 @@ export function createAssetStore(db) {
     WHERE project_id = ? AND id = ?
     RETURNING ${fields}
   `)
+  const updateDescription = db.prepare(`
+    UPDATE project_assets SET description = ?, updated_at = ? WHERE project_id = ? AND id = ?
+  `)
+  const setPrompt = db.prepare(`
+    UPDATE project_assets SET prompt = ?, updated_at = ?
+    WHERE project_id = ? AND id = ? AND updated_at = ? AND prompt = ''
+    RETURNING ${fields}
+  `)
+  const get = db.prepare(`SELECT ${fields} FROM project_assets WHERE project_id = ? AND id = ?`)
   const remove = db.prepare(`DELETE FROM project_assets WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))`)
   const linkedList = db.prepare(`
     SELECT ${linkedFields} FROM project_script_assets sa
@@ -59,6 +85,35 @@ export function createAssetStore(db) {
     INSERT INTO project_script_assets (script_id, asset_id, created_at) VALUES (?, ?, ?)
     ON CONFLICT (script_id, asset_id) DO NOTHING
   `)
+  const imageViewsByAsset = db.prepare(`
+    SELECT id, asset_id AS "assetId", view_key AS "viewKey", view_label AS "viewLabel",
+      image_url AS "imageUrl", image_provider AS "imageProvider", image_storage_key AS "imageStorageKey",
+      aspect_ratio AS "aspectRatio", created_at AS "createdAt"
+    FROM project_asset_images WHERE asset_id = ? ORDER BY created_at, id
+  `)
+  const insertImageView = db.prepare(`
+    INSERT INTO project_asset_images
+      (id, asset_id, view_key, view_label, image_url, image_provider, image_storage_key, aspect_ratio, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  const setPrimaryImage = db.prepare(`
+    UPDATE project_assets SET image_url = ?, image_provider = ?, image_storage_key = ?, updated_at = ?
+    WHERE project_id = ? AND id = ? AND image_url IS NULL
+  `)
+  const updateAssetTimestamp = db.prepare(`
+    UPDATE project_assets SET updated_at = ? WHERE project_id = ? AND id = ? AND prompt = ?
+  `)
+
+  function hydrateAsset(asset) {
+    if (!asset) return asset
+    const images = imageViewsByAsset.all(asset.id)
+    const requiredViews = getAssetImageViews(asset.type)
+    return {
+      ...asset,
+      images,
+      imageGenerationComplete: requiredViews.length > 0 && requiredViews.every(({ key }) => images.some(({ viewKey }) => viewKey === key)),
+    }
+  }
   function createAsset(projectId, createdBy, { name, description, prompt, type }) {
     const now = new Date().toISOString()
     return insert.get(randomUUID(), projectId, createdBy, name, description, prompt, type, now, now)
@@ -66,6 +121,10 @@ export function createAssetStore(db) {
 
   function assetKey({ name, type }) {
     return `${type}:${name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()}`
+  }
+
+  function hasLegacyCharacterDescription(description) {
+    return /\b(?:seated|sitting|sat|standing|reaching|holding|working|operating|reacting|secured|restrained|strapped|turning|walking|running|emerging|positioned|located)\b|\b(?:private jet|captain seat|cockpit|aircraft cabin|runway|security booth|doorway|seatbelt|harness)\b/i.test(description)
   }
 
   function saveAssetForScript(projectId, createdBy, scriptId, draft) {
@@ -77,8 +136,9 @@ export function createAssetStore(db) {
   }
 
   return {
-    listAssets: (projectId) => list.all(projectId),
-    listScriptAssets: (projectId, scriptId) => linkedList.all(projectId, scriptId),
+    listAssets: (projectId) => list.all(projectId).map(hydrateAsset),
+    getAsset: (projectId, assetId) => hydrateAsset(get.get(projectId, assetId)),
+    listScriptAssets: (projectId, scriptId) => linkedList.all(projectId, scriptId).map(hydrateAsset),
     createAsset,
     createAssetForScript(projectId, createdBy, scriptId, draft) {
       db.exec('BEGIN IMMEDIATE')
@@ -94,20 +154,52 @@ export function createAssetStore(db) {
     createMissingAssets(projectId, createdBy, scriptId, drafts) {
       const known = new Map(list.all(projectId).map((asset) => [assetKey(asset), asset]))
       let created = 0
+      let updated = 0
       for (const draft of drafts) {
         const key = assetKey(draft)
         if (known.has(key)) {
-          link.run(scriptId, known.get(key).id, new Date().toISOString())
+          const existing = known.get(key)
+          if (draft.type === 'character' && hasLegacyCharacterDescription(existing.description) && existing.description !== draft.description) {
+            updateDescription.run(draft.description, new Date().toISOString(), projectId, existing.id)
+            known.set(key, { ...existing, description: draft.description })
+            updated += 1
+          }
+          link.run(scriptId, existing.id, new Date().toISOString())
           continue
         }
         const { asset } = saveAssetForScript(projectId, createdBy, scriptId, draft)
         known.set(assetKey(asset), asset)
         created += 1
       }
-      return { created, skipped: drafts.length - created }
+      return { created, updated, skipped: drafts.length - created - updated }
     },
     updateAsset(projectId, assetId, { name, description, prompt, type }) {
       return update.get(name, description, prompt, type, new Date().toISOString(), projectId, assetId)
+    },
+    updateAssetPrompt(projectId, assetId, expectedUpdatedAt, prompt) {
+      return setPrompt.get(prompt, new Date().toISOString(), projectId, assetId, expectedUpdatedAt)
+    },
+    saveAssetImageView(projectId, assetId, expectedPrompt, view, image) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const asset = get.get(projectId, assetId)
+        if (!asset || asset.prompt !== expectedPrompt) {
+          db.exec('ROLLBACK')
+          return null
+        }
+        const now = new Date().toISOString()
+        insertImageView.run(
+          randomUUID(), assetId, view.key, view.label, image.imageUrl, image.imageProvider,
+          image.imageStorageKey, image.aspectRatio ?? '16:9', now,
+        )
+        setPrimaryImage.run(image.imageUrl, image.imageProvider, image.imageStorageKey, now, projectId, assetId)
+        updateAssetTimestamp.run(now, projectId, assetId, expectedPrompt)
+        db.exec('COMMIT')
+        return hydrateAsset(get.get(projectId, assetId))
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
+      }
     },
     deleteAssets(projectId, ids) {
       db.exec('BEGIN IMMEDIATE')

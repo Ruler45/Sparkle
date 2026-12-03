@@ -5,6 +5,7 @@ import { api, useAuth } from './auth'
 const storageKey = 'kronicle.asset-extraction-jobs.v1'
 const updateEvent = 'kronicle:asset-extraction-jobs-updated'
 const completeEvent = 'kronicle:asset-extraction-complete'
+const assetGenerationCompleteEvent = 'kronicle:asset-generation-complete'
 
 function readJobs() {
   try {
@@ -20,17 +21,37 @@ function writeJobs(jobs) {
   window.dispatchEvent(new Event(updateEvent))
 }
 
-export function trackAssetExtractionJobs(userId, projectId, jobs) {
+function trackJobs(userId, projectId, jobs, taskType) {
   const current = readJobs()
   const additions = jobs.map((job) => ({
+    taskType,
     userId,
     projectId,
     jobId: job.id,
     scriptId: job.scriptId,
     scriptName: job.scriptName,
+    assetId: job.assetId,
+    assetName: job.assetName,
+    kind: job.kind,
   }))
   const ids = new Set(additions.map(({ jobId }) => jobId))
   writeJobs([...current.filter(({ jobId }) => !ids.has(jobId)), ...additions])
+}
+
+export function trackAssetExtractionJobs(userId, projectId, jobs) {
+  trackJobs(userId, projectId, jobs, 'script-extraction')
+}
+
+export function trackAssetGenerationJobs(userId, projectId, jobs) {
+  trackJobs(userId, projectId, jobs, 'asset-generation')
+}
+
+export function getGeneratingAssetIds(userId, projectId) {
+  return new Set(readJobs()
+    .filter((job) => job.userId === userId && job.projectId === projectId &&
+      job.taskType === 'asset-generation' && job.kind === 'image')
+    .map(({ assetId }) => assetId)
+    .filter(Boolean))
 }
 
 export function AssetExtractionMonitor() {
@@ -46,23 +67,36 @@ export function AssetExtractionMonitor() {
       const jobs = readJobs().filter((job) => job.userId === user.uid)
       const completedIds = new Set()
       await Promise.all(jobs.map(async (job) => {
-        const route = `/projects/${encodeURIComponent(job.projectId)}/sections/script-management/extractions/${encodeURIComponent(job.jobId)}`
+        const project = encodeURIComponent(job.projectId)
+        const route = job.taskType === 'asset-generation'
+          ? `/projects/${project}/sections/asset-center/generations/${encodeURIComponent(job.jobId)}`
+          : `/projects/${project}/sections/script-management/extractions/${encodeURIComponent(job.jobId)}`
         try {
           const current = await api(user, route)
           if (current.status === 'queued' || current.status === 'running') return
           completedIds.add(job.jobId)
           if (current.status === 'completed') {
-            const { created = 0, skipped = 0 } = current.result ?? {}
-            toast.success(`Asset extraction finished for ${job.scriptName}`, {
-              description: created
-                ? `Added ${created} asset${created === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} duplicate${skipped === 1 ? '' : 's'}` : ''}.`
-                : 'No new assets were found.',
-            })
-            window.dispatchEvent(new CustomEvent(completeEvent, {
-              detail: { projectId: job.projectId, scriptId: job.scriptId },
-            }))
+            if (job.taskType === 'asset-generation') {
+              toast.success(job.kind === 'prompt' ? `Prompt generated for ${job.assetName}` : `Image generated for ${job.assetName}`)
+              window.dispatchEvent(new CustomEvent(assetGenerationCompleteEvent, {
+                detail: { projectId: job.projectId, assetId: job.assetId, kind: job.kind },
+              }))
+            } else {
+              const { created = 0, updated = 0, skipped = 0 } = current.result ?? {}
+              toast.success(`Asset extraction finished for ${job.scriptName}`, {
+                description: [
+                  created ? `Added ${created} asset${created === 1 ? '' : 's'}` : '',
+                  updated ? `refreshed ${updated} character description${updated === 1 ? '' : 's'}` : '',
+                  skipped ? `skipped ${skipped} duplicate${skipped === 1 ? '' : 's'}` : '',
+                ].filter(Boolean).join(', ') || 'No new assets or character descriptions needed updating.',
+              })
+              window.dispatchEvent(new CustomEvent(completeEvent, {
+                detail: { projectId: job.projectId, scriptId: job.scriptId },
+              }))
+            }
           } else {
-            toast.error(`Asset extraction failed for ${job.scriptName}`, { description: current.error || 'Try again.' })
+            const label = job.taskType === 'asset-generation' ? `Image generation failed for ${job.assetName}` : `Asset extraction failed for ${job.scriptName}`
+            toast.error(label, { description: current.error || 'Try again.' })
           }
         } catch (error) {
           if (/job not found|project not found|access changed/i.test(error.message)) {
@@ -97,3 +131,4 @@ export function AssetExtractionMonitor() {
 }
 
 export const assetExtractionCompleteEvent = completeEvent
+export { assetGenerationCompleteEvent, updateEvent as assetGenerationJobsUpdatedEvent }

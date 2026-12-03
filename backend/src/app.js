@@ -2,6 +2,8 @@ import cors from 'cors'
 import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
+import { AssetGenerationError } from './asset-generation.js'
+import { getAssetImageViews } from './asset-image-views.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 
 const roles = new Set(['user', ...workspaceRoles])
@@ -122,12 +124,16 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
   const extractionQueue = []
   let processingExtractions = false
+  const activeAssetGenerations = new Map()
+  const assetGenerationJobs = new Map()
+  const assetGenerationQueue = []
+  let processingAssetGenerations = false
   const json = express.json({ limit: '16kb' })
   const scriptJson = express.json({ limit: '2mb' })
   app.disable('x-powered-by')
@@ -147,7 +153,16 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets 
     try {
       identity = await verifyIdToken(token)
     } catch (error) {
-      if (['auth/internal-error', 'auth/invalid-credential', 'auth/project-not-found'].includes(error.code)) {
+      const verificationReason = typeof error.message === 'string'
+        ? error.message.replace(/[\r\n\t]+/g, ' ').slice(0, 180)
+        : 'No verification details available.'
+      console.warn('Firebase ID token verification failed:', error.code || error.name || 'unknown', verificationReason)
+      const verificationUnavailable = [
+        'auth/internal-error',
+        'auth/invalid-credential',
+        'auth/project-not-found',
+      ].includes(error.code) || /EACCES|ENETUNREACH|ECONNREFUSED|ETIMEDOUT|ECONNRESET/i.test(error.message || '')
+      if (verificationUnavailable) {
         console.error('Firebase token verification unavailable:', error.code)
         throw new HttpError(503, 'Sign-in verification is temporarily unavailable.')
       }
@@ -286,6 +301,113 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets 
     return jobs
   }
 
+  function publicAssetGenerationJob(job) {
+    return {
+      id: job.id,
+      kind: job.kind,
+      assetId: job.assetId,
+      assetName: job.assetName,
+      status: job.status,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      result: job.result,
+      error: job.error,
+    }
+  }
+
+  async function processAssetGenerationQueue() {
+    if (processingAssetGenerations) return
+    processingAssetGenerations = true
+    try {
+      while (assetGenerationQueue.length) {
+        const job = assetGenerationQueue.shift()
+        job.status = 'running'
+        job.startedAt = new Date().toISOString()
+        try {
+          if (job.kind === 'prompt') {
+            const prompt = await generateAssetPrompt(job.asset)
+            const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
+            if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Run it again.')
+            job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
+          } else {
+            const updatedImages = []
+            const views = getAssetImageViews(job.asset.type)
+            for (const view of views) {
+              const current = store.getAsset(job.projectId, job.asset.id)
+              if (!current || current.prompt !== job.asset.prompt) {
+                throw new HttpError(409, 'The asset changed during image generation. Run it again.')
+              }
+              if ((current.images ?? []).some(({ viewKey }) => viewKey === view.key)) continue
+              const image = await generateAssetImage(job.asset, view)
+              const updated = store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
+              if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
+              updatedImages.push({ viewKey: view.key, viewLabel: view.label, ...image })
+              job.result = { assetId: updated.id, assetName: updated.name, images: updatedImages }
+            }
+            job.result ??= { assetId: job.asset.id, assetName: job.asset.name, images: updatedImages }
+          }
+          job.status = 'completed'
+        } catch (error) {
+          if (!(error instanceof HttpError) && !(error instanceof AssetGenerationError)) {
+            console.error('Asset generation job failed:', error)
+          }
+          job.error = error instanceof HttpError || error instanceof AssetGenerationError
+            ? error.message
+            : 'Asset generation failed. Try again.'
+          job.status = 'failed'
+        } finally {
+          job.completedAt = new Date().toISOString()
+          activeAssetGenerations.delete(job.assetId)
+        }
+      }
+    } finally {
+      processingAssetGenerations = false
+    }
+  }
+
+  function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind) {
+    const generator = kind === 'prompt' ? generateAssetPrompt : generateAssetImage
+    if (!generator) {
+      throw new HttpError(503, kind === 'prompt'
+        ? 'Set ARGOLINK_API_KEY on the backend to generate prompts.'
+        : 'Configure ArgoLink and Cloudinary on the backend to generate and store images.')
+    }
+    if (assetsToGenerate.some((asset) => activeAssetGenerations.has(asset.id))) {
+      throw new HttpError(409, 'One or more selected assets are already being generated.')
+    }
+    if (kind === 'image' && assetsToGenerate.some((asset) => !asset.prompt || asset.imageGenerationComplete)) {
+      throw new HttpError(409, 'Images can only be generated for assets with a prompt and missing reference views.')
+    }
+
+    const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
+    for (const [id, job] of assetGenerationJobs) {
+      if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) assetGenerationJobs.delete(id)
+    }
+    const jobs = assetsToGenerate.map((asset) => ({
+      id: randomUUID(),
+      projectId,
+      userId,
+      kind,
+      assetId: asset.id,
+      assetName: asset.name,
+      asset,
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+      startedAt: null,
+      completedAt: null,
+      result: null,
+      error: null,
+    }))
+    for (const job of jobs) {
+      assetGenerationJobs.set(job.id, job)
+      activeAssetGenerations.set(job.assetId, job.id)
+      assetGenerationQueue.push(job)
+    }
+    setImmediate(() => { void processAssetGenerationQueue() })
+    return jobs
+  }
+
   app.patch('/api/projects/:projectId', requireEditor, json, async (req, res) => {
     const values = readProject(req.body, req.project)
     const project = await store.updateProject(req.project.id, req.user.id, values)
@@ -401,6 +523,32 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets 
 
   const assets = '/api/projects/:projectId/sections/asset-center'
 
+  app.post(`${assets}/generate-prompts`, requireEditor, assetJson, async (req, res) => {
+    const ids = readSelection(req.body, 'assets')
+    if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
+    const selectedAssets = ids.map((id) => store.getAsset(req.project.id, id))
+    if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
+    const jobs = enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'prompt')
+    res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
+  })
+
+  app.post(`${assets}/generate-images`, requireEditor, assetJson, async (req, res) => {
+    const ids = readSelection(req.body, 'assets')
+    if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
+    const selectedAssets = ids.map((id) => store.getAsset(req.project.id, id))
+    if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
+    const jobs = enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image')
+    res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
+  })
+
+  app.get(`${assets}/generations/:jobId`, async (req, res) => {
+    const job = assetGenerationJobs.get(req.params.jobId)
+    if (!job || job.projectId !== req.project.id || job.userId !== req.user.id) {
+      throw new HttpError(404, 'Asset generation job not found.')
+    }
+    res.json(publicAssetGenerationJob(job))
+  })
+
   app.get(assets, async (req, res) => {
     res.json(await store.listAssets(req.project.id))
   })
@@ -459,7 +607,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets 
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error)
-    if (error instanceof HttpError || error instanceof AssetExtractionError) {
+    if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError) {
       return res.status(error.status).json({ error: error.message })
     }
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' })

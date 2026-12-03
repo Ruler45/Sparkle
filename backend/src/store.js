@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
+import { assetImageViewSchema, createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
@@ -98,6 +98,22 @@ export function openStore(path) {
   migrate(db, 4, () => db.exec(scriptNumberSchema))
   migrate(db, 5, () => db.exec(imageAssetSchema))
   migrate(db, 6, () => db.exec(scriptAssetSchema))
+  migrate(db, 7, () => {
+    db.exec(assetImageViewSchema)
+    const existingImages = db.prepare(`
+      SELECT id, image_url AS imageUrl, image_provider AS imageProvider,
+        image_storage_key AS imageStorageKey, created_at AS createdAt
+      FROM project_assets WHERE image_url IS NOT NULL
+    `).all()
+    const insertImage = db.prepare(`
+      INSERT INTO project_asset_images
+        (id, asset_id, view_key, view_label, image_url, image_provider, image_storage_key, aspect_ratio, created_at)
+      VALUES (?, ?, 'original', 'Original image', ?, ?, ?, 'unknown', ?)
+    `)
+    for (const image of existingImages) {
+      insertImage.run(randomUUID(), image.id, image.imageUrl, image.imageProvider, image.imageStorageKey, image.createdAt)
+    }
+  })
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",

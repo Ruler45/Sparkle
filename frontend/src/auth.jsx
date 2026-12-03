@@ -66,10 +66,8 @@ export function useAuth() {
 
 export async function api(user, route, options = {}) {
   const base = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '')
-  const token = await user.getIdToken()
-  let response
-  try {
-    response = await fetch(`${base}/api${route}`, {
+  async function request(token) {
+    return fetch(`${base}/api${route}`, {
       method: options.method || 'GET',
       signal: options.signal,
       headers: {
@@ -78,8 +76,26 @@ export async function api(user, route, options = {}) {
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
     })
+  }
+
+  let response
+  try {
+    response = await request(await user.getIdToken())
+    if (response.status === 401) {
+      try {
+        response = await request(await user.getIdToken(true))
+      } catch {
+        try { await signOut(auth) } catch {}
+        throw new Error('Your Google session expired. Sign in again to continue.')
+      }
+      if (response.status === 401) {
+        await signOut(auth)
+        throw new Error('Your Google session could not be verified. Sign in with Google again.')
+      }
+    }
   } catch (error) {
     if (error.name === 'AbortError') throw error
+    if (error.message?.includes('Google session')) throw error
     throw new Error('Could not reach the Kronicle API. Check your connection and try again.')
   }
   if (response.status === 204) return

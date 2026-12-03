@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { createApp } from './app.js'
 import { createArgoLinkAssetExtractor } from './asset-extraction.js'
+import { createArgoLinkImageGenerator, createArgoLinkPromptGenerator } from './asset-generation.js'
 import { openWorkspaceStore } from './store.js'
 
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
@@ -17,6 +18,17 @@ const app = createApp({
   extractAssets: createArgoLinkAssetExtractor({
     apiKey: process.env.ARGOLINK_API_KEY,
     model: process.env.ARGOLINK_MODEL?.trim() || undefined,
+  }),
+  generateAssetPrompt: createArgoLinkPromptGenerator({
+    apiKey: process.env.ARGOLINK_API_KEY,
+    model: process.env.ARGOLINK_MODEL?.trim() || undefined,
+  }),
+  generateAssetImage: createArgoLinkImageGenerator({
+    apiKey: process.env.ARGOLINK_API_KEY,
+    model: process.env.ARGOLINK_IMAGE_MODEL?.trim() || undefined,
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME,
+    cloudApiKey: process.env.CLOUDINARY_API_KEY,
+    cloudApiSecret: process.env.CLOUDINARY_API_SECRET,
   }),
 })
 const port = Number(process.env.PORT || 3001)
