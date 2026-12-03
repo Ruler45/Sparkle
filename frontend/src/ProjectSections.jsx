@@ -1,11 +1,12 @@
 import { lazy, useState } from 'react'
-import { Clapperboard, FileText, FolderOpen, Plus } from 'lucide-react'
+import { Clapperboard, FileText, FolderOpen, Layers, Plus } from 'lucide-react'
 import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
 import { ScriptManagement } from './ScriptManagement'
 
 const AssetCenter = lazy(() => import('./AssetCenter'))
+const AssetVariants = lazy(() => import('./AssetVariants'))
 
 export const projectPages = [
   {
@@ -19,6 +20,12 @@ export const projectPages = [
     title: 'Asset Center',
     Icon: FolderOpen,
     Component: AssetCenter,
+  },
+  {
+    path: 'asset-variants',
+    title: 'Asset Variants',
+    Icon: Layers,
+    Component: AssetVariants,
   },
   {
     path: 'video-production',

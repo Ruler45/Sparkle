@@ -45,6 +45,8 @@ Overview remains the project’s home page. Script Management stores a script na
 
 Asset Center stores image drafts for characters, props, and scenes. Each draft has a UUID, name, description, type, and optional prompt. The asset table reserves a CDN provider, storage key, and image URL for generated images. Generation controls become available when an agent and image storage are connected. Schema version 5 preserves earlier file links in `legacy_project_asset_links`.
 
+Asset Variants lists each project asset as a base asset and supports linked child variants. Variants share the base asset type, keep their own name, description, prompt, remarks, and image history, and are deleted automatically when their base asset is removed. SQLite stores the parent link as a nullable self-reference on `project_assets`; a PostgreSQL adapter can map it to a nullable `base_asset_id uuid` foreign key with `ON DELETE CASCADE`.
+
 Image generation combines the generated asset prompt with a project-wide visual manual and a preset for the asset type. The default visual manual is **US Drama**. Character images use one four-panel standing turnaround sheet on a plain off-white or light-gray background; props use one four-quadrant reference sheet on the same kind of background; scenes use a cinematic 16:9 establishing image. The generated asset prompt remains the source for subject appearance and condition.
 
 In Script Management, select a script and choose **Extract assets**. The workflow sends its saved title and text to ArgoLink, then saves the returned characters, scenes, and props with short descriptions and blank prompts. It skips assets with a matching type and name.

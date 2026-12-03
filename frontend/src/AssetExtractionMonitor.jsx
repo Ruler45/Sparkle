@@ -79,7 +79,7 @@ export function AssetExtractionMonitor() {
             if (job.taskType === 'asset-generation') {
               toast.success(job.kind === 'prompt' ? `Prompt generated for ${job.assetName}` : `Image generated for ${job.assetName}`)
               window.dispatchEvent(new CustomEvent(assetGenerationCompleteEvent, {
-                detail: { projectId: job.projectId, assetId: job.assetId, kind: job.kind },
+                detail: { projectId: job.projectId, assetId: job.assetId, kind: job.kind, result: current.result },
               }))
             } else {
               const { created = 0, updated = 0, skipped = 0 } = current.result ?? {}

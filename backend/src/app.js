@@ -73,6 +73,20 @@ function readAsset(body) {
   return { name, description: description.trim(), prompt: prompt.trim(), type }
 }
 
+function readAssetVariant(body) {
+  const name = typeof body?.name === 'string' ? body.name.trim() : ''
+  const description = body?.description
+  const prompt = body?.prompt ?? ''
+  const remarks = body?.remarks ?? ''
+  if (!name || name.length > 120 || name.includes('\0')) throw new HttpError(400, 'Enter a variant name between 1 and 120 characters.')
+  if (typeof description !== 'string' || !description.trim() || description.length > 4000 || description.includes('\0')) {
+    throw new HttpError(400, 'Enter a variant description between 1 and 4,000 characters.')
+  }
+  if (typeof prompt !== 'string' || prompt.length > 8000 || prompt.includes('\0')) throw new HttpError(400, 'Use 8,000 characters or fewer for the prompt.')
+  if (typeof remarks !== 'string' || remarks.length > 4000 || remarks.includes('\0')) throw new HttpError(400, 'Use 4,000 characters or fewer for remarks.')
+  return { name, description: description.trim(), prompt: prompt.trim(), remarks: remarks.trim() }
+}
+
 function readSelection(body, itemName) {
   const { ids } = body ?? {}
   if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string' || !id || id.length > 128 || id.includes('\0')) || new Set(ids).size !== ids.length) {
@@ -327,7 +341,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         job.startedAt = new Date().toISOString()
         try {
           if (job.kind === 'prompt') {
-            const prompt = await generateAssetPrompt(job.asset, { mode: job.mode })
+            const prompt = await generateAssetPrompt(job.asset, { mode: job.mode, baseAsset: job.baseAsset })
             const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
             if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Run it again.')
             job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
@@ -339,7 +353,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
               if (!current || current.prompt !== job.asset.prompt) {
                 throw new HttpError(409, 'The asset changed during image generation. Run it again.')
               }
-              const image = await generateAssetImage(job.asset, view)
+              const image = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset })
               const updated = store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
               if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
               updatedImages.push({ viewKey: view.key, viewLabel: view.label, ...image })
@@ -379,6 +393,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (kind === 'image' && assetsToGenerate.some((asset) => !asset.prompt)) {
       throw new HttpError(409, 'Images can only be generated for assets with a prompt.')
     }
+    if (kind === 'image' && assetsToGenerate.some((asset) => asset.baseAssetId && !store.getAsset(projectId, asset.baseAssetId)?.imageUrl)) {
+      throw new HttpError(409, 'Generate or upload an image for the base asset before generating this variant.')
+    }
 
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
     for (const [id, job] of assetGenerationJobs) {
@@ -393,6 +410,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       assetId: asset.id,
       assetName: asset.name,
       asset,
+      baseAsset: asset.baseAssetId ? store.getAsset(projectId, asset.baseAssetId) : null,
       status: 'queued',
       createdAt: new Date().toISOString(),
       startedAt: null,
@@ -523,6 +541,35 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   const assets = '/api/projects/:projectId/sections/asset-center'
+  const assetVariants = '/api/projects/:projectId/sections/asset-variants'
+
+  app.get(assetVariants, async (req, res) => {
+    const bases = await store.listAssets(req.project.id)
+    const variants = await store.listAssetVariants(req.project.id)
+    const grouped = new Map(bases.map((asset) => [asset.id, []]))
+    for (const variant of variants) grouped.get(variant.baseAssetId)?.push(variant)
+    res.json(bases.map((asset) => ({ ...asset, variants: grouped.get(asset.id) ?? [] })))
+  })
+
+  app.post(`${assetVariants}/:baseAssetId/variants`, requireEditor, assetJson, async (req, res) => {
+    const variant = await store.createAssetVariant(req.project.id, req.user.id, req.params.baseAssetId, readAssetVariant(req.body))
+    if (!variant) throw new HttpError(404, 'Base asset not found.')
+    res.status(201).json(variant)
+  })
+
+  app.put(`${assetVariants}/:variantId`, requireEditor, assetJson, async (req, res) => {
+    const variant = await store.updateAssetVariant(req.project.id, req.params.variantId, readAssetVariant(req.body))
+    if (!variant) throw new HttpError(404, 'Asset variant not found.')
+    res.json(variant)
+  })
+
+  app.post(`${assetVariants}/bulk-delete`, requireEditor, assetJson, async (req, res) => {
+    const ids = readSelection(req.body, 'asset variants')
+    if (!await store.deleteAssetVariants(req.project.id, ids)) {
+      throw new HttpError(404, 'Some selected variants are unavailable. Refresh the list and try again.')
+    }
+    res.status(204).end()
+  })
 
   app.post(`${assets}/generate-prompts`, requireEditor, assetJson, async (req, res) => {
     const ids = readSelection(req.body, 'assets')

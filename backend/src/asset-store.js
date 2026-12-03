@@ -78,15 +78,29 @@ export const assetImageOptionsSchema = `
   CREATE UNIQUE INDEX project_asset_images_one_selected ON project_asset_images(asset_id) WHERE is_selected = 1;
 `
 
+export const assetVariantsSchema = `
+  ALTER TABLE project_assets ADD COLUMN base_asset_id TEXT REFERENCES project_assets(id) ON DELETE CASCADE;
+  ALTER TABLE project_assets ADD COLUMN remarks TEXT NOT NULL DEFAULT '' CHECK (length(remarks) <= 4000);
+  CREATE INDEX project_asset_variants_by_base ON project_assets(project_id, base_asset_id, created_at, id);
+`
+
 export function createAssetStore(db) {
   const fields = `id, name, description, prompt, asset_type AS "type", image_url AS "imageUrl",
-    project_id AS "projectId", created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`
+    project_id AS "projectId", base_asset_id AS "baseAssetId", remarks,
+    created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`
   const linkedFields = `a.id, a.name, a.description, a.prompt, a.asset_type AS "type", a.image_url AS "imageUrl",
-    a.project_id AS "projectId", a.created_by AS "createdBy", a.created_at AS "createdAt", a.updated_at AS "updatedAt"`
-  const list = db.prepare(`SELECT ${fields} FROM project_assets WHERE project_id = ? ORDER BY created_at DESC, id`)
+    a.project_id AS "projectId", a.base_asset_id AS "baseAssetId", a.remarks,
+    a.created_by AS "createdBy", a.created_at AS "createdAt", a.updated_at AS "updatedAt"`
+  const list = db.prepare(`SELECT ${fields} FROM project_assets WHERE project_id = ? AND base_asset_id IS NULL ORDER BY created_at DESC, id`)
+  const listVariants = db.prepare(`SELECT ${fields} FROM project_assets WHERE project_id = ? AND base_asset_id IS NOT NULL ORDER BY created_at, lower(name), id`)
   const insert = db.prepare(`
     INSERT INTO project_assets (id, project_id, created_by, name, description, prompt, asset_type, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING ${fields}
+  `)
+  const insertVariant = db.prepare(`
+    INSERT INTO project_assets (id, project_id, base_asset_id, created_by, name, description, prompt, asset_type, remarks, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${fields}
   `)
   const update = db.prepare(`
@@ -94,6 +108,14 @@ export function createAssetStore(db) {
     WHERE project_id = ? AND id = ?
     RETURNING ${fields}
   `)
+  const updateVariant = db.prepare(`
+    UPDATE project_assets SET name = ?, description = ?, prompt = ?, remarks = ?, updated_at = ?
+    WHERE project_id = ? AND id = ? AND base_asset_id IS NOT NULL
+    RETURNING ${fields}
+  `)
+  const selectedVariants = db.prepare(`SELECT id FROM project_assets WHERE project_id = ? AND base_asset_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`)
+  const removeVariants = db.prepare(`DELETE FROM project_assets WHERE project_id = ? AND base_asset_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`)
+  const baseForVariant = db.prepare(`SELECT ${fields} FROM project_assets WHERE project_id = ? AND id = ? AND base_asset_id IS NULL`)
   const updateDescription = db.prepare(`
     UPDATE project_assets SET description = ?, updated_at = ? WHERE project_id = ? AND id = ?
   `)
@@ -170,9 +192,36 @@ export function createAssetStore(db) {
 
   return {
     listAssets: (projectId) => list.all(projectId).map(hydrateAsset),
+    listAssetVariants: (projectId) => listVariants.all(projectId).map(hydrateAsset),
     getAsset: (projectId, assetId) => hydrateAsset(get.get(projectId, assetId)),
     listScriptAssets: (projectId, scriptId) => linkedList.all(projectId, scriptId).map(hydrateAsset),
     createAsset,
+    createAssetVariant(projectId, createdBy, baseAssetId, { name, description, prompt, remarks }) {
+      const base = baseForVariant.get(projectId, baseAssetId)
+      if (!base) return null
+      const now = new Date().toISOString()
+      return hydrateAsset(insertVariant.get(randomUUID(), projectId, base.id, createdBy, name, description,
+        prompt, base.type, remarks, now, now))
+    },
+    updateAssetVariant(projectId, variantId, { name, description, prompt, remarks }) {
+      return updateVariant.get(name, description, prompt, remarks, new Date().toISOString(), projectId, variantId)
+    },
+    deleteAssetVariants(projectId, ids) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const complete = selectedVariants.all(projectId, JSON.stringify(ids)).length === ids.length
+        if (!complete) {
+          db.exec('ROLLBACK')
+          return false
+        }
+        removeVariants.run(projectId, JSON.stringify(ids))
+        db.exec('COMMIT')
+        return true
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
+      }
+    },
     createAssetForScript(projectId, createdBy, scriptId, draft) {
       db.exec('BEGIN IMMEDIATE')
       try {

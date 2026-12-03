@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { assetImageOptionsSchema, assetImageViewSchema, createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
+import { assetImageOptionsSchema, assetImageViewSchema, assetVariantsSchema, createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
@@ -115,6 +115,7 @@ export function openStore(path) {
     }
   })
   migrate(db, 8, () => db.exec(assetImageOptionsSchema))
+  migrate(db, 9, () => db.exec(assetVariantsSchema))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
