@@ -4,6 +4,7 @@ import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
 import { ScriptManagement } from './ScriptManagement'
+import VideoProduction from './VideoProduction'
 
 const AssetCenter = lazy(() => import('./AssetCenter'))
 const AssetVariants = lazy(() => import('./AssetVariants'))
@@ -30,12 +31,8 @@ export const projectPages = [
   {
     path: 'video-production',
     title: 'Video Production',
-    createLabel: 'Add video',
-    emptyTitle: 'No videos yet',
-    emptyText: 'Track planned videos and their progress.',
     Icon: Clapperboard,
-    field: 'status',
-    options: [['planned', 'Planned'], ['in_progress', 'In progress'], ['complete', 'Complete']],
+    Component: VideoProduction,
   },
 ]
 

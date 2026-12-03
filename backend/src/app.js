@@ -5,6 +5,7 @@ import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } fro
 import { AssetGenerationError } from './asset-generation.js'
 import { getAssetImageViews } from './asset-image-views.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
+import { ProductionAgentError } from './production-agent.js'
 
 const roles = new Set(['user', ...workspaceRoles])
 const formats = new Set(['Feature film', 'Short film', 'Series', 'Documentary', 'Other'])
@@ -138,7 +139,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -151,6 +152,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   const json = express.json({ limit: '16kb' })
   const scriptJson = express.json({ limit: '2mb' })
   const imageUploadJson = express.json({ limit: '14mb' })
+  const agentJson = express.json({ limit: '128kb' })
   app.disable('x-powered-by')
   app.use(cors({ origin: frontendOrigin }))
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
@@ -500,6 +502,37 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json(script)
   })
 
+  app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/messages', async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'The selected script is no longer available. Choose another script.')
+    res.json(await store.listProductionAgentMessages(req.project.id, script.id))
+  })
+
+  app.post('/api/projects/:projectId/production-agent/chat', agentJson, async (req, res) => {
+    if (!productionAgent) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
+    const { scriptId, message } = req.body ?? {}
+    if (typeof scriptId !== 'string' || !scriptId || scriptId.length > 128 || scriptId.includes('\0')) {
+      throw new HttpError(400, 'Choose a script before chatting with the production agent.')
+    }
+    if (typeof message !== 'string' || !message.trim() || message.length > 4000 || message.includes('\0')) {
+      throw new HttpError(400, 'Enter a message of 4,000 characters or fewer.')
+    }
+    const script = await store.getScript(req.project.id, scriptId)
+    if (!script) throw new HttpError(404, 'The selected script is no longer available. Choose another script.')
+    const history = await store.listProductionAgentMessages(req.project.id, scriptId)
+    const reply = await productionAgent({
+      script,
+      history: history.slice(-20).map(({ role, content }) => ({ role, content })),
+      message: message.trim(),
+    })
+    const currentScript = await store.getScript(req.project.id, scriptId)
+    if (!currentScript || currentScript.name !== script.name || currentScript.content !== script.content) {
+      throw new HttpError(409, 'The script changed while the production agent was responding. Select the updated script and try again.')
+    }
+    const exchange = await store.saveProductionAgentExchange(req.project.id, scriptId, req.user.id, message.trim(), reply)
+    res.json({ ...exchange, reply })
+  })
+
   app.get(`${scripts}/:scriptId/assets`, async (req, res) => {
     const script = await store.getScript(req.project.id, req.params.scriptId)
     if (!script) throw new HttpError(404, 'Script not found.')
@@ -685,7 +718,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error)
-    if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError) {
+    if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError || error instanceof ProductionAgentError) {
       return res.status(error.status).json({ error: error.message })
     }
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' })

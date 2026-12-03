@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState } from 'react'
 import { ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
-import { Link, Navigate, NavLink, Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom'
+import { Link, Navigate, NavLink, Outlet, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
 import { Brand } from './Landing'
@@ -117,7 +117,7 @@ function ProjectDialog({ project, close, save }) {
 
 function ProjectCard({ project }) {
   return (
-    <Link className="project-card" to={`/app/projects/${project.id}`}>
+    <Link className="project-card" to={`/app/project?projectId=${encodeURIComponent(project.id)}`}>
       <div className={`card-cover cover-${formats.indexOf(project.format)}`}>
         <Clapperboard size={36} strokeWidth={1.35} />
         <span className="badge cover-label">{project.access === 'owned' ? 'Owned by you' : 'Shared with you'}</span>
@@ -147,7 +147,7 @@ export function Projects() {
   async function create(values) {
     const project = await api(user, '/projects', { method: 'POST', body: values })
     setCreating(false)
-    navigate(`/app/projects/${project.id}`)
+    navigate(`/app/project?projectId=${encodeURIComponent(project.id)}`)
   }
 
   return (
@@ -227,7 +227,9 @@ function Sharing({ user, project }) {
 }
 
 export function ProjectDetails() {
-  const { projectId } = useParams()
+  const [params] = useSearchParams()
+  const projectId = params.get('projectId')
+  if (!projectId) return <Navigate to="/app" replace />
   return <ProjectView key={projectId} projectId={projectId} />
 }
 
@@ -237,7 +239,8 @@ function ProjectView({ projectId }) {
   const route = `/projects/${encodeURIComponent(projectId)}`
   const resource = useResource(user, route)
   const project = resource.data
-  const projectPath = `/app${route}`
+  const projectPath = '/app/project'
+  const projectQuery = `?projectId=${encodeURIComponent(projectId)}`
 
   if (!project) return (
     <div>
@@ -253,9 +256,9 @@ function ProjectView({ projectId }) {
           {sidebarExpanded ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
         </button>
         <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={18} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
-        <NavLink to={projectPath} end title="Overview"><LayoutGrid size={18} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
+        <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={18} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
         {projectPages.map(({ path, title, Icon }) => (
-          <NavLink key={path} to={`${projectPath}/${path}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
+          <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
         ))}
       </nav>
       <div className="project-page">

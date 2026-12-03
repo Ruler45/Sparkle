@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { assetImageOptionsSchema, assetImageViewSchema, assetVariantsSchema, createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
+import { createProductionAgentStore, productionAgentSchema } from './production-agent-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
 
 const userColumns = `
@@ -116,6 +117,7 @@ export function openStore(path) {
   })
   migrate(db, 8, () => db.exec(assetImageOptionsSchema))
   migrate(db, 9, () => db.exec(assetVariantsSchema))
+  migrate(db, 10, () => db.exec(productionAgentSchema))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
@@ -169,6 +171,7 @@ export function openStore(path) {
   return {
     ...assets,
     ...createProjectSectionStore(db),
+    ...createProductionAgentStore(db),
     ...scripts,
     saveExtractedAssets(projectId, userId, source, drafts) {
       db.exec('BEGIN IMMEDIATE')

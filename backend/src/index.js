@@ -3,6 +3,7 @@ import { getAuth } from 'firebase-admin/auth'
 import { createApp } from './app.js'
 import { createArgoLinkAssetExtractor } from './asset-extraction.js'
 import { createArgoLinkImageGenerator, createArgoLinkPromptGenerator, createCloudinaryAssetUploader } from './asset-generation.js'
+import { createArgoLinkProductionAgent } from './production-agent.js'
 import { openWorkspaceStore } from './store.js'
 
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
@@ -34,6 +35,10 @@ const app = createApp({
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,
     cloudApiKey: process.env.CLOUDINARY_API_KEY,
     cloudApiSecret: process.env.CLOUDINARY_API_SECRET,
+  }),
+  productionAgent: createArgoLinkProductionAgent({
+    apiKey: process.env.ARGOLINK_API_KEY,
+    model: process.env.ARGOLINK_MODEL?.trim() || undefined,
   }),
 })
 const port = Number(process.env.PORT || 3001)
