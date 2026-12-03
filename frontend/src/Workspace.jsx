@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from 'react'
-import { ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, Plus, Search, Shield, Users } from 'lucide-react'
+import { ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
@@ -233,6 +233,7 @@ export function ProjectDetails() {
 
 function ProjectView({ projectId }) {
   const { user } = useOutletContext()
+  const [sidebarExpanded, setSidebarExpanded] = useState(true)
   const route = `/projects/${encodeURIComponent(projectId)}`
   const resource = useResource(user, route)
   const project = resource.data
@@ -246,12 +247,15 @@ function ProjectView({ projectId }) {
   )
 
   return (
-    <div className="project-layout">
-      <nav className="project-sidebar" aria-label="Project pages">
-        <Link className="project-back" to="/app"><ChevronLeft size={18} aria-hidden="true" /> All projects</Link>
-        <NavLink to={projectPath} end><LayoutGrid size={18} aria-hidden="true" /> Overview</NavLink>
+    <div className={`project-layout${sidebarExpanded ? '' : ' is-sidebar-collapsed'}`}>
+      <nav className={`project-sidebar${sidebarExpanded ? '' : ' is-collapsed'}`} aria-label="Project pages">
+        <button className="project-sidebar-toggle" type="button" aria-label={sidebarExpanded ? 'Collapse project sidebar' : 'Expand project sidebar'} aria-expanded={sidebarExpanded} title={sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'} onClick={() => setSidebarExpanded((expanded) => !expanded)}>
+          {sidebarExpanded ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
+        </button>
+        <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={18} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
+        <NavLink to={projectPath} end title="Overview"><LayoutGrid size={18} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
         {projectPages.map(({ path, title, Icon }) => (
-          <NavLink key={path} to={`${projectPath}/${path}`}><Icon size={18} aria-hidden="true" /> {title}</NavLink>
+          <NavLink key={path} to={`${projectPath}/${path}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
         ))}
       </nav>
       <div className="project-page">
