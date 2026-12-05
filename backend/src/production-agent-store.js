@@ -30,16 +30,22 @@ export function createProductionAgentStore(db) {
     RETURNING ${fields}
   `)
 
+  function writeExchange(projectId, scriptId, userId, userContent, assistantContent) {
+    const now = Date.now()
+    const userMessage = insert.get(randomUUID(), projectId, scriptId, userId, 'user', userContent, new Date(now).toISOString())
+    const assistantMessage = insert.get(randomUUID(), projectId, scriptId, userId, 'assistant', assistantContent, new Date(now + 1).toISOString())
+    return { userMessage, assistantMessage }
+  }
+
   return {
     listProductionAgentMessages: (projectId, scriptId) => list.all(projectId, scriptId),
     saveProductionAgentExchange(projectId, scriptId, userId, userContent, assistantContent) {
-      const now = new Date().toISOString()
+      if (db.isTransaction) return writeExchange(projectId, scriptId, userId, userContent, assistantContent)
       db.exec('BEGIN IMMEDIATE')
       try {
-        const userMessage = insert.get(randomUUID(), projectId, scriptId, userId, 'user', userContent, now)
-        const assistantMessage = insert.get(randomUUID(), projectId, scriptId, userId, 'assistant', assistantContent, new Date(Date.now() + 1).toISOString())
+        const exchange = writeExchange(projectId, scriptId, userId, userContent, assistantContent)
         db.exec('COMMIT')
-        return { userMessage, assistantMessage }
+        return exchange
       } finally {
         if (db.isTransaction) db.exec('ROLLBACK')
       }

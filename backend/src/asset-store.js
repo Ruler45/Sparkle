@@ -84,6 +84,28 @@ export const assetVariantsSchema = `
   CREATE INDEX project_asset_variants_by_base ON project_assets(project_id, base_asset_id, created_at, id);
 `
 
+export const flexibleImageAspectSchema = `
+  ALTER TABLE project_asset_images RENAME TO project_asset_images_old;
+  DROP INDEX IF EXISTS project_asset_images_by_asset;
+  DROP INDEX IF EXISTS project_asset_images_one_selected;
+  CREATE TABLE project_asset_images (
+    id TEXT PRIMARY KEY NOT NULL,
+    asset_id TEXT NOT NULL REFERENCES project_assets(id) ON DELETE CASCADE,
+    view_key TEXT NOT NULL CHECK (length(view_key) BETWEEN 1 AND 80),
+    view_label TEXT NOT NULL CHECK (length(view_label) BETWEEN 1 AND 120),
+    image_url TEXT NOT NULL CHECK (length(image_url) BETWEEN 1 AND 2048),
+    image_provider TEXT NOT NULL CHECK (length(image_provider) BETWEEN 1 AND 80),
+    image_storage_key TEXT NOT NULL CHECK (length(image_storage_key) BETWEEN 1 AND 512),
+    aspect_ratio TEXT NOT NULL CHECK (length(aspect_ratio) BETWEEN 1 AND 64),
+    is_selected INTEGER NOT NULL DEFAULT 0 CHECK (is_selected IN (0, 1)),
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO project_asset_images SELECT * FROM project_asset_images_old;
+  DROP TABLE project_asset_images_old;
+  CREATE INDEX project_asset_images_by_asset ON project_asset_images(asset_id, created_at DESC, id);
+  CREATE UNIQUE INDEX project_asset_images_one_selected ON project_asset_images(asset_id) WHERE is_selected = 1;
+`
+
 export function createAssetStore(db) {
   const fields = `id, name, description, prompt, asset_type AS "type", image_url AS "imageUrl",
     project_id AS "projectId", base_asset_id AS "baseAssetId", remarks,
@@ -294,7 +316,7 @@ export function createAssetStore(db) {
         const isSelected = !hasSelectedImage.get(assetId)
         insertImageView.run(
           imageId, assetId, view.key, view.label, image.imageUrl, image.imageProvider,
-          image.imageStorageKey, image.aspectRatio ?? '16:9', isSelected ? 1 : 0, now,
+          image.imageStorageKey, image.aspectRatio ?? 'unknown', isSelected ? 1 : 0, now,
         )
         if (isSelected) setPrimaryImage.run(image.imageUrl, image.imageProvider, image.imageStorageKey, now, projectId, assetId)
         updateAssetTimestamp.run(now, projectId, assetId, expectedPrompt)

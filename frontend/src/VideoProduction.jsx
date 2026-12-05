@@ -4,6 +4,7 @@ import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
+import { ProductionAssets } from './ProductionAssets'
 
 const quickPrompts = [
   { label: 'Analyze this script', icon: FileText, prompt: 'Read this script and give me a concise production analysis: premise, tone, structure, and the main production considerations. Base every factual point on the script.' },
@@ -12,7 +13,7 @@ const quickPrompts = [
   { label: 'Draft storyboard', icon: Clapperboard, prompt: 'Draft a scene-by-scene storyboard outline for this script. Describe the key panels in sequence, with concise visual direction and continuity notes. Do not invent story events.' },
 ]
 
-const futureStages = ['Assets', 'Director’s Manual', 'Storyboard Table', 'Storyboard', 'Video Workspace']
+const futureStages = ['Director’s Manual', 'Storyboard Table', 'Storyboard', 'Video Workspace']
 
 function ChatMessage({ message }) {
   const fromUser = message.role === 'user'
@@ -34,6 +35,8 @@ export default function VideoProduction() {
   const [params, setParams] = useSearchParams()
   const storageKey = `kronicle.production.script.${user.uid}.${project.id}`
   const scriptId = params.get('episodeId') || ''
+  const stage = params.get('stage') === 'assets' ? 'assets' : 'script'
+  function setStage(value) { setParams((current) => { const next = new URLSearchParams(current); if (value === 'assets') next.set('stage', value); else next.delete('stage'); return next }) }
   function setScriptId(id) {
     setParams((current) => { const next = new URLSearchParams(current); if (id) next.set('episodeId', id); else next.delete('episodeId'); return next }, { replace: true })
   }
@@ -160,13 +163,15 @@ export default function VideoProduction() {
           ) : null}
         </div>
         <nav className="production-stage-nav" aria-label="Production stages">
-          <span className="production-stage-active"><FileText size={16} aria-hidden="true" /> Script</span>
+          <button type="button" className={stage === 'script' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'script' ? 'page' : undefined} onClick={() => setStage('script')}><FileText size={16} aria-hidden="true" /> Script</button>
+          <button type="button" className={stage === 'assets' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'assets' ? 'page' : undefined} onClick={() => setStage('assets')}>Assets</button>
           {futureStages.map((stage) => <span className="production-stage-disabled" key={stage} aria-disabled="true" title="Coming in a later phase">{stage}</span>)}
         </nav>
       </header>
 
       <div className="production-workspace">
         <main className="production-script-panel">
+          {stage === 'assets' ? <ProductionAssets user={user} project={project} scriptRoute={scriptRoute} /> : <>
           {!scripts.data ? <Feedback resource={scripts} loading="Loading project scripts…" /> : scripts.data.length === 0 ? (
             <div className="production-empty">
               <span className="production-empty-icon"><FileText size={23} /></span>
@@ -190,6 +195,7 @@ export default function VideoProduction() {
               </div>
             </>
           )}
+          </>}
         </main>
 
         <aside className="production-agent-panel" aria-label="Production agent chat">

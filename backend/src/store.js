@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { assetImageOptionsSchema, assetImageViewSchema, assetVariantsSchema, createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
+import { assetImageOptionsSchema, assetImageViewSchema, assetVariantsSchema, createAssetStore, flexibleImageAspectSchema, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
 import { createProductionAgentStore, productionAgentSchema } from './production-agent-store.js'
+import { createCreativePlanStore, creativeDecisionSchema, creativePlanSchema } from './creative-plan-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
+import { createStoryboardTableStore, storyboardTableSchema } from './storyboard-table-store.js'
 
 const userColumns = `
   id TEXT PRIMARY KEY,
@@ -118,6 +120,19 @@ export function openStore(path) {
   migrate(db, 8, () => db.exec(assetImageOptionsSchema))
   migrate(db, 9, () => db.exec(assetVariantsSchema))
   migrate(db, 10, () => db.exec(productionAgentSchema))
+  migrate(db, 11, () => db.exec(flexibleImageAspectSchema))
+  migrate(db, 12, () => db.exec(creativePlanSchema))
+  migrate(db, 13, () => db.exec(creativeDecisionSchema))
+  migrate(db, 14, () => db.exec(`
+    CREATE TABLE production_script_variants (
+      script_id TEXT NOT NULL REFERENCES project_scripts(id) ON DELETE CASCADE,
+      variant_id TEXT NOT NULL REFERENCES project_assets(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (script_id, variant_id)
+    );
+    CREATE INDEX production_script_variants_by_variant ON production_script_variants(variant_id);
+  `))
+  migrate(db, 15, () => db.exec(storyboardTableSchema))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
@@ -167,12 +182,66 @@ export function openStore(path) {
 
   const assets = createAssetStore(db)
   const scripts = createScriptStore(db)
+  const productionAgent = createProductionAgentStore(db)
+  const storyboardTables = createStoryboardTableStore(db)
+  const listProductionVariants = db.prepare('SELECT variant_id AS id FROM production_script_variants WHERE script_id = ? ORDER BY created_at, variant_id')
+  const clearProductionVariants = db.prepare('DELETE FROM production_script_variants WHERE script_id = ?')
+  const linkProductionVariant = db.prepare('INSERT OR IGNORE INTO production_script_variants (script_id, variant_id, created_at) VALUES (?, ?, ?)')
 
   return {
     ...assets,
     ...createProjectSectionStore(db),
-    ...createProductionAgentStore(db),
+    ...productionAgent,
+    ...createCreativePlanStore(db),
     ...scripts,
+    getStoryboardTable: storyboardTables.getStoryboardTable,
+    saveStoryboardExchange(projectId, userId, script, expectedRevision, shots, message, reply) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const user = getUser.get(userId)
+        const project = getProject.get(projectId, userId, userId)
+        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status: 'access-changed' }
+
+        const current = scripts.getScript(projectId, script.id)
+        if (!current || current.updatedAt !== script.updatedAt || current.name !== script.name || current.content !== script.content) return { status: 'script-changed' }
+
+        const table = shots ? storyboardTables.saveStoryboardTable(projectId, script, shots, expectedRevision) : storyboardTables.getStoryboardTable(projectId, script.id)
+        if (!table || (!shots && table.revision !== expectedRevision)) return { status: 'table-changed' }
+        const exchange = productionAgent.saveProductionAgentExchange(projectId, script.id, userId, message, reply)
+        db.exec('COMMIT')
+        return { status: 'saved', table, exchange }
+      } finally {
+        if (db.isTransaction) db.exec('ROLLBACK')
+      }
+    },
+    listProductionVariants(projectId, scriptId) {
+      if (!scripts.getScript(projectId, scriptId)) return []
+      return listProductionVariants.all(scriptId).map(({ id }) => assets.getAsset(projectId, id)).filter(Boolean)
+    },
+    saveDerivativeAnalysis(projectId, userId, scriptId, items) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const linkedBases = new Set(assets.listScriptAssets(projectId, scriptId).filter((item) => !item.baseAssetId).map(({ id }) => id))
+        const currentVariants = assets.listAssetVariants(projectId)
+        const normalized = (value) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+        const selected = []
+        let created = 0
+        clearProductionVariants.run(scriptId)
+        for (const item of items) {
+          if (!linkedBases.has(item.baseId)) throw new Error('A base asset is no longer linked to this script.')
+          let variant = item.variantId ? currentVariants.find((candidate) => candidate.id === item.variantId && candidate.baseAssetId === item.baseId) : currentVariants.find((candidate) => candidate.baseAssetId === item.baseId && normalized(candidate.name) === normalized(item.name))
+          if (item.variantId && !variant) throw new Error('A selected variant is no longer available.')
+          if (!variant) {
+            variant = assets.createAssetVariant(projectId, userId, item.baseId, { name: item.name, description: item.description, prompt: '', remarks: item.remarks })
+            currentVariants.push(variant); created++
+          }
+          linkProductionVariant.run(scriptId, variant.id, new Date().toISOString())
+          selected.push(variant)
+        }
+        db.exec('COMMIT')
+        return { created, variants: [...new Map(selected.map((item) => [item.id, item])).values()] }
+      } finally { if (db.isTransaction) db.exec('ROLLBACK') }
+    },
     saveExtractedAssets(projectId, userId, source, drafts) {
       db.exec('BEGIN IMMEDIATE')
       try {

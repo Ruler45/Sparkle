@@ -140,10 +140,10 @@ export function createCloudinaryAssetUploader({ cloudName, cloudApiKey, cloudApi
       const saved = await response.json()
       if (typeof saved.public_id !== 'string') throw new Error('Invalid upload response')
       return {
-        imageUrl: to16By9CloudinaryUrl(saved.secure_url),
+        imageUrl: cloudinaryUrl(saved.secure_url),
         imageProvider: 'cloudinary',
         imageStorageKey: saved.public_id,
-        aspectRatio: '16:9',
+        aspectRatio: imageAspectRatio(saved),
       }
     } catch {
       throw new AssetGenerationError(502, 'Cloudinary returned an invalid image reference.')
@@ -151,25 +151,34 @@ export function createCloudinaryAssetUploader({ cloudName, cloudApiKey, cloudApi
   }
 }
 
-function isPngNear16By9(base64) {
-  const bytes = Buffer.from(base64, 'base64')
-  if (bytes.length < 24 ||
-    !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
-    bytes.toString('ascii', 12, 16) !== 'IHDR') return false
-  const width = bytes.readUInt32BE(16)
-  const height = bytes.readUInt32BE(20)
-  if (!width || !height || width <= height) return false
-  return Math.abs((width / height) / (16 / 9) - 1) <= 0.01
+function generatedImageData(value) {
+  if (typeof value !== 'string') throw new Error('Missing image data')
+  const encoded = value.replace(/^data:image\/(?:png|jpeg|webp);base64,/i, '')
+  if (!encoded || encoded.length > 28_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error('Invalid image data')
+  const bytes = Buffer.from(encoded, 'base64')
+  let mime
+  if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) mime = 'image/png'
+  else if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mime = 'image/jpeg'
+  else if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') mime = 'image/webp'
+  else throw new Error('Unsupported image format')
+  return `data:${mime};base64,${encoded}`
 }
 
-function to16By9CloudinaryUrl(secureUrl) {
+function cloudinaryUrl(secureUrl) {
   const url = new URL(secureUrl)
   const uploadPath = '/image/upload/'
   if (url.protocol !== 'https:' || url.hostname !== 'res.cloudinary.com' || !url.pathname.includes(uploadPath)) {
     throw new Error('Unexpected Cloudinary delivery URL')
   }
-  url.pathname = url.pathname.replace(uploadPath, `${uploadPath}c_fill,ar_16:9,w_1024,h_576/`)
   return url.href
+}
+
+function imageAspectRatio({ width, height }) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return 'unknown'
+  let a = width
+  let b = height
+  while (b) [a, b] = [b, a % b]
+  return `${width / a}:${height / a}`
 }
 
 export function createArgoLinkImageGenerator({
@@ -221,21 +230,19 @@ export function createArgoLinkImageGenerator({
       throw providerError(response.status)
     }
 
-    let base64
+    let imageData
     try {
       const result = await response.json()
-      base64 = result.data?.[0]?.b64_json
-      if (typeof base64 !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error('No generated image')
-      if (!isPngNear16By9(base64)) throw new Error('Image is not a landscape PNG close to 16:9')
+      imageData = generatedImageData(result.data?.[0]?.b64_json)
     } catch {
-      throw new AssetGenerationError(502, 'ArgoLink returned an invalid image or one with the wrong aspect ratio.')
+      throw new AssetGenerationError(502, 'ArgoLink returned missing or unsupported image data. Expected a base64 PNG, JPEG, or WebP image.')
     }
 
     const timestamp = Math.floor(Date.now() / 1000)
     const publicId = `sigma/${asset.projectId}/${asset.id}/${view.key}-${randomUUID()}`
     const parameters = { overwrite: 'true', public_id: publicId, timestamp: String(timestamp) }
     const body = new FormData()
-    body.append('file', `data:image/png;base64,${base64}`)
+    body.append('file', imageData)
     body.append('api_key', cloudKey)
     body.append('timestamp', String(timestamp))
     body.append('public_id', publicId)
@@ -261,10 +268,10 @@ export function createArgoLinkImageGenerator({
       const saved = await upload.json()
       if (typeof saved.public_id !== 'string') throw new Error('Invalid upload response')
       return {
-        imageUrl: to16By9CloudinaryUrl(saved.secure_url),
+        imageUrl: cloudinaryUrl(saved.secure_url),
         imageProvider: 'cloudinary',
         imageStorageKey: saved.public_id,
-        aspectRatio: '16:9',
+        aspectRatio: imageAspectRatio(saved),
       }
     } catch {
       throw new AssetGenerationError(502, 'Cloudinary returned an invalid image reference.')

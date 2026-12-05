@@ -3,8 +3,10 @@ import { getAuth } from 'firebase-admin/auth'
 import { createApp } from './app.js'
 import { createArgoLinkAssetExtractor } from './asset-extraction.js'
 import { createArgoLinkImageGenerator, createArgoLinkPromptGenerator, createCloudinaryAssetUploader } from './asset-generation.js'
-import { createArgoLinkProductionAgent } from './production-agent.js'
+import { createArgoLinkProductionAgent, createCreativePlanner } from './production-agent.js'
+import { createDerivativeAnalyzer } from './derivative-analysis.js'
 import { openWorkspaceStore } from './store.js'
+import { createStoryboardPlanner } from './storyboard-planner.js'
 
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
 if (!projectId) {
@@ -40,6 +42,9 @@ const app = createApp({
     apiKey: process.env.ARGOLINK_API_KEY,
     model: process.env.ARGOLINK_MODEL?.trim() || undefined,
   }),
+  creativePlanner: createCreativePlanner({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
+  derivativeAnalyzer: createDerivativeAnalyzer({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
+  storyboardPlanner: createStoryboardPlanner({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
 })
 const port = Number(process.env.PORT || 3001)
 const host = process.env.HOST || 'localhost'
