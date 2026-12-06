@@ -6,6 +6,7 @@ import { api } from './auth'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
 import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
+import { defaultImageOptions, ImageGenerationOptions } from './ImageGenerationOptions'
 
 const types = [
   { value: '', label: 'All' },
@@ -38,6 +39,7 @@ export default function AssetVariants() {
   const [draft, setDraft] = useState(null)
   const [modalAction, setModalAction] = useState('')
   const [selectedImageId, setSelectedImageId] = useState('')
+  const [imageOptions, setImageOptions] = useState(defaultImageOptions)
   const [imagePreview, setImagePreview] = useState(null)
   const [busy, setBusy] = useState(false)
   const [startingGeneration, setStartingGeneration] = useState(false)
@@ -125,6 +127,29 @@ export default function AssetVariants() {
     setGenerationDialog({ base, asset, mode: asset ? 'edit' : 'create' })
   }
 
+  function upsertAssetRecord(updated) {
+    if (!updated?.id) return
+    resource.setData((basesList = []) => {
+      if (!updated.baseAssetId) {
+        const exists = basesList.some((base) => base.id === updated.id)
+        return exists
+          ? basesList.map((base) => base.id === updated.id ? { ...base, ...updated, variants: base.variants } : base)
+          : [{ ...updated, variants: [] }, ...basesList]
+      }
+      return basesList.map((base) => {
+        if (base.id !== updated.baseAssetId) return base
+        const variants = base.variants ?? []
+        const exists = variants.some((variant) => variant.id === updated.id)
+        return {
+          ...base,
+          variants: exists
+            ? variants.map((variant) => variant.id === updated.id ? updated : variant)
+            : [updated, ...variants],
+        }
+      })
+    })
+  }
+
   async function persistGenerationAsset() {
     if (!draft || !generationDialog) return null
     const creating = generationDialog.mode === 'create'
@@ -136,9 +161,9 @@ export default function AssetVariants() {
         : `${assetsRoute}/${encodeURIComponent(generationDialog.asset.id)}`
     const fields = isVariant ? draft : { ...draft, type: draft.type || generationDialog.asset.type }
     const updated = await api(user, endpoint, { method: creating ? 'POST' : 'PUT', body: fields })
-    setGenerationDialog((current) => current ? { ...current, asset: updated } : current)
+    setGenerationDialog((current) => current ? { ...current, mode: 'edit', asset: updated } : current)
     if (creating || isVariant) setExpanded((previous) => new Set(previous).add(generationDialog.base.id))
-    resource.reload()
+    upsertAssetRecord(updated)
     return updated
   }
 
@@ -151,7 +176,8 @@ export default function AssetVariants() {
       const target = await persistGenerationAsset()
       if (!target) return
       const endpoint = kind === 'image' ? 'generate-images' : mode === 'refine' ? 'refine-prompts' : 'generate-prompts'
-      const response = await api(user, `${assetsRoute}/${endpoint}`, { method: 'POST', body: { ids: [target.id] } })
+      const body = kind === 'image' ? { ids: [target.id], options: imageOptions } : { ids: [target.id] }
+      const response = await api(user, `${assetsRoute}/${endpoint}`, { method: 'POST', body })
       trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
       setSelectedIds(new Set())
       toast.success(`${kind === 'image' ? 'Image' : 'Prompt'} generation started for ${target.name}.`)
@@ -185,7 +211,7 @@ export default function AssetVariants() {
       const updated = await api(user, `${assetsRoute}/${encodeURIComponent(target.id)}/images`, { method: 'POST', body: { data } })
       setGenerationDialog((current) => current ? { ...current, asset: updated } : current)
       setSelectedImageId(updated.images?.find((image) => image.isSelected)?.id ?? updated.images?.[0]?.id ?? '')
-      resource.reload()
+      upsertAssetRecord(updated)
       toast.success('Image uploaded')
     } catch (uploadError) {
       setError(uploadError.message)
@@ -201,7 +227,7 @@ export default function AssetVariants() {
     try {
       const updated = await api(user, `${assetsRoute}/${encodeURIComponent(modalAsset.id)}/images/${encodeURIComponent(selectedImageId)}/select`, { method: 'PATCH', body: {} })
       setGenerationDialog((current) => current ? { ...current, asset: updated } : current)
-      resource.reload()
+      upsertAssetRecord(updated)
       toast.success('Selected image saved')
     } catch (selectionError) {
       setError(selectionError.message)
@@ -222,8 +248,9 @@ export default function AssetVariants() {
         ['image', imageTargets, 'generate-images'],
       ]) {
         if (!targets.length) continue
+        const body = kind === 'image' ? { ids: targets.map(({ id }) => id), options: imageOptions } : { ids: targets.map(({ id }) => id) }
         const response = await api(user, `${assetsRoute}/${endpoint}`, {
-          method: 'POST', body: { ids: targets.map(({ id }) => id) },
+          method: 'POST', body,
         })
         trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
         started += response.jobs.length
@@ -244,18 +271,30 @@ export default function AssetVariants() {
     setError('')
     try {
       if (deleting) {
-        await api(user, `${route}/bulk-delete`, { method: 'POST', body: { ids: [...selectedIds] } })
+        const deletedIds = new Set(selectedIds)
+        const previousData = resource.data
+        resource.setData((basesList = []) => basesList.map((base) => ({
+          ...base,
+          variants: (base.variants ?? []).filter((variant) => !deletedIds.has(variant.id)),
+        })))
+        try {
+          await api(user, `${route}/bulk-delete`, { method: 'POST', body: { ids: [...deletedIds] } })
+        } catch (deleteError) {
+          resource.setData(previousData)
+          throw deleteError
+        }
         setSelectedIds(new Set())
       } else if (adding) {
         const variant = await api(user, `${route}/${encodeURIComponent(dialog.base.id)}/variants`, { method: 'POST', body: fields })
         setExpanded((previous) => new Set(previous).add(dialog.base.id))
+        upsertAssetRecord(variant)
         toast.success(`Added ${variant.name} under ${dialog.base.name}.`)
       } else if (editing) {
         const saveRoute = dialog.asset.baseAssetId ? `${route}/${encodeURIComponent(dialog.asset.id)}` : `${assetsRoute}/${encodeURIComponent(dialog.asset.id)}`
-        await api(user, saveRoute, { method: 'PUT', body: fields })
+        const updated = await api(user, saveRoute, { method: 'PUT', body: fields })
+        upsertAssetRecord(updated)
       }
       setDialog(null)
-      resource.reload()
     } catch (saveError) {
       setError(saveError.message)
     } finally {
@@ -300,6 +339,7 @@ export default function AssetVariants() {
             <button className="icon-button" type="submit" aria-label="Search" title="Search"><Search size={18} /></button>
           </form>
           {project.canEdit && <>
+            <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} />
             <button className="button button-outline" type="button" disabled={!selectedVariants.length || startingGeneration} onClick={() => generate(selectedVariants)}>
               {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Batch generate
             </button>
@@ -392,6 +432,7 @@ export default function AssetVariants() {
                   {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
                 </button>
               </div>
+              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={busy || startingGeneration || Boolean(modalAction)} />
               {generationUsesBaseReference && !generationDialog.base.imageUrl && <p className="asset-images-empty">Generate or upload an image for the base asset before creating an image derivative.</p>}
               {generationUsesBaseReference
                 ? <label>Type<input value={types.find((item) => item.value === generationDialog.base.type)?.label ?? generationDialog.base.type} readOnly /></label>

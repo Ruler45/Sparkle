@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Clapperboard, Film, Images, LockKeyhole, Plus, Sparkles, X } from 'lucide-react'
+import { Check, Clapperboard, Download, Film, Images, LoaderCircle, LockKeyhole, Maximize2, Plus, Sparkles, X } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
@@ -14,18 +15,26 @@ const resolutionLabel = (value) => value.endsWith('k') ? value.toUpperCase() : v
 const pendingTake = ({ status }) => ['queued', 'submitting', 'running'].includes(status)
 const shotKey = (shot) => `${shot.id}:${shot.from}`
 
-function PanelList({ panels, selected, choose, takesFor }) {
+function PanelList({ panels, selected, choose, takesFor, selectedCount, stitching, onStitch }) {
   return <aside className="video-panel-list" aria-label="Panels">
     <header><h2>Panels</h2><span>{panels.length}</span></header>
     <div className="video-panel-scroll">{panels.map((panel) => {
       const first = panel.shots[0].shotNumber
       const last = panel.shots.at(-1).shotNumber
-      const takeCount = takesFor(panel).filter(({ status }) => status === 'completed').length
+      const panelTakes = takesFor(panel)
+      const takeCount = panelTakes.filter(({ status }) => status === 'completed').length
+      const hasSelected = panelTakes.some(({ status, isSelected }) => status === 'completed' && isSelected)
       return <button type="button" key={panel.id} className="video-panel-option" aria-pressed={selected === panel.id} onClick={() => choose(panel.id)}>
         <span className="video-panel-option-title"><strong>Panel {panel.number}</strong><span>{time(panel.duration)}</span></span>
-        <span className="video-panel-option-detail"><span>{first === last ? `Shot ${first}` : `Shots ${first}–${last}`}</span><span>{takeCount} {takeCount === 1 ? 'take' : 'takes'}</span></span>
+        <span className="video-panel-option-detail"><span>{first === last ? `Shot ${first}` : `Shots ${first}–${last}`}</span><span>{hasSelected ? 'Selected · ' : ''}{takeCount} {takeCount === 1 ? 'take' : 'takes'}</span></span>
       </button>
     })}</div>
+    <footer className="video-stitch-bar">
+      <button type="button" className="button button-primary compact" disabled={!selectedCount || stitching} onClick={onStitch}>
+        {stitching ? <LoaderCircle className="asset-spinner" size={14} /> : <Film size={14} />}
+        {stitching ? 'Stitching…' : `Stitch selected (${selectedCount}/${panels.length})`}
+      </button>
+    </footer>
   </aside>
 }
 
@@ -63,14 +72,26 @@ function PanelShots({ shots }) {
   </section>
 }
 
-function Takes({ takes, models }) {
+function Takes({ takes, models, canEdit, busy, onSelect, onFullscreen }) {
   return <aside className="video-takes" aria-label="Generated takes">
     <header><h2>Takes</h2><span>{takes.filter(({ status }) => status === 'completed').length}</span></header>
     <div className="video-takes-scroll">
       {!takes.length && <div className="video-takes-empty"><Film size={24} aria-hidden="true" /><p>Generated takes will appear here.</p></div>}
-      {takes.map((take, index) => <article className="video-take-card" key={take.id}>
+      {takes.map((take, index) => <article className={`video-take-card${take.isSelected ? ' is-selected' : ''}`} key={take.id}>
         {take.status === 'completed' && <video src={take.videoUrl} controls playsInline preload="metadata" aria-label={`Take ${takes.length - index}`} />}
         <div className="video-take-caption"><strong>Take {takes.length - index}</strong><span>{models.find(({ id }) => id === take.model)?.name ?? take.model} · {time(take.duration)}</span><span>{resolutionLabel(take.resolution)} · {take.aspectRatio} · {take.generateAudio ? 'Audio' : 'Silent'}</span></div>
+        {take.status === 'completed' && (
+          <div className="video-take-actions">
+            {canEdit && (
+              <button type="button" className={`button compact ${take.isSelected ? 'button-primary' : 'button-outline'}`} disabled={busy || take.isSelected} onClick={() => onSelect(take.id)}>
+                <Check size={13} /> {take.isSelected ? 'Selected' : 'Select'}
+              </button>
+            )}
+            <button type="button" className="button button-outline compact" aria-label={`Full screen Take ${takes.length - index}`} title="Full screen" onClick={() => onFullscreen({ ...take, label: `Take ${takes.length - index}` })}>
+              <Maximize2 size={13} /> Full screen
+            </button>
+          </div>
+        )}
         {pendingTake(take) && <div className="video-take-status" role="status">
           {take.status === 'queued' ? 'Queued' : 'Generating'}{Number.isFinite(take.progress) ? ` · ${take.progress}%` : '…'}
           {Number.isFinite(take.progress) && <progress max="100" value={take.progress} aria-label="Take progress" />}
@@ -111,6 +132,10 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const [error, setError] = useState('')
   const [pickerPanel, setPickerPanel] = useState(null)
   const [refinePanel, setRefinePanel] = useState(null)
+  const [fullscreenTake, setFullscreenTake] = useState(null)
+  const [selectingTakeId, setSelectingTakeId] = useState('')
+  const [stitching, setStitching] = useState(false)
+  const [stitchedVideoUrl, setStitchedVideoUrl] = useState('')
   const update = loadedPanel && updates[loadedPanel.id]
   const panel = update && update.revision > loadedPanel.revision ? { ...loadedPanel, ...update } : loadedPanel
   const pendingPrompt = usePendingProductionJob(user.uid, project.id, scriptId)
@@ -186,6 +211,52 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
     })
   }
 
+  useEffect(() => {
+    return () => {
+      if (stitchedVideoUrl) URL.revokeObjectURL(stitchedVideoUrl)
+    }
+  }, [stitchedVideoUrl])
+
+  async function selectTake(takeId) {
+    if (!panelRoute || selectingTakeId) return
+    setSelectingTakeId(takeId)
+    setError('')
+    try {
+      const { take } = await api(user, `${panelRoute}/takes/${encodeURIComponent(takeId)}/select`, { method: 'PATCH' })
+      setTakeUpdates((current) => {
+        const next = { ...current }
+        for (const item of takesFor(panel)) {
+          if (item.id === take.id) next[item.id] = { ...item, ...take, isSelected: true }
+          else if (item.isSelected) next[item.id] = { ...item, isSelected: false }
+        }
+        return next
+      })
+      toast.success('Take selected for stitching')
+    } catch (err) {
+      setError(err.message)
+      toast.error('Could not select take', { description: err.message })
+    } finally {
+      setSelectingTakeId('')
+    }
+  }
+
+  async function stitchSelected() {
+    if (!route || stitching) return
+    setStitching(true)
+    setError('')
+    try {
+      const blob = await api(user, `${route}/stitch`, { method: 'POST', responseType: 'blob' })
+      if (stitchedVideoUrl) URL.revokeObjectURL(stitchedVideoUrl)
+      setStitchedVideoUrl(URL.createObjectURL(blob))
+      toast.success('Stitched video ready')
+    } catch (err) {
+      setError(err.message)
+      toast.error('Could not stitch videos', { description: err.message })
+    } finally {
+      setStitching(false)
+    }
+  }
+
   function startTake() {
     return run((revision) => api(user, `${panelRoute}/takes`, { method: 'POST', body: { revision } }), ({ take }) => {
       setTakeUpdates((current) => ({ ...current, [take.id]: take }))
@@ -213,12 +284,21 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const canStartTake = canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences
   const durations = Array.from({ length: renderModel.maxSeconds - renderModel.minSeconds + 1 }, (_, index) => renderModel.minSeconds + index)
 
+  const selectedPanelCount = data.panels.filter((item) => takesFor(item).some((take) => take.status === 'completed' && take.isSelected)).length
+
   return <section className="video-workspace" aria-label="Video Workspace">
-    <PanelList panels={data.panels} selected={panel.id} choose={choosePanel} takesFor={takesFor} />
+    <PanelList panels={data.panels} selected={panel.id} choose={choosePanel} takesFor={takesFor} selectedCount={selectedPanelCount} stitching={stitching} onStitch={stitchSelected} />
     <main className="video-panel-work" aria-label="Panel editor">
       <header className="video-panel-header">
         <div><h1>Panel {panel.number}</h1><p>{time(panel.duration)} of storyboard · Table revision {data.tableRevision}</p></div>
-        <span className="video-model-label" title="Project base video model"><LockKeyhole size={14} /> {data.model.name} · {data.model.maxSeconds} s max</span>
+        <div className="video-header-actions">
+          <button type="button" className="button button-outline compact" disabled={!selectedPanelCount || stitching} onClick={stitchSelected}
+            title="Programmatically stitch the selected video take from each panel">
+            {stitching ? <LoaderCircle className="asset-spinner" size={14} /> : <Film size={14} />}
+            {stitching ? 'Stitching…' : `Stitch selected (${selectedPanelCount}/${data.panels.length})`}
+          </button>
+          <span className="video-model-label" title="Project base video model"><LockKeyhole size={14} /> {data.model.name} · {data.model.maxSeconds} s max</span>
+        </div>
       </header>
       <div className="video-panel-body">
         <PanelShots key={panel.id} shots={panel.shots} />
@@ -263,7 +343,18 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         {canEdit && <button type="button" className="button button-primary" disabled={!canStartTake} onClick={startTake}><Film size={16} /> {hasActiveTake ? 'Take in progress' : 'Generate take'}</button>}
       </footer>
     </main>
-    <Takes takes={takes} models={data.renderModels} />
+    <Takes takes={takes} models={data.renderModels} canEdit={canEdit} busy={Boolean(selectingTakeId)} onSelect={selectTake} onFullscreen={setFullscreenTake} />
+    {fullscreenTake && <Modal title={fullscreenTake.label} close={() => setFullscreenTake(null)} className="asset-image-dialog">
+      <video className="video-take-fullscreen" src={fullscreenTake.videoUrl} controls autoPlay playsInline />
+    </Modal>}
+    {stitchedVideoUrl && <Modal title={`Stitched Video — ${scriptName || 'Story'}`} close={() => setStitchedVideoUrl('')} className="asset-image-dialog">
+      <div className="video-stitched-preview">
+        <video className="video-take-fullscreen" src={stitchedVideoUrl} controls autoPlay playsInline />
+        <div className="form-actions">
+          <a className="button button-primary" href={stitchedVideoUrl} download={`${(scriptName || 'stitched-video').replace(/[^a-z0-9_-]+/gi, '-').toLowerCase()}.mp4`}><Download size={16} /> Download MP4</a>
+        </div>
+      </div>
+    </Modal>}
     {pickerPanel === panel.id && <AssetPicker assets={data.assets} used={new Set(panel.references.map(({ id }) => id))} busy={busy} error={error} onClose={() => { setPickerPanel(null); setError('') }} onChoose={(id) => updatePanel({ addedAssetIds: [...panel.addedAssetIds, id] }, () => setPickerPanel(null))} />}
     {refinePanel === panel.id && <Modal title="Refine video prompt" busy={busy} close={() => { setRefinePanel(null); setError('') }}>
       <form className="project-form" onSubmit={(event) => {

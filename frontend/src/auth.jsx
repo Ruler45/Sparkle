@@ -101,7 +101,10 @@ export async function api(user, route, options = {}) {
     throw new Error('Could not reach the Sparkle API. Check your connection and try again.')
   }
   if (response.status === 204) return
-  const data = await response.json()
-  if (!response.ok) throw Object.assign(new Error(data.error || 'The request failed. Please try again.'), { status: response.status })
-  return data
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw Object.assign(new Error(data.error || 'The request failed. Please try again.'), { status: response.status })
+  }
+  if (options.responseType === 'blob') return response.blob()
+  return response.json()
 }

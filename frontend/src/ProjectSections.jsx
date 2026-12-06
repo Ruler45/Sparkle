@@ -51,9 +51,9 @@ export function ProjectSection({ page }) {
     setSaving(true)
     setError('')
     try {
-      await api(user, route, { method: 'POST', body })
+      const created = await api(user, route, { method: 'POST', body })
       setAdding(false)
-      resource.reload()
+      resource.setData((list = []) => [created, ...list])
     } catch (error) {
       setError(error.message)
     } finally {

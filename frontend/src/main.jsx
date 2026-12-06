@@ -9,6 +9,7 @@ import { AuthProvider } from './auth'
 import { AssetExtractionMonitor } from './AssetExtractionMonitor'
 import Landing from './Landing'
 import { ProjectDetails, ProjectOverview, Projects, Team, Workspace } from './Workspace'
+import { HandbooksAdmin } from './HandbooksAdmin'
 import { ProjectSection, projectPages } from './ProjectSections'
 
 function LegacyProjectRedirect() {
@@ -37,6 +38,7 @@ createRoot(document.getElementById('root')).render(
               ))}
             </Route>
             <Route path="team" element={<Team />} />
+            <Route path="handbooks" element={<HandbooksAdmin />} />
             <Route path="*" element={<Navigate to="/app" replace />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

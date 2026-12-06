@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from 'react'
-import { ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
+import { BookOpen, ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
@@ -65,7 +65,10 @@ export function Workspace() {
       {!projectView && <nav className="workspace-sidebar" aria-label="Workspace">
           <Brand to="/app" />
             <NavLink to="/app" end><LayoutGrid size={17} /> Projects</NavLink>
-            {profile.data?.role === 'admin' && <NavLink to="/app/team"><Shield size={17} /> Team</NavLink>}
+            {profile.data?.role === 'admin' && <>
+              <NavLink to="/app/team"><Shield size={17} /> Team</NavLink>
+              <NavLink to="/app/handbooks"><BookOpen size={17} /> Handbooks</NavLink>
+            </>}
           <SidebarAccount user={user} profile={profile.data} leave={leave} />
       </nav>}
       <main className={`app-main page-width${projectView ? '' : ' has-workspace-sidebar'}`}>
@@ -76,10 +79,30 @@ export function Workspace() {
   )
 }
 
-function ProjectForm({ project, saving, error, onSubmit, onCancel }) {
+function ProjectForm({ user, project, saving, error, onSubmit, onCancel }) {
+  const handbooks = useResource(user, '/handbooks')
+  const visualOptions = handbooks.data?.visualHandbooks ?? []
+  const directorOptions = handbooks.data?.directorsHandbooks ?? []
+  const [visualHandbookId, setVisualHandbookId] = useState(project?.visualHandbookId || 'us-drama')
+  const [visualHandbook, setVisualHandbook] = useState(project?.visualHandbook || '')
+  const [customVisualOpen, setCustomVisualOpen] = useState(Boolean(project?.visualHandbook) || project?.visualHandbookId === 'custom')
+  const [directorsHandbookId, setDirectorsHandbookId] = useState(project?.directorsHandbookId || 'classical-drama')
+  const [directorsHandbook, setDirectorsHandbook] = useState(project?.directorsHandbook || '')
+  const [customDirectorOpen, setCustomDirectorOpen] = useState(Boolean(project?.directorsHandbook) || project?.directorsHandbookId === 'custom')
+
+  const selectedVisual = visualOptions.find((item) => item.id === visualHandbookId)
+  const selectedDirector = directorOptions.find((item) => item.id === directorsHandbookId)
+
   function submit(event) {
     event.preventDefault()
-    onSubmit(Object.fromEntries(new FormData(event.currentTarget)))
+    const values = Object.fromEntries(new FormData(event.currentTarget))
+    onSubmit({
+      ...values,
+      visualHandbookId,
+      visualHandbook: customVisualOpen || visualHandbookId === 'custom' ? visualHandbook : '',
+      directorsHandbookId,
+      directorsHandbook: customDirectorOpen || directorsHandbookId === 'custom' ? directorsHandbook : '',
+    })
   }
   return (
     <form className="project-form" onSubmit={submit}>
@@ -88,6 +111,48 @@ function ProjectForm({ project, saving, error, onSubmit, onCancel }) {
         <label>Format<select name="format" defaultValue={project?.format || formats[0]}>{formats.map((format) => <option key={format}>{format}</option>)}</select></label>
         <label>Stage<select name="status" defaultValue={project?.status || stages[0]}>{stages.map((stage) => <option key={stage}>{stage}</option>)}</select></label>
       </div>
+      <div className="field-pair">
+        <label>Visual Handbook
+          <select value={visualHandbookId} onChange={(event) => {
+            const nextId = event.target.value
+            setVisualHandbookId(nextId)
+            if (nextId === 'custom') setCustomVisualOpen(true)
+          }}>
+            {visualOptions.length ? visualOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>) : <option value={visualHandbookId}>{visualHandbookId}</option>}
+          </select>
+          {selectedVisual?.summary && <span className="handbook-hint">{selectedVisual.summary}</span>}
+          {visualHandbookId !== 'custom' && (
+            <button type="button" className="handbook-toggle" onClick={() => setCustomVisualOpen((open) => !open)}>
+              {customVisualOpen ? 'Use preset default' : 'Customize instructions'}
+            </button>
+          )}
+        </label>
+        <label>Director’s Handbook
+          <select value={directorsHandbookId} onChange={(event) => {
+            const nextId = event.target.value
+            setDirectorsHandbookId(nextId)
+            if (nextId === 'custom') setCustomDirectorOpen(true)
+          }}>
+            {directorOptions.length ? directorOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>) : <option value={directorsHandbookId}>{directorsHandbookId}</option>}
+          </select>
+          {selectedDirector?.summary && <span className="handbook-hint">{selectedDirector.summary}</span>}
+          {directorsHandbookId !== 'custom' && (
+            <button type="button" className="handbook-toggle" onClick={() => setCustomDirectorOpen((open) => !open)}>
+              {customDirectorOpen ? 'Use preset default' : 'Customize instructions'}
+            </button>
+          )}
+        </label>
+      </div>
+      {(customVisualOpen || visualHandbookId === 'custom') && (
+        <label>Visual Handbook instructions <span className="optional">(optional override)</span>
+          <textarea maxLength={4000} rows={3} value={visualHandbook} onChange={(event) => setVisualHandbook(event.target.value)} placeholder={selectedVisual?.instructions || 'Describe the project-wide visual style, lighting, color grade, and rendering look…'} />
+        </label>
+      )}
+      {(customDirectorOpen || directorsHandbookId === 'custom') && (
+        <label>Director’s Handbook instructions <span className="optional">(optional override)</span>
+          <textarea maxLength={4000} rows={3} value={directorsHandbook} onChange={(event) => setDirectorsHandbook(event.target.value)} placeholder={selectedDirector?.instructions || 'Describe the overall flow of directive decisions, pacing, camera intent, and storyboard approach…'} />
+        </label>
+      )}
       <label>Description <span className="optional">(optional)</span><textarea name="description" maxLength={1000} rows={4} defaultValue={project?.description} placeholder="What is this production about?" /></label>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
@@ -98,7 +163,7 @@ function ProjectForm({ project, saving, error, onSubmit, onCancel }) {
   )
 }
 
-function ProjectDialog({ project, close, save }) {
+function ProjectDialog({ user, project, close, save }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -115,7 +180,7 @@ function ProjectDialog({ project, close, save }) {
 
   return (
     <Modal title={project ? 'Edit project' : 'New project'} close={close} busy={saving}>
-      <ProjectForm project={project} saving={saving} error={error} onSubmit={submit} onCancel={close} />
+      <ProjectForm user={user} project={project} saving={saving} error={error} onSubmit={submit} onCancel={close} />
     </Modal>
   )
 }
@@ -179,7 +244,7 @@ export function Projects() {
           {!search && filter !== 'shared' && <button className="button button-outline" type="button" onClick={() => setCreating(true)}><Plus size={17} /> Create a project</button>}
         </div>
       )}
-      {creating && <ProjectDialog close={() => setCreating(false)} save={create} />}
+      {creating && <ProjectDialog user={user} close={() => setCreating(false)} save={create} />}
     </>
   )
 }
@@ -194,14 +259,21 @@ function Sharing({ user, project }) {
   async function change(method, member) {
     setBusy(true)
     setError('')
+    const previousMembers = members.data
+    if (method === 'DELETE' && member) {
+      members.setData((list = []) => list.filter((item) => item.id !== member.id))
+    }
     try {
-      await api(user, member ? `${route}/${encodeURIComponent(member.id)}` : route, {
+      const updated = await api(user, member ? `${route}/${encodeURIComponent(member.id)}` : route, {
         method,
         body: method === 'POST' ? { email } : undefined,
       })
-      if (method === 'POST') setEmail('')
-      members.reload()
+      if (method === 'POST') {
+        setEmail('')
+        if (Array.isArray(updated)) members.setData(updated)
+      }
     } catch (error) {
+      members.setData(previousMembers)
       setError(error.message)
     } finally {
       setBusy(false)
@@ -266,12 +338,15 @@ function ProjectView({ projectId }) {
         {projectPages.map(({ path, title, Icon }) => (
           <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
         ))}
-        {profile.role === 'admin' && <NavLink to="/app/team" title="Team"><Shield size={18} aria-hidden="true" /><span className="project-sidebar-label">Team</span></NavLink>}
+        {profile.role === 'admin' && <>
+          <NavLink to="/app/team" title="Team"><Shield size={18} aria-hidden="true" /><span className="project-sidebar-label">Team</span></NavLink>
+          <NavLink to="/app/handbooks" title="Handbooks"><BookOpen size={18} aria-hidden="true" /><span className="project-sidebar-label">Handbooks</span></NavLink>
+        </>}
         <SidebarAccount user={user} profile={profile} leave={leave} />
       </nav>
       <div className="project-page">
         <Suspense fallback={<p className="feedback" role="status">Loading project page…</p>}>
-          <Outlet context={{ user, project, reloadProject: resource.reload }} />
+          <Outlet context={{ user, project, reloadProject: resource.reload, setProject: resource.setData }} />
         </Suspense>
       </div>
     </div>
@@ -279,13 +354,17 @@ function ProjectView({ projectId }) {
 }
 
 export function ProjectOverview() {
-  const { user, project, reloadProject } = useOutletContext()
+  const { user, project, setProject } = useOutletContext()
+  const handbooks = useResource(user, '/handbooks')
   const [editing, setEditing] = useState(false)
 
+  const visualLabel = handbooks.data?.visualHandbooks?.find((item) => item.id === project.visualHandbookId)?.name ?? project.visualHandbookId ?? 'US Drama'
+  const directorLabel = handbooks.data?.directorsHandbooks?.find((item) => item.id === project.directorsHandbookId)?.name ?? project.directorsHandbookId ?? 'Classical Drama'
+
   async function save(values) {
-    await api(user, `/projects/${encodeURIComponent(project.id)}`, { method: 'PATCH', body: values })
+    const updated = await api(user, `/projects/${encodeURIComponent(project.id)}`, { method: 'PATCH', body: values })
+    setProject(updated)
     setEditing(false)
-    reloadProject()
   }
 
   return (
@@ -305,12 +384,14 @@ export function ProjectOverview() {
           <dl className="project-facts">
             <div><dt>Stage</dt><dd>{project.status}</dd></div>
             <div><dt>Video aspect ratio</dt><dd>{project.videoAspectRatio}</dd></div>
+            <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook ? ' (customized)' : ''}</dd></div>
+            <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook ? ' (customized)' : ''}</dd></div>
             <div><dt>Last updated</dt><dd>{date.format(new Date(project.updatedAt))}</dd></div>
           </dl>
         </section>
         {project.canShare && <Sharing user={user} project={project} />}
       </div>
-      {editing && <ProjectDialog project={project} close={() => setEditing(false)} save={save} />}
+      {editing && <ProjectDialog user={user} project={project} close={() => setEditing(false)} save={save} />}
     </>
   )
 }
@@ -325,10 +406,13 @@ export function Team() {
   async function update(person, role) {
     setChange(person.id)
     setError('')
+    const previousUsers = resource.data
+    resource.setData((list = []) => list.map((item) => item.id === person.id ? { ...item, role } : item))
     try {
-      await api(user, `/admin/users/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { role } })
-      resource.reload()
+      const updated = await api(user, `/admin/users/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { role } })
+      if (updated?.id) resource.setData((list = []) => list.map((item) => item.id === updated.id ? updated : item))
     } catch (error) {
+      resource.setData(previousUsers)
       setError(error.message)
     } finally {
       setChange(null)

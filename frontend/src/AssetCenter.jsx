@@ -6,6 +6,7 @@ import { api } from './auth'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
 import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
+import { defaultImageOptions, ImageGenerationOptions } from './ImageGenerationOptions'
 
 const assetTypes = [
   { value: 'character', name: 'Character', label: 'Characters' },
@@ -65,6 +66,7 @@ export default function AssetCenter() {
   const [modalAction, setModalAction] = useState('')
   const [modalPrompt, setModalPrompt] = useState('')
   const [selectedImageId, setSelectedImageId] = useState('')
+  const [imageOptions, setImageOptions] = useState(defaultImageOptions)
   const results = (assets.data ?? []).filter((asset) => (
     (!type || asset.type === type) &&
     (!status || (status === 'need-prompt' && !asset.prompt && !asset.imageUrl) ||
@@ -100,7 +102,14 @@ export default function AssetCenter() {
       setGeneratingPromptIds(getGeneratingAssetIds(user.uid, project.id, 'prompt'))
     }
     function onGenerationComplete(event) {
-      if (event.detail?.projectId === project.id) assets.reload()
+      if (event.detail?.projectId === project.id) {
+        const { assetId, kind, result } = event.detail
+        if (kind === 'prompt' && assetId && result?.prompt) {
+          assets.setData((list = []) => list.map((item) => item.id === assetId ? { ...item, prompt: result.prompt } : item))
+        } else {
+          assets.reload()
+        }
+      }
       refreshGenerating()
     }
     window.addEventListener(assetGenerationJobsUpdatedEvent, refreshGenerating)
@@ -116,8 +125,11 @@ export default function AssetCenter() {
     setStartingGeneration(true)
     try {
       const endpoint = kind === 'image' ? 'generate-images' : mode === 'refine' ? 'refine-prompts' : 'generate-prompts'
+      const body = kind === 'image'
+        ? { ids: candidates.map(({ id }) => id), options: imageOptions }
+        : { ids: candidates.map(({ id }) => id) }
       const response = await api(user, `${route}/${endpoint}`, {
-        method: 'POST', body: { ids: candidates.map(({ id }) => id) },
+        method: 'POST', body,
       })
       trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
       setSelectedIds(new Set())
@@ -164,7 +176,7 @@ export default function AssetCenter() {
       })
       const uploaded = updated.images?.find((image) => image.isSelected) ?? updated.images?.[0]
       if (uploaded) setSelectedImageId(uploaded.id)
-      assets.reload()
+      assets.setData((list = []) => list.map((item) => item.id === updated.id ? updated : item))
       toast.success('Image uploaded')
     } catch (uploadError) {
       toast.error('Could not upload image', { description: uploadError.message })
@@ -176,11 +188,22 @@ export default function AssetCenter() {
   async function confirmImageSelection() {
     if (!asset || !selectedImageId) return
     setModalAction('select')
+    const previousAssets = assets.data
+    assets.setData((list = []) => list.map((item) => {
+      if (item.id !== asset.id) return item
+      const chosen = item.images?.find((image) => image.id === selectedImageId)
+      return {
+        ...item,
+        imageUrl: chosen?.imageUrl ?? item.imageUrl,
+        images: item.images?.map((image) => ({ ...image, isSelected: image.id === selectedImageId })) ?? [],
+      }
+    }))
     try {
-      await api(user, `${route}/${encodeURIComponent(asset.id)}/images/${encodeURIComponent(selectedImageId)}/select`, { method: 'PATCH', body: {} })
-      assets.reload()
+      const updated = await api(user, `${route}/${encodeURIComponent(asset.id)}/images/${encodeURIComponent(selectedImageId)}/select`, { method: 'PATCH', body: {} })
+      assets.setData((list = []) => list.map((item) => item.id === updated.id ? updated : item))
       toast.success('Selected image saved')
     } catch (selectionError) {
+      assets.setData(previousAssets)
       toast.error('Could not select image', { description: selectionError.message })
     } finally {
       setModalAction('')
@@ -244,12 +267,23 @@ export default function AssetCenter() {
     setError('')
     try {
       if (deleting) {
-        await api(user, `${route}/bulk-delete`, { method: 'POST', body: { ids: dialog.selection.map(({ id }) => id) } })
+        const deletedIds = new Set(dialog.selection.map(({ id }) => id))
+        const previousAssets = assets.data
+        assets.setData((list = []) => list.filter((item) => !deletedIds.has(item.id)))
+        try {
+          await api(user, `${route}/bulk-delete`, { method: 'POST', body: { ids: [...deletedIds] } })
+        } catch (deleteError) {
+          assets.setData(previousAssets)
+          throw deleteError
+        }
       } else {
-        await api(user, asset ? `${route}/${encodeURIComponent(asset.id)}` : route, {
+        const saved = await api(user, asset ? `${route}/${encodeURIComponent(asset.id)}` : route, {
           method: asset ? 'PUT' : 'POST',
           body: fields,
         })
+        assets.setData((list = []) => asset
+          ? list.map((item) => item.id === saved.id ? saved : item)
+          : [saved, ...list])
         if (!asset) {
           setType(fields.type)
           setQuery('')
@@ -259,7 +293,6 @@ export default function AssetCenter() {
       }
       setSelectedIds(new Set())
       setDialog(null)
-      assets.reload()
     } catch (error) {
       setError(error.message)
     } finally {
@@ -314,6 +347,7 @@ export default function AssetCenter() {
           </div>
           {project.canEdit && (
             <div className="asset-generation">
+              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} />
               <button className="button button-outline" type="button" disabled={!promptEligible.length || startingGeneration}
                 title="Generate or replace prompts for selected assets" onClick={() => generate('prompt')}>
                 {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} aria-hidden="true" />} {selected.some((record) => record.prompt) ? 'Regenerate prompt' : 'Generate prompt'}
@@ -401,6 +435,7 @@ export default function AssetCenter() {
                             {modalAction === 'image' || generatingAssetIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
                           </button>
                         </div>
+                        <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={Boolean(modalAction) || startingGeneration} />
                         <label>Type<select name="type" required defaultValue={asset.type}>
                           {assetTypes.map((item) => <option value={item.value} key={item.value}>{item.name}</option>)}
                         </select></label>
