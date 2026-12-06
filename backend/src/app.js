@@ -368,12 +368,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
             const updatedImages = []
             const views = getAssetImageViews(job.asset.type)
             for (const view of views) {
-              const current = store.getAsset(job.projectId, job.asset.id)
+              const current = await store.getAsset(job.projectId, job.asset.id)
               if (!current || current.prompt !== job.asset.prompt) {
                 throw new HttpError(409, 'The asset changed during image generation. Run it again.')
               }
               const image = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset })
-              const updated = store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
+              const updated = await store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
               if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
               updatedImages.push({ viewKey: view.key, viewLabel: view.label, ...image })
               job.result = { assetId: updated.id, assetName: updated.name, images: updatedImages }
@@ -399,7 +399,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     }
   }
 
-  function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate') {
+  async function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate') {
     const generator = kind === 'prompt' ? generateAssetPrompt : generateAssetImage
     if (!generator) {
       throw new HttpError(503, kind === 'prompt'
@@ -413,8 +413,15 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (kind === 'image' && assetsToGenerate.some((asset) => !asset.prompt)) {
       throw new HttpError(409, 'Images can only be generated for assets with a prompt.')
     }
-    if ((kind === 'image' || kind === 'phase3') && assetsToGenerate.some((asset) => asset.baseAssetId && !store.getAsset(projectId, asset.baseAssetId)?.imageUrl)) {
+    const baseAssets = new Map()
+    for (const asset of assetsToGenerate) {
+      if (asset.baseAssetId && !baseAssets.has(asset.baseAssetId)) baseAssets.set(asset.baseAssetId, await store.getAsset(projectId, asset.baseAssetId))
+    }
+    if ((kind === 'image' || kind === 'phase3') && assetsToGenerate.some((asset) => asset.baseAssetId && !baseAssets.get(asset.baseAssetId)?.imageUrl)) {
       throw new HttpError(409, 'Generate or upload an image for the base asset before generating this variant.')
+    }
+    if (assetsToGenerate.some((asset) => activeAssetGenerations.has(asset.id))) {
+      throw new HttpError(409, 'One or more selected assets are already being generated.')
     }
 
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
@@ -430,7 +437,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       assetId: asset.id,
       assetName: asset.name,
       asset,
-      baseAsset: asset.baseAssetId ? store.getAsset(projectId, asset.baseAssetId) : null,
+      baseAsset: asset.baseAssetId ? baseAssets.get(asset.baseAssetId) : null,
       status: 'queued',
       createdAt: new Date().toISOString(),
       startedAt: null,
@@ -511,7 +518,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.post(`${scripts}/bulk-extract-assets`, requireEditor, json, async (req, res) => {
     const ids = readSelection(req.body, 'scripts')
     if (ids.length > 100) throw new HttpError(400, 'Select 100 scripts or fewer at a time.')
-    const selectedScripts = ids.map((id) => store.getScript(req.project.id, id))
+    const selectedScripts = await Promise.all(ids.map((id) => store.getScript(req.project.id, id)))
     if (selectedScripts.some((script) => !script)) throw new HttpError(404, 'Some selected scripts are unavailable.')
     const jobs = enqueueAssetExtractions(req.project.id, req.user.id, selectedScripts)
     res.status(202).json({ jobs: jobs.map(publicScriptJob) })
@@ -821,10 +828,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         if (!linked.length) reply = 'No derivatives are linked to this script. Run Phase 2 first.'
         else {
           const missing = linked.filter((asset) => !asset.imageUrl)
-          const blocked = missing.filter((asset) => !store.getAsset(project.id, asset.baseAssetId)?.imageUrl)
+          const bases = await Promise.all(missing.map((asset) => store.getAsset(project.id, asset.baseAssetId)))
+          const blocked = missing.filter((asset, index) => !bases[index]?.imageUrl)
           const active = missing.filter((asset) => activeAssetGenerations.has(asset.id))
           const ready = missing.filter((asset) => !blocked.includes(asset) && !active.includes(asset))
-          if (ready.length) generationJobs = enqueueAssetGeneration(project.id, user.id, ready, 'phase3').map(publicAssetGenerationJob)
+          if (ready.length) generationJobs = (await enqueueAssetGeneration(project.id, user.id, ready, 'phase3')).map(publicAssetGenerationJob)
           const lines = [`Phase 3: ${ready.length} derivative${ready.length === 1 ? '' : 's'} queued for generation; ${linked.length - missing.length} already have an image.`]
           if (blocked.length) lines.push(`Base images needed: ${blocked.map((asset) => asset.name).join(', ')}.`)
           if (active.length) lines.push(`Already generating: ${active.map((asset) => asset.name).join(', ')}.`)
@@ -1044,28 +1052,28 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.post(`${assets}/generate-prompts`, requireEditor, assetJson, async (req, res) => {
     const ids = readSelection(req.body, 'assets')
     if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
-    const selectedAssets = ids.map((id) => store.getAsset(req.project.id, id))
+    const selectedAssets = await Promise.all(ids.map((id) => store.getAsset(req.project.id, id)))
     if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
-    const jobs = enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'prompt')
+    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'prompt')
     res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
   })
 
   app.post(`${assets}/refine-prompts`, requireEditor, assetJson, async (req, res) => {
     const ids = readSelection(req.body, 'assets')
     if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
-    const selectedAssets = ids.map((id) => store.getAsset(req.project.id, id))
+    const selectedAssets = await Promise.all(ids.map((id) => store.getAsset(req.project.id, id)))
     if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
     if (selectedAssets.some((asset) => !asset.prompt)) throw new HttpError(409, 'Generate a prompt before refining it.')
-    const jobs = enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'prompt', 'refine')
+    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'prompt', 'refine')
     res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
   })
 
   app.post(`${assets}/generate-images`, requireEditor, assetJson, async (req, res) => {
     const ids = readSelection(req.body, 'assets')
     if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
-    const selectedAssets = ids.map((id) => store.getAsset(req.project.id, id))
+    const selectedAssets = await Promise.all(ids.map((id) => store.getAsset(req.project.id, id)))
     if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
-    const jobs = enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image')
+    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image')
     res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
   })
 

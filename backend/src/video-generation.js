@@ -85,38 +85,45 @@ export function startVideoTakeWorker(store, provider) {
     active.add(take.id)
     try {
       if (take.status === 'queued') {
-        if (!store.claimVideoTake(take.id)) return
+        if (!await store.claimVideoTake(take.id)) return
         const user = await store.getUser(take.userId)
         const project = await store.getProject(take.projectId, take.userId)
         if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) {
           throw new VideoGenerationError('Project edit access changed before the take started.')
         }
         const requestId = await provider.submit({ ...JSON.parse(take.settings), model: take.model })
-        store.confirmVideoSubmission(take.id, requestId)
+        await store.confirmVideoSubmission(take.id, requestId)
       } else {
-        store.updateVideoTake(take.id, await provider.poll(take.requestId))
+        await store.updateVideoTake(take.id, await provider.poll(take.requestId))
       }
     } catch (error) {
       if (error instanceof VideoGenerationError) {
         const retry = take.status === 'running' && error.transient
-        store.updateVideoTake(take.id, retry ? { status: 'running' } : { status: 'failed', error: error.message })
+        await store.updateVideoTake(take.id, retry ? { status: 'running' } : { status: 'failed', error: error.message })
       } else {
         console.error('Video take worker failed:', error)
-        store.updateVideoTake(take.id, { status: 'failed', error: 'The take could not be processed. Check Generation Tasks before trying again.' })
+        await store.updateVideoTake(take.id, { status: 'failed', error: 'The take could not be processed. Check Generation Tasks before trying again.' })
       }
     } finally {
       active.delete(take.id)
     }
   }
 
-  function tick() {
+  let checking = false
+  async function tick() {
+    if (checking) return
+    checking = true
     const now = Date.now()
     try {
-      store.failInterruptedVideoSubmissions(new Date(now - 120_000).toISOString())
-      const pending = store.pendingVideoTakes(new Date(now - pollInterval).toISOString())
-      for (const take of pending.filter(({ id }) => !active.has(id)).slice(0, Math.max(0, 12 - active.size))) void advance(take)
+      await store.failInterruptedVideoSubmissions(new Date(now - 120_000).toISOString())
+      const pending = await store.pendingVideoTakes(new Date(now - pollInterval).toISOString())
+      for (const take of pending.filter(({ id }) => !active.has(id)).slice(0, Math.max(0, 12 - active.size))) {
+        void advance(take).catch((error) => console.error('Could not update video take:', error))
+      }
     } catch (error) {
       console.error('Could not check the video queue:', error)
+    } finally {
+      checking = false
     }
   }
 

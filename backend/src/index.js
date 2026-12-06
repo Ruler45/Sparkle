@@ -5,7 +5,7 @@ import { createArgoLinkAssetExtractor } from './asset-extraction.js'
 import { createArgoLinkImageGenerator, createArgoLinkPromptGenerator, createCloudinaryAssetUploader } from './asset-generation.js'
 import { createArgoLinkProductionAgent, createCreativePlanner } from './production-agent.js'
 import { createDerivativeAnalyzer } from './derivative-analysis.js'
-import { openWorkspaceStore } from './store.js'
+import { openPostgresStore } from './postgres/store.js'
 import { createStoryboardPlanner } from './storyboard-planner.js'
 import { createArgoLinkVideoProvider, createVideoPromptPlanner } from './video-generation.js'
 
@@ -15,8 +15,9 @@ if (!projectId) {
 }
 // ID token verification uses the project ID and Google's public signing keys.
 const auth = getAuth(initializeApp({ projectId }))
+const store = await openPostgresStore()
 const app = createApp({
-  store: await openWorkspaceStore(),
+  store,
   verifyIdToken: (token) => auth.verifyIdToken(token),
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
   extractAssets: createArgoLinkAssetExtractor({
@@ -55,4 +56,7 @@ const app = createApp({
 const port = Number(process.env.PORT || 3001)
 const host = process.env.HOST || 'localhost'
 const server = app.listen(port, host, () => console.log(`Sparkle API at http://${host}:${port}`))
-server.once('close', () => app.locals.videoWorker?.stop())
+server.once('close', () => {
+  app.locals.videoWorker?.stop()
+  void store.close().catch((error) => console.error('Could not close PostgreSQL connections:', error))
+})

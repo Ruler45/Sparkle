@@ -1,12 +1,12 @@
-import { openWorkspaceStore } from './store.js'
+import { openPostgresStore } from './postgres/store.js'
 
 const email = process.argv[2]?.trim().toLowerCase()
 if (!email) {
-  console.error('Usage: npm run grant-admin -- your-google-email@example.com')
+  console.error('Usage: pnpm run grant-admin your-google-email@example.com')
   process.exit(1)
 }
 
-const store = await openWorkspaceStore()
+const store = await openPostgresStore()
 try {
   const accounts = await store.findUsers(email)
   if (accounts.length !== 1) {
