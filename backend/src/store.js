@@ -9,6 +9,9 @@ import { createProductionAgentStore, productionAgentSchema } from './production-
 import { createCreativePlanStore, creativeDecisionSchema, creativePlanSchema } from './creative-plan-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
 import { createStoryboardTableStore, storyboardTableSchema } from './storyboard-table-store.js'
+import { createStoryboardStore, storyboardSchema } from './storyboard-store.js'
+import { createVideoWorkspaceStore, videoWorkspaceSchema } from './video-workspace-store.js'
+import { baseVideoModel as defaultVideoModel } from './video-panels.js'
 
 const userColumns = `
   id TEXT PRIMARY KEY,
@@ -133,10 +136,29 @@ export function openStore(path) {
     CREATE INDEX production_script_variants_by_variant ON production_script_variants(variant_id);
   `))
   migrate(db, 15, () => db.exec(storyboardTableSchema))
+  migrate(db, 16, () => db.exec(storyboardSchema))
+  migrate(db, 17, () => db.exec(videoWorkspaceSchema))
+  migrate(db, 18, () => db.exec(`
+    ALTER TABLE projects ADD COLUMN base_video_model TEXT;
+    CREATE TRIGGER projects_base_video_model_immutable
+      BEFORE UPDATE OF base_video_model ON projects
+      WHEN OLD.base_video_model IS NOT NULL AND NEW.base_video_model IS NOT OLD.base_video_model
+    BEGIN
+      SELECT RAISE(ABORT, 'The project base video model is locked');
+    END;
+  `))
+  migrate(db, 19, () => db.prepare('UPDATE projects SET base_video_model = ? WHERE base_video_model IS NULL').run('seedance-2.0'))
+  migrate(db, 20, () => db.exec('ALTER TABLE production_video_panels ADD COLUMN render_model TEXT'))
+  migrate(db, 21, () => db.exec(`
+    ALTER TABLE projects ADD COLUMN video_aspect_ratio TEXT NOT NULL DEFAULT '9:16';
+    ALTER TABLE production_video_panels ADD COLUMN render_duration INTEGER;
+    ALTER TABLE production_video_panels ADD COLUMN render_resolution TEXT NOT NULL DEFAULT '720p';
+    ALTER TABLE production_video_panels ADD COLUMN render_audio INTEGER NOT NULL DEFAULT 1 CHECK (render_audio IN (0, 1));
+  `))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
-    p.title, p.description, p.format, p.status,
+    p.title, p.description, p.format, p.status, p.base_video_model AS "baseVideoModel", p.video_aspect_ratio AS "videoAspectRatio",
     p.created_at AS "createdAt", p.updated_at AS "updatedAt"
   `
   const upsertUser = db.prepare(`
@@ -158,8 +180,8 @@ export function openStore(path) {
     ))
   `)
   const insertProject = db.prepare(`
-    INSERT INTO projects (id, owner_id, title, description, format, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const updateProject = db.prepare(`
     UPDATE projects SET title = ?, description = ?, format = ?, status = ?, updated_at = ?
@@ -184,6 +206,7 @@ export function openStore(path) {
   const scripts = createScriptStore(db)
   const productionAgent = createProductionAgentStore(db)
   const storyboardTables = createStoryboardTableStore(db)
+  const storyboards = createStoryboardStore(db)
   const listProductionVariants = db.prepare('SELECT variant_id AS id FROM production_script_variants WHERE script_id = ? ORDER BY created_at, variant_id')
   const clearProductionVariants = db.prepare('DELETE FROM production_script_variants WHERE script_id = ?')
   const linkProductionVariant = db.prepare('INSERT OR IGNORE INTO production_script_variants (script_id, variant_id, created_at) VALUES (?, ?, ?)')
@@ -193,8 +216,35 @@ export function openStore(path) {
     ...createProjectSectionStore(db),
     ...productionAgent,
     ...createCreativePlanStore(db),
+    ...createVideoWorkspaceStore(db),
     ...scripts,
     getStoryboardTable: storyboardTables.getStoryboardTable,
+    getStoryboard: storyboards.getStoryboard,
+    buildStoryboard(projectId, userId, scriptId, expectedTableRevision, message) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const user = getUser.get(userId)
+        const project = getProject.get(projectId, userId, userId)
+        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status: 'access-changed' }
+
+        const script = scripts.getScript(projectId, scriptId)
+        const table = storyboardTables.getStoryboardTable(projectId, scriptId)
+        if (!script || !table) return { status: 'missing-table' }
+        if (table.scriptUpdatedAt !== script.updatedAt) return { status: 'stale-table' }
+        if (expectedTableRevision != null && expectedTableRevision !== table.revision) return { status: 'table-changed' }
+
+        const changed = storyboards.saveFromTable(projectId, table)
+        const shotCount = table.shots.length
+        const reply = changed
+          ? `The storyboard is ready with ${shotCount} ${shotCount === 1 ? 'shot' : 'shots'} from Storyboard Table revision ${table.revision}. Open a shot to review its timing, asset references, and video description.`
+          : `The storyboard already reflects Storyboard Table revision ${table.revision}.`
+        productionAgent.saveProductionAgentExchange(projectId, scriptId, userId, message, reply)
+        db.exec('COMMIT')
+        return { status: 'saved', reply, storyboardShotCount: changed ? shotCount : null }
+      } finally {
+        if (db.isTransaction) db.exec('ROLLBACK')
+      }
+    },
     saveStoryboardExchange(projectId, userId, script, expectedRevision, shots, message, reply) {
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -265,10 +315,10 @@ export function openStore(path) {
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
     listProjects: (userId) => listProjects.all(userId, userId),
     getProject: (id, userId) => getProject.get(id, userId, userId),
-    createProject(userId, { title, description, format, status }) {
+    createProject(userId, { title, description, format, status, baseVideoModel = defaultVideoModel.id }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      insertProject.run(id, userId, title, description, format, status, now, now)
+      insertProject.run(id, userId, title, description, format, status, baseVideoModel, now, now)
       return getProject.get(id, userId, userId)
     },
     updateProject(id, userId, { title, description, format, status }) {

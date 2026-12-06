@@ -7,6 +7,8 @@ import { getAssetImageViews } from './asset-image-views.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
+import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
+import { baseVideoModel } from './video-panels.js'
 
 const roles = new Set(['user', ...workspaceRoles])
 const formats = new Set(['Feature film', 'Short film', 'Series', 'Documentary', 'Other'])
@@ -141,7 +143,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, videoPromptPlanner, videoProvider }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -205,7 +207,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
 
   app.use('/api', (req, res, next) => {
     if (!workspaceRoles.has(req.user.role)) {
-      throw new HttpError(403, "You don't have access to Sigma. Please contact the Admin")
+      throw new HttpError(403, "You don't have access to Sparkle. Please contact the Admin")
     }
     next()
   })
@@ -216,6 +218,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.post('/api/projects', json, async (req, res) => {
+    if (req.body?.baseVideoModel != null && req.body.baseVideoModel !== baseVideoModel.id) throw new HttpError(400, 'Projects currently use Seedance 2.0 as their base video model.')
     const project = await store.createProject(req.user.id, readProject(req.body))
     res.status(201).json(withAccess(project, req.user))
   })
@@ -445,6 +448,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   }
 
   app.patch('/api/projects/:projectId', requireEditor, json, async (req, res) => {
+    if (req.body?.baseVideoModel !== undefined && req.body.baseVideoModel !== req.project.baseVideoModel) {
+      throw new HttpError(409, 'The project base video model is locked.')
+    }
     const values = readProject(req.body, req.project)
     const project = await store.updateProject(req.project.id, req.user.id, values)
     if (!project) throw new HttpError(404, 'Project not found.')
@@ -466,7 +472,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       throw new HttpError(400, 'Enter the collaborator’s Google email address.')
     }
     const matches = await store.findUsers(email)
-    if (!matches.length) throw new HttpError(404, 'That person needs to sign in to Kronicle before you can share this project.')
+    if (!matches.length) throw new HttpError(404, 'That person needs to sign in to Sparkle before you can share this project.')
     if (matches.length !== 1) throw new HttpError(409, 'This email is associated with multiple workspace accounts.')
     if (matches[0].id === req.user.id) throw new HttpError(400, 'You already own this project.')
     await store.addMember(req.project.id, matches[0].id)
@@ -644,15 +650,19 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     return [...assets.values()].sort((first, second) => first.id.localeCompare(second.id))
   }
 
-  function storyboardData(table, script, assets) {
-    const referenced = new Set(table?.shots.flatMap((shot) => shot.assetIds))
+  function storyboardReferences(shots, assets) {
+    const referenced = new Set(shots?.flatMap((shot) => shot.assetIds))
     for (const asset of assets) {
       if (referenced.has(asset.id) && asset.baseAssetId) referenced.add(asset.baseAssetId)
     }
+    return assets.filter(({ id }) => referenced.has(id)).map(({ id, name, type, baseAssetId, imageUrl }) => ({ id, name, type, baseAssetId, imageUrl }))
+  }
+
+  function storyboardData(table, script, assets) {
     return {
       table,
       scriptUpdatedAt: script.updatedAt,
-      assets: assets.filter(({ id }) => referenced.has(id)).map(({ id, name, type, baseAssetId, imageUrl }) => ({ id, name, type, baseAssetId, imageUrl })),
+      assets: storyboardReferences(table?.shots, assets),
     }
   }
 
@@ -668,7 +678,47 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json(storyboardData(table, script, assets))
   })
 
-  async function interpretProductionChat({ project, script, storyboardActive, message }) {
+  const storyboardRoute = '/api/projects/:projectId/production-agent/scripts/:scriptId/storyboard'
+  app.get(storyboardRoute, async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const table = await store.getStoryboardTable(req.project.id, script.id)
+    const storyboard = await store.getStoryboard(req.project.id, script.id)
+    const assets = storyboard ? await listStoryboardAssets(req.project.id, script.id) : []
+    res.json({
+      storyboard,
+      tableRevision: table?.revision ?? null,
+      tableIsCurrent: table?.scriptUpdatedAt === script.updatedAt,
+      assets: storyboardReferences(storyboard?.shots, assets),
+    })
+  })
+
+  async function completeStoryboardBuild({ project, user, script, message, storyboardRevision }) {
+    if (!project.canEdit) {
+      const reply = 'Ask a project editor to build the storyboard.'
+      await store.saveProductionAgentExchange(project.id, script.id, user.id, message, reply)
+      return { action: 'none', reply }
+    }
+    const result = await store.buildStoryboard(project.id, user.id, script.id, storyboardRevision, message)
+    if (result.status === 'access-changed') throw new HttpError(403, 'Project edit access changed before the storyboard was built.')
+    if (result.status === 'missing-table') throw new HttpError(409, 'Draft the Storyboard Table before building the storyboard.')
+    if (result.status === 'stale-table') throw new HttpError(409, 'The script has changed. Update the Storyboard Table before building the storyboard.')
+    if (result.status === 'table-changed') throw new HttpError(409, 'The Storyboard Table has a newer revision. Review it before rebuilding the storyboard.')
+    return { action: 'show_storyboard', reply: result.reply, storyboardShotCount: result.storyboardShotCount }
+  }
+
+  app.post(storyboardRoute, requireEditor, agentJson, async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const storyboardRevision = req.body?.tableRevision
+    if (storyboardRevision != null && (!Number.isInteger(storyboardRevision) || storyboardRevision < 1)) {
+      throw new HttpError(400, 'Use a valid Storyboard Table revision.')
+    }
+    const context = { project: req.project, user: req.user, script, stage: 'storyboard', message: 'Build the storyboard from the Storyboard Table.', storyboardRevision }
+    res.status(202).json({ job: enqueueProductionJob(context, completeStoryboardBuild) })
+  })
+
+  async function interpretProductionChat({ project, script, stage, storyboardActive, message }) {
     const history = await store.listProductionAgentMessages(project.id, script.id)
     const existingPlan = await store.getCreativePlan(project.id, script.id)
     const decisionLedger = await store.listCreativeDecisions(project.id, script.id)
@@ -677,6 +727,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const contextHistory = hasCompleteLedger ? history.filter(({ role, content }) => role !== 'assistant' || !content.includes('Grade:')).slice(-6) : history.slice(-20)
     const currentStoryboard = storyboardActive ? await store.getStoryboardTable(project.id, script.id) : null
     const storyboardAssets = currentStoryboard ? await listStoryboardAssets(project.id, script.id) : []
+    const storyboard = stage === 'storyboard' ? await store.getStoryboard(project.id, script.id) : null
     const agentResult = await productionAgent({
       script,
       plan: existingPlan,
@@ -688,6 +739,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         revision: currentStoryboard?.revision,
         shots: currentStoryboard?.shots.map((row, index) => ({ shot: index + 1, ...row })),
         assets: storyboardData(currentStoryboard, script, storyboardAssets).assets.map(({ id, name }) => ({ id, name })),
+      } : undefined,
+      storyboard: stage === 'storyboard' ? {
+        active: true,
+        tableRevision: storyboard?.tableRevision,
+        shots: storyboard?.shots.map(({ id, videoDescription, ...shot }) => shot),
       } : undefined,
     })
     return { history, existingPlan, decisionLedger, contextHistory, currentStoryboard, storyboardAssets, agentResult }
@@ -702,6 +758,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (!currentScript || currentScript.name !== script.name || currentScript.content !== script.content) {
       throw new HttpError(409, 'The script changed while the production agent was responding. Select the updated script and try again.')
     }
+    if (agentResult?.action === 'build_storyboard') return completeStoryboardBuild(context)
     let reply = typeof agentResult === 'string' ? agentResult : agentResult.reply
     let action = 'none'
     let proposal = null
@@ -830,7 +887,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   }
 
   function productionJobData(job) {
-    return { ...publicScriptJob(job), stage: job.stage }
+    return { ...publicScriptJob(job), stage: job.stage, panelId: job.panelId }
   }
 
   async function readProductionAccess(project, userId) {
@@ -843,14 +900,14 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   }
 
   function enqueueProductionJob(context, work) {
-    const { project, user, script, stage } = context
+    const { project, user, script, stage, panelId } = context
     if (activeProductionJobs.has(script.id)) throw new HttpError(409, 'A production agent request is already running for this script.')
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
     for (const [id, job] of productionJobs) {
       if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) productionJobs.delete(id)
     }
     const job = {
-      id: randomUUID(), projectId: project.id, userId: user.id, scriptId: script.id, scriptName: script.name, stage,
+      id: randomUUID(), projectId: project.id, userId: user.id, scriptId: script.id, scriptName: script.name, stage, panelId,
       status: 'queued', createdAt: new Date().toISOString(), startedAt: null, completedAt: null, result: null, error: null,
     }
     productionJobs.set(job.id, job)
@@ -865,13 +922,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           throw new HttpError(409, 'The script changed before the production request started. Try again on the updated script.')
         }
         const result = await work({ ...context, ...access })
-        job.result = { action: result.action, reply: result.reply, storyboardRevisionSaved: result.storyboardRevisionSaved, generationJobs: result.generationJobs }
+        job.result = { action: result.action, reply: result.reply, storyboardRevisionSaved: result.storyboardRevisionSaved, storyboardShotCount: result.storyboardShotCount, generationJobs: result.generationJobs, videoPromptPanelId: result.videoPromptPanelId }
         job.status = 'completed'
       } catch (error) {
-        if (error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError) job.error = error.message
+        if (error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError || error instanceof VideoWorkspaceError) job.error = error.message
         else {
-          console.error('Production agent job failed:', error)
-          job.error = 'The production agent request failed. Try again.'
+          console.error('Production agent job failed:', { jobId: job.id, stage, error })
+          job.error = panelId ? `The server could not save the video prompt. Request ${job.id}.` : 'The production agent request failed. Try again.'
         }
         job.status = 'failed'
       } finally {
@@ -886,6 +943,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const job = productionJobs.get(req.params.jobId)
     if (!job || job.projectId !== req.project.id || job.userId !== req.user.id) throw new HttpError(404, 'Production agent job not found.')
     res.json(productionJobData(job))
+  })
+
+  app.locals.videoWorker = registerVideoWorkspace(app, {
+    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, videoProvider,
   })
 
   app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/jobs/active', (req, res) => {
@@ -904,7 +965,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     }
     const script = await store.getScript(req.project.id, scriptId)
     if (!script) throw new HttpError(404, 'The selected script is no longer available. Choose another script.')
-    const activeStage = ['assets', 'director', 'storyboard-table'].includes(stage) ? stage : 'script'
+    const activeStage = ['assets', 'director', 'storyboard-table', 'storyboard'].includes(stage) ? stage : 'script'
     const context = { project: req.project, user: req.user, script, stage: activeStage, message: message.trim(), storyboardActive: activeStage === 'storyboard-table', storyboardRevision }
     res.status(202).json({ job: enqueueProductionJob(context, async (current) => completeProductionChat(current, await interpretProductionChat(current))) })
   })
@@ -1094,7 +1155,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error)
-    if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError || error instanceof ProductionAgentError) {
+    if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError || error instanceof ProductionAgentError || error instanceof VideoWorkspaceError) {
       return res.status(error.status).json({ error: error.message })
     }
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' })
