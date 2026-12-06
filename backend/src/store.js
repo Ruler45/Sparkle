@@ -12,6 +12,7 @@ import { createStoryboardTableStore, storyboardTableSchema } from './storyboard-
 import { createStoryboardStore, storyboardSchema } from './storyboard-store.js'
 import { createVideoWorkspaceStore, videoWorkspaceSchema } from './video-workspace-store.js'
 import { baseVideoModel as defaultVideoModel } from './video-panels.js'
+import { defaultDirectorsHandbookId, defaultVisualHandbookId } from './handbooks.js'
 
 const userColumns = `
   id TEXT PRIMARY KEY,
@@ -155,10 +156,36 @@ export function openStore(path) {
     ALTER TABLE production_video_panels ADD COLUMN render_resolution TEXT NOT NULL DEFAULT '720p';
     ALTER TABLE production_video_panels ADD COLUMN render_audio INTEGER NOT NULL DEFAULT 1 CHECK (render_audio IN (0, 1));
   `))
+  migrate(db, 22, () => db.exec(`
+    ALTER TABLE projects ADD COLUMN visual_handbook_id TEXT NOT NULL DEFAULT 'us-drama';
+    ALTER TABLE projects ADD COLUMN visual_handbook TEXT NOT NULL DEFAULT '';
+    ALTER TABLE projects ADD COLUMN directors_handbook_id TEXT NOT NULL DEFAULT 'classical-drama';
+    ALTER TABLE projects ADD COLUMN directors_handbook TEXT NOT NULL DEFAULT '';
+  `))
+  migrate(db, 23, () => db.exec(`
+    ALTER TABLE production_video_takes ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 0 CHECK (is_selected IN (0, 1));
+  `))
+  migrate(db, 24, () => db.exec(`
+    ALTER TABLE production_storyboard_tables ADD COLUMN audit TEXT;
+  `))
+  migrate(db, 25, () => db.exec(`
+    CREATE TABLE IF NOT EXISTS handbooks (
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('visual', 'director')),
+      name TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      instructions TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (kind, id)
+    );
+  `))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
     p.title, p.description, p.format, p.status, p.base_video_model AS "baseVideoModel", p.video_aspect_ratio AS "videoAspectRatio",
+    p.visual_handbook_id AS "visualHandbookId", p.visual_handbook AS "visualHandbook",
+    p.directors_handbook_id AS "directorsHandbookId", p.directors_handbook AS "directorsHandbook",
     p.created_at AS "createdAt", p.updated_at AS "updatedAt"
   `
   const upsertUser = db.prepare(`
@@ -180,11 +207,11 @@ export function openStore(path) {
     ))
   `)
   const insertProject = db.prepare(`
-    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const updateProject = db.prepare(`
-    UPDATE projects SET title = ?, description = ?, format = ?, status = ?, updated_at = ?
+    UPDATE projects SET title = ?, description = ?, format = ?, status = ?, visual_handbook_id = ?, visual_handbook = ?, directors_handbook_id = ?, directors_handbook = ?, updated_at = ?
     WHERE id = ?
   `)
   const listMembers = db.prepare(`
@@ -198,6 +225,17 @@ export function openStore(path) {
   `)
   const removeMember = db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?')
   const findUsers = db.prepare('SELECT * FROM users WHERE email = ? LIMIT 2')
+  const listHandbooksStmt = db.prepare('SELECT id, kind, name, summary, instructions, created_at AS "createdAt", updated_at AS "updatedAt" FROM handbooks ORDER BY created_at ASC, name ASC')
+  const upsertHandbookStmt = db.prepare(`
+    INSERT INTO handbooks (id, kind, name, summary, instructions, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (kind, id) DO UPDATE SET
+      name = excluded.name,
+      summary = excluded.summary,
+      instructions = excluded.instructions,
+      updated_at = excluded.updated_at
+    RETURNING id, kind, name, summary, instructions, created_at AS "createdAt", updated_at AS "updatedAt"
+  `)
   const listUsers = db.prepare('SELECT * FROM users ORDER BY lower(name), email')
   const getUser = db.prepare('SELECT * FROM users WHERE id = ?')
   const setRole = db.prepare('UPDATE users SET role = ? WHERE id = ? RETURNING *')
@@ -219,6 +257,7 @@ export function openStore(path) {
     ...createVideoWorkspaceStore(db),
     ...scripts,
     getStoryboardTable: storyboardTables.getStoryboardTable,
+    saveStoryboardTableAudit: storyboardTables.saveStoryboardTableAudit,
     getStoryboard: storyboards.getStoryboard,
     buildStoryboard(projectId, userId, scriptId, expectedTableRevision, message) {
       db.exec('BEGIN IMMEDIATE')
@@ -315,14 +354,14 @@ export function openStore(path) {
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
     listProjects: (userId) => listProjects.all(userId, userId),
     getProject: (id, userId) => getProject.get(id, userId, userId),
-    createProject(userId, { title, description, format, status, baseVideoModel = defaultVideoModel.id }) {
+    createProject(userId, { title, description, format, status, baseVideoModel = defaultVideoModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      insertProject.run(id, userId, title, description, format, status, baseVideoModel, now, now)
+      insertProject.run(id, userId, title, description, format, status, baseVideoModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, now)
       return getProject.get(id, userId, userId)
     },
-    updateProject(id, userId, { title, description, format, status }) {
-      updateProject.run(title, description, format, status, new Date().toISOString(), id)
+    updateProject(id, userId, { title, description, format, status, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+      updateProject.run(title, description, format, status, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString(), id)
       return getProject.get(id, userId, userId)
     },
     listMembers: (id) => listMembers.all(id),
@@ -332,5 +371,10 @@ export function openStore(path) {
     listUsers: () => listUsers.all(),
     getUser: (id) => getUser.get(id),
     setRole: (id, role) => setRole.get(role, id),
+    listHandbooks: () => listHandbooksStmt.all(),
+    upsertHandbook({ id, kind, name, summary, instructions }) {
+      const now = new Date().toISOString()
+      return upsertHandbookStmt.get(id, kind, name, summary, instructions, now, now)
+    },
   }
 }

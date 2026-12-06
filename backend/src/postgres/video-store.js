@@ -8,7 +8,7 @@ const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_as
   prompt_signature AS "promptSignature", render_model AS "renderModel", render_duration AS "renderDuration",
   render_resolution AS resolution, render_audio AS "generateAudio", revision`
 const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
-  video_url AS "videoUrl", progress, error, created_at AS "createdAt",
+  video_url AS "videoUrl", progress, error, (is_selected = 1) AS "isSelected", created_at AS "createdAt",
   COALESCE(settings::jsonb->>'resolution', '720p') AS resolution,
   COALESCE(settings::jsonb->>'aspectRatio', '9:16') AS "aspectRatio",
   COALESCE((settings::jsonb->>'generateAudio')::boolean, true) AS "generateAudio"`
@@ -57,5 +57,25 @@ export function createPostgresVideoStore(pool) {
     failInterruptedVideoSubmissions: (before) => pool.query(`UPDATE production_video_takes SET status='failed', error=$1, updated_at=$2
       WHERE status='submitting' AND updated_at < $3`,
     ['The server stopped before it could confirm the submission. Check ArgoLink Generation Tasks before starting another take.', new Date().toISOString(), before]),
+    async selectVideoTake(projectId, scriptId, panelId, takeId) {
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const existing = (await client.query(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND script_id=$2 AND panel_id=$3 AND id=$4 AND status='completed' FOR UPDATE`, [projectId, scriptId, panelId, takeId])).rows[0]
+        if (!existing) {
+          await client.query('ROLLBACK')
+          return null
+        }
+        await client.query('UPDATE production_video_takes SET is_selected=0 WHERE project_id=$1 AND script_id=$2 AND panel_id=$3', [projectId, scriptId, panelId])
+        const updated = (await client.query(`UPDATE production_video_takes SET is_selected=1, updated_at=$5 WHERE project_id=$1 AND script_id=$2 AND panel_id=$3 AND id=$4 RETURNING ${takeFields}`, [projectId, scriptId, panelId, takeId, new Date().toISOString()])).rows[0]
+        await client.query('COMMIT')
+        return updated
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw error
+      } finally {
+        client.release()
+      }
+    },
   }
 }

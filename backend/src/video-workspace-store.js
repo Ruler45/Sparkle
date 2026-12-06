@@ -39,7 +39,7 @@ const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_as
   prompt_signature AS "promptSignature", render_model AS "renderModel", render_duration AS "renderDuration",
   render_resolution AS resolution, render_audio AS "generateAudio", revision`
 const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
-  video_url AS "videoUrl", progress, error, created_at AS "createdAt",
+  video_url AS "videoUrl", progress, error, is_selected AS "isSelected", created_at AS "createdAt",
   COALESCE(json_extract(settings, '$.resolution'), '720p') AS resolution,
   COALESCE(json_extract(settings, '$.aspectRatio'), '9:16') AS "aspectRatio",
   COALESCE(json_extract(settings, '$.generateAudio'), 1) AS "generateAudio"`
@@ -54,7 +54,7 @@ function readPanel(row) {
 }
 
 function readTake(row) {
-  return row ? { ...row, generateAudio: !!row.generateAudio } : null
+  return row ? { ...row, generateAudio: !!row.generateAudio, isSelected: !!row.isSelected } : null
 }
 
 export function createVideoWorkspaceStore(db) {
@@ -83,6 +83,10 @@ export function createVideoWorkspaceStore(db) {
     WHERE id = ? AND status IN ('submitting', 'running')`)
   const failInterrupted = db.prepare(`UPDATE production_video_takes SET status = 'failed', error = ?, updated_at = ?
     WHERE status = 'submitting' AND updated_at < ?`)
+  const clearSelectedTake = db.prepare(`UPDATE production_video_takes SET is_selected = 0
+    WHERE project_id = ? AND script_id = ? AND panel_id = ?`)
+  const markSelectedTake = db.prepare(`UPDATE production_video_takes SET is_selected = 1, updated_at = ?
+    WHERE project_id = ? AND script_id = ? AND panel_id = ? AND id = ? AND status = 'completed'`)
 
   return {
     listVideoPanels: (scriptId, modelId) => listPanels.all(scriptId, modelId).map(readPanel),
@@ -116,6 +120,24 @@ export function createVideoWorkspaceStore(db) {
     },
     failInterruptedVideoSubmissions(before) {
       failInterrupted.run('The server stopped before it could confirm the submission. Check ArgoLink Generation Tasks before starting another take.', new Date().toISOString(), before)
+    },
+    selectVideoTake(projectId, scriptId, panelId, takeId) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const now = new Date().toISOString()
+        const existing = getTake.get(projectId, takeId)
+        if (!existing || existing.scriptId !== scriptId || existing.panelId !== panelId || existing.status !== 'completed') {
+          db.exec('ROLLBACK')
+          return null
+        }
+        clearSelectedTake.run(projectId, scriptId, panelId)
+        markSelectedTake.run(now, projectId, scriptId, panelId, takeId)
+        db.exec('COMMIT')
+        return readTake(getTake.get(projectId, takeId))
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
+      }
     },
   }
 }

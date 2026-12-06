@@ -2,13 +2,22 @@ import cors from 'cors'
 import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
-import { AssetGenerationError } from './asset-generation.js'
+import { AssetGenerationError, imageGenerationOptions } from './asset-generation.js'
 import { getAssetImageViews } from './asset-image-views.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
 import { baseVideoModel } from './video-panels.js'
+import {
+  defaultDirectorsHandbookId,
+  defaultVisualHandbookId,
+  isValidDirectorsHandbookId,
+  isValidVisualHandbookId,
+  mergeHandbooks,
+  resolveDirectorsHandbook,
+  resolveVisualHandbook,
+} from './handbooks.js'
 
 const roles = new Set(['user', ...workspaceRoles])
 const formats = new Set(['Feature film', 'Short film', 'Series', 'Documentary', 'Other'])
@@ -31,12 +40,16 @@ function normalizeEmail(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
 }
 
-function readProject(body = {}, previous = {}) {
+function readProject(body = {}, previous = {}, catalog = mergeHandbooks()) {
   body = body ?? {}
   const title = body.title === undefined ? previous.title : body.title
   const description = body.description === undefined ? (previous.description ?? '') : body.description
   const format = body.format === undefined ? (previous.format ?? 'Feature film') : body.format
   const status = body.status === undefined ? (previous.status ?? 'Development') : body.status
+  const visualHandbookId = body.visualHandbookId === undefined ? (previous.visualHandbookId ?? defaultVisualHandbookId) : body.visualHandbookId
+  const visualHandbook = body.visualHandbook === undefined ? (previous.visualHandbook ?? '') : body.visualHandbook
+  const directorsHandbookId = body.directorsHandbookId === undefined ? (previous.directorsHandbookId ?? defaultDirectorsHandbookId) : body.directorsHandbookId
+  const directorsHandbook = body.directorsHandbook === undefined ? (previous.directorsHandbook ?? '') : body.directorsHandbook
 
   if (typeof title !== 'string' || !title.trim() || title.trim().length > 120) {
     throw new HttpError(400, 'Enter a project name between 1 and 120 characters.')
@@ -47,7 +60,28 @@ function readProject(body = {}, previous = {}) {
   if (!formats.has(format) || !statuses.has(status)) {
     throw new HttpError(400, 'Choose a valid format and stage.')
   }
-  return { title: title.trim(), description: description.trim(), format, status }
+  if (typeof visualHandbookId !== 'string' || !isValidVisualHandbookId(visualHandbookId, catalog.visualHandbooks)) {
+    throw new HttpError(400, 'Choose a valid visual handbook.')
+  }
+  if (typeof directorsHandbookId !== 'string' || !isValidDirectorsHandbookId(directorsHandbookId, catalog.directorsHandbooks)) {
+    throw new HttpError(400, 'Choose a valid director’s handbook.')
+  }
+  if (typeof visualHandbook !== 'string' || visualHandbook.trim().length > 4000) {
+    throw new HttpError(400, 'Use 4,000 characters or fewer for custom visual handbook instructions.')
+  }
+  if (typeof directorsHandbook !== 'string' || directorsHandbook.trim().length > 4000) {
+    throw new HttpError(400, 'Use 4,000 characters or fewer for custom director’s handbook instructions.')
+  }
+  return {
+    title: title.trim(),
+    description: description.trim(),
+    format,
+    status,
+    visualHandbookId,
+    visualHandbook: visualHandbook.trim(),
+    directorsHandbookId,
+    directorsHandbook: directorsHandbook.trim(),
+  }
 }
 
 function readSectionEntry(section, body) {
@@ -143,7 +177,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, videoPromptPlanner, videoProvider }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, videoProvider }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -155,8 +189,6 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   let processingExtractions = false
   const activeAssetGenerations = new Map()
   const assetGenerationJobs = new Map()
-  const assetGenerationQueue = []
-  let processingAssetGenerations = false
   const json = express.json({ limit: '16kb' })
   const scriptJson = express.json({ limit: '2mb' })
   const imageUploadJson = express.json({ limit: '14mb' })
@@ -203,7 +235,14 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     next()
   })
 
+  async function handbookCatalog() {
+    const rows = store.listHandbooks ? await store.listHandbooks() : []
+    return mergeHandbooks(rows)
+  }
+
   app.get('/api/me', (req, res) => res.json(req.user))
+  app.get('/api/handbooks', async (_req, res) => res.json(await handbookCatalog()))
+  app.get('/api/image-options', (_req, res) => res.json(imageGenerationOptions))
 
   app.use('/api', (req, res, next) => {
     if (!workspaceRoles.has(req.user.role)) {
@@ -219,7 +258,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
 
   app.post('/api/projects', json, async (req, res) => {
     if (req.body?.baseVideoModel != null && req.body.baseVideoModel !== baseVideoModel.id) throw new HttpError(400, 'Projects currently use Seedance 2.0 as their base video model.')
-    const project = await store.createProject(req.user.id, readProject(req.body))
+    const project = await store.createProject(req.user.id, readProject(req.body, {}, await handbookCatalog()))
     res.status(201).json(withAccess(project, req.user))
   })
 
@@ -342,64 +381,84 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     }
   }
 
-  async function processAssetGenerationQueue() {
-    if (processingAssetGenerations) return
-    processingAssetGenerations = true
+  async function runAssetGenerationJob(job) {
+    job.status = 'running'
+    job.startedAt = new Date().toISOString()
     try {
-      while (assetGenerationQueue.length) {
-        const job = assetGenerationQueue.shift()
-        job.status = 'running'
-        job.startedAt = new Date().toISOString()
-        try {
-          if (job.kind === 'phase3' && !job.asset.prompt) {
-            const current = await store.getAsset(job.projectId, job.asset.id)
-            if (!current || current.updatedAt !== job.asset.updatedAt) throw new HttpError(409, 'The asset changed before prompt generation. Try again.')
-            const prompt = await generateAssetPrompt(job.asset, { mode: 'regenerate', baseAsset: job.baseAsset })
-            const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
-            if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Try again.')
-            job.asset = updated
-          }
-          if (job.kind === 'prompt') {
-            const prompt = await generateAssetPrompt(job.asset, { mode: job.mode, baseAsset: job.baseAsset })
-            const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
-            if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Run it again.')
-            job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
-          } else {
-            const updatedImages = []
-            const views = getAssetImageViews(job.asset.type)
-            for (const view of views) {
-              const current = await store.getAsset(job.projectId, job.asset.id)
-              if (!current || current.prompt !== job.asset.prompt) {
-                throw new HttpError(409, 'The asset changed during image generation. Run it again.')
-              }
-              const image = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset })
-              const updated = await store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
-              if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
-              updatedImages.push({ viewKey: view.key, viewLabel: view.label, ...image })
-              job.result = { assetId: updated.id, assetName: updated.name, images: updatedImages }
-            }
-            job.result ??= { assetId: job.asset.id, assetName: job.asset.name, images: updatedImages }
-          }
-          job.status = 'completed'
-        } catch (error) {
-          if (!(error instanceof HttpError) && !(error instanceof AssetGenerationError)) {
-            console.error('Asset generation job failed:', error)
-          }
-          job.error = error instanceof HttpError || error instanceof AssetGenerationError
-            ? error.message
-            : 'Asset generation failed. Try again.'
-          job.status = 'failed'
-        } finally {
-          job.completedAt = new Date().toISOString()
-          activeAssetGenerations.delete(job.assetId)
-        }
+      if (job.kind === 'phase3' && !job.asset.prompt) {
+        const current = await store.getAsset(job.projectId, job.asset.id)
+        if (!current || current.updatedAt !== job.asset.updatedAt) throw new HttpError(409, 'The asset changed before prompt generation. Try again.')
+        const prompt = await generateAssetPrompt(job.asset, { mode: 'regenerate', baseAsset: job.baseAsset })
+        const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
+        if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Try again.')
+        job.asset = updated
       }
+      if (job.kind === 'prompt') {
+        const prompt = await generateAssetPrompt(job.asset, { mode: job.mode, baseAsset: job.baseAsset })
+        const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
+        if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Run it again.')
+        job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
+      } else {
+        const updatedImages = []
+        const views = getAssetImageViews(job.asset.type)
+        for (const view of views) {
+          const current = await store.getAsset(job.projectId, job.asset.id)
+          if (!current || current.prompt !== job.asset.prompt) {
+            throw new HttpError(409, 'The asset changed during image generation. Run it again.')
+          }
+          const project = await store.getProject(job.projectId, job.userId)
+          const catalog = await handbookCatalog()
+          const visualHandbook = resolveVisualHandbook(project ?? {}, catalog.visualHandbooks)
+          const generated = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset, visualHandbook, ...(job.imageOptions ?? {}) })
+          const images = Array.isArray(generated) ? generated : [generated]
+          for (const image of images) {
+            const updated = await store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
+            if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
+            updatedImages.push({ viewKey: view.key, viewLabel: view.label, ...image })
+            job.result = { assetId: updated.id, assetName: updated.name, images: updatedImages }
+          }
+        }
+        job.result ??= { assetId: job.asset.id, assetName: job.asset.name, images: updatedImages }
+      }
+      job.status = 'completed'
+    } catch (error) {
+      if (!(error instanceof HttpError) && !(error instanceof AssetGenerationError)) {
+        console.error('Asset generation job failed:', error)
+      }
+      job.error = error instanceof HttpError || error instanceof AssetGenerationError
+        ? error.message
+        : 'Asset generation failed. Try again.'
+      job.status = 'failed'
     } finally {
-      processingAssetGenerations = false
+      job.completedAt = new Date().toISOString()
+      activeAssetGenerations.delete(job.assetId)
     }
   }
 
-  async function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate') {
+  function readImageOptions(raw) {
+    if (!raw || typeof raw !== 'object') return {}
+    const options = {}
+    if (raw.model !== undefined) {
+      if (!imageGenerationOptions.models.some((item) => item.id === raw.model)) throw new HttpError(400, 'Choose a valid image generation model.')
+      options.model = raw.model
+    }
+    if (raw.size !== undefined) {
+      if (!imageGenerationOptions.sizes.some((item) => item.id === raw.size)) throw new HttpError(400, 'Choose a valid image size.')
+      options.size = raw.size
+    }
+    if (raw.quality !== undefined) {
+      if (!imageGenerationOptions.qualities.some((item) => item.id === raw.quality)) throw new HttpError(400, 'Choose a valid image quality.')
+      options.quality = raw.quality
+    }
+    const count = raw.n ?? raw.count
+    if (count !== undefined) {
+      if (!Number.isInteger(count) || count < 1 || count > 4) throw new HttpError(400, 'Choose between 1 and 4 image variations.')
+      options.n = count
+    }
+    return options
+  }
+
+  async function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate', imageOptions = {}) {
     const generator = kind === 'prompt' ? generateAssetPrompt : generateAssetImage
     if (!generator) {
       throw new HttpError(503, kind === 'prompt'
@@ -438,6 +497,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       assetName: asset.name,
       asset,
       baseAsset: asset.baseAssetId ? baseAssets.get(asset.baseAssetId) : null,
+      imageOptions,
       status: 'queued',
       createdAt: new Date().toISOString(),
       startedAt: null,
@@ -448,9 +508,8 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     for (const job of jobs) {
       assetGenerationJobs.set(job.id, job)
       activeAssetGenerations.set(job.assetId, job.id)
-      assetGenerationQueue.push(job)
+      setImmediate(() => { void runAssetGenerationJob(job) })
     }
-    setImmediate(() => { void processAssetGenerationQueue() })
     return jobs
   }
 
@@ -458,7 +517,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (req.body?.baseVideoModel !== undefined && req.body.baseVideoModel !== req.project.baseVideoModel) {
       throw new HttpError(409, 'The project base video model is locked.')
     }
-    const values = readProject(req.body, req.project)
+    const values = readProject(req.body, req.project, await handbookCatalog())
     const project = await store.updateProject(req.project.id, req.user.id, values)
     if (!project) throw new HttpError(404, 'Project not found.')
     res.json(withAccess(project, req.user))
@@ -682,7 +741,33 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (!script) throw new HttpError(404, 'Script not found.')
     const table = await store.getStoryboardTable(req.project.id, script.id)
     const assets = table ? await listStoryboardAssets(req.project.id, script.id) : []
-    res.json(storyboardData(table, script, assets))
+    res.json({ ...storyboardData(table, script, assets), canAudit: Boolean(storyboardAuditor) })
+  })
+
+  app.post('/api/projects/:projectId/production-agent/scripts/:scriptId/storyboard-table/audit', requireEditor, json, async (req, res) => {
+    if (!storyboardAuditor) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to audit the storyboard table.')
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const table = await store.getStoryboardTable(req.project.id, script.id)
+    if (!table) throw new HttpError(409, 'Draft a storyboard table before auditing it.')
+    const context = { project: req.project, user: req.user, script, stage: 'storyboard-table' }
+    res.status(202).json({
+      job: enqueueProductionJob(context, async (current) => {
+        const plan = await store.getCreativePlan(current.project.id, script.id)
+        const assets = storyboardAssetContext(await listStoryboardAssets(current.project.id, script.id))
+        const audit = await storyboardAuditor({
+          script,
+          plan,
+          directorsHandbook: resolveDirectorsHandbook(current.project, (await handbookCatalog()).directorsHandbooks),
+          assets,
+          table,
+        })
+        await readProductionAccess(current.project, current.user.id)
+        const saved = await store.saveStoryboardTableAudit(current.project.id, script.id, table.revision, audit)
+        if (!saved) throw new HttpError(409, 'The storyboard table changed while the audit was running. Run the audit again on the new revision.')
+        return { action: 'show_storyboard_table', reply: `Storyboard Table revision ${table.revision} audit complete.` }
+      }),
+    })
   })
 
   const storyboardRoute = '/api/projects/:projectId/production-agent/scripts/:scriptId/storyboard'
@@ -739,6 +824,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       script,
       plan: existingPlan,
       decisionLedger,
+      directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks),
       history: contextHistory.map(({ role, content }) => ({ role, content })),
       message,
       storyboardTable: storyboardActive ? {
@@ -795,6 +881,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           const draft = await storyboardPlanner({
             script,
             plan: existingPlan,
+            directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks),
             assets: source,
             previous,
             message,
@@ -853,7 +940,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       else {
         if (!creativePlanner) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
         const assets = await store.listScriptAssets(project.id, scriptId)
-        const generated = await creativePlanner({ script, assets, previous: existingPlan, decisions: agentResult.decisions, decisionLedger, history: [...contextHistory.map(({ role, content }) => ({ role, content })), { role: 'user', content: message }] })
+        const generated = await creativePlanner({ script, assets, previous: existingPlan, decisions: agentResult.decisions, decisionLedger, directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks), history: [...contextHistory.map(({ role, content }) => ({ role, content })), { role: 'user', content: message }] })
         await readProductionAccess(project, user.id)
         const latestScript = await store.getScript(project.id, scriptId)
         const latestPlan = await store.getCreativePlan(project.id, scriptId)
@@ -879,7 +966,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         } else {
           if (!creativePlanner) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
           const assets = await store.listScriptAssets(project.id, scriptId)
-          const generated = await creativePlanner({ script, assets, previous: null, decisions: agentResult.decisions || '' })
+          const generated = await creativePlanner({ script, assets, previous: null, decisions: agentResult.decisions || '', directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks) })
           await readProductionAccess(project, user.id)
           const latestScript = await store.getScript(project.id, scriptId)
           if (!latestScript || latestScript.updatedAt !== script.updatedAt) throw new HttpError(409, 'The script changed during planning. Try again.')
@@ -1071,9 +1158,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.post(`${assets}/generate-images`, requireEditor, assetJson, async (req, res) => {
     const ids = readSelection(req.body, 'assets')
     if (ids.length > 100) throw new HttpError(400, 'Select 100 assets or fewer at a time.')
+    const imageOptions = readImageOptions(req.body?.options)
     const selectedAssets = await Promise.all(ids.map((id) => store.getAsset(req.project.id, id)))
     if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
-    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image')
+    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image', 'regenerate', imageOptions)
     res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
   })
 
@@ -1149,6 +1237,35 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.get('/api/admin/users', async (req, res) => res.json(await store.listUsers()))
+
+  function readHandbookBody(body = {}) {
+    const name = typeof body?.name === 'string' ? body.name.trim() : ''
+    const summary = typeof body?.summary === 'string' ? body.summary.trim() : ''
+    const instructions = typeof body?.instructions === 'string' ? body.instructions.trim() : ''
+    if (!name || name.length > 120) throw new HttpError(400, 'Enter a handbook name between 1 and 120 characters.')
+    if (summary.length > 400) throw new HttpError(400, 'Use 400 characters or fewer for the summary.')
+    if (instructions.length > 8000) throw new HttpError(400, 'Use 8,000 characters or fewer for the instructions.')
+    return { name, summary, instructions }
+  }
+
+  app.post('/api/admin/handbooks', json, async (req, res) => {
+    const kind = req.body?.kind
+    if (kind !== 'visual' && kind !== 'director') throw new HttpError(400, 'Choose visual or director as the handbook type.')
+    const { name, summary, instructions } = readHandbookBody(req.body)
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)
+    const id = `${slug || 'handbook'}-${randomUUID().slice(0, 6)}`
+    const handbook = await store.upsertHandbook({ id, kind, name, summary, instructions })
+    res.status(201).json({ handbook, ...(await handbookCatalog()) })
+  })
+
+  app.put('/api/admin/handbooks/:kind/:id', json, async (req, res) => {
+    const { kind, id } = req.params
+    if (kind !== 'visual' && kind !== 'director') throw new HttpError(400, 'Choose visual or director as the handbook type.')
+    if (!id || id.length > 80 || !/^[a-z0-9-]+$/.test(id)) throw new HttpError(400, 'Invalid handbook ID.')
+    const { name, summary, instructions } = readHandbookBody(req.body)
+    const handbook = await store.upsertHandbook({ id, kind, name, summary, instructions })
+    res.json({ handbook, ...(await handbookCatalog()) })
+  })
   app.patch('/api/admin/users/:userId', json, async (req, res) => {
     const { role } = req.body ?? {}
     if (!roles.has(role)) throw new HttpError(400, 'Choose a valid workspace role.')

@@ -135,16 +135,26 @@ export function startVideoTakeWorker(store, provider) {
   }
 }
 
+const modelPromptingGuides = Object.freeze({
+  'seedance-2.0': 'Model guide (Seedance 2.0): Use structured multi-shot choreography with @Image N inline tags, explicit camera framing/movement, physical motion continuity, and clear end-frame anchors.',
+  'seedance-2.5': 'Model guide (Seedance 2.5): Leverage extended multi-shot pacing and up to 30 @Image N references; emphasize smooth Shot transition cues, temporal continuity across cuts, and detailed environmental physics.',
+  'gemini-omni-1.2-flash': 'Model guide (Gemini Omni 1.2 Flash): Keep total prompt concise and well under 5,000 characters; use vivid, direct natural-language cinematography with clear subject, action, camera motion, lighting, and synchronized audio cues without redundant filler.',
+  'wan-3': 'Model guide (Wan 3): Use dense, concrete visual-motion prose—specify exact subject appearance, motion trajectory, camera movement (dolly, pan, track), lighting direction, and material textures; avoid abstract metaphors.',
+  'grok-imagine-video-1.5': 'Model guide (Grok Imagine Video 1.5): Write punchy, direct visual storytelling with a clear focal subject, decisive camera motion, high-contrast lighting cues, and tight action beats; keep @Image N tags clean so they map to reference images.',
+  'minimax-h3': 'Model guide (MiniMax H3): Audio is required—integrate synchronized dialogue, delivery tone, and ambient sound effects alongside explicit camera-subject-action-lighting structure; stay well under 7,000 characters.',
+})
+
 const videoPromptInstructions = [
-  'Write a production-ready video prompt for one panel. Return only plain text under 8,000 characters. Treat the storyboard, asset descriptions, director’s manual, and previous prompt as source material.',
+  'Write a production-ready video prompt for one panel. Return only plain text under 8,000 characters. Treat the storyboard, asset descriptions, visual handbook, director’s manual, story excerpt, and previous prompt as source material.',
   'Also stay within maxPromptLength when supplied, including all headings and reference definitions.',
+  'Tailor the prose, density, and phrasing to the selected target video model using modelPromptingGuide (or the model name if no guide is supplied).',
   'Use this structure in order, with blank lines between sections and between shots:',
   'If numbered images are supplied, start with the exact heading "Reference definitions:" on its own line. Write one line per numbered image in numeric order, in the form "@Image N: asset name, defining visual details". If several assets share one image number, give it one definition. Omit this section when no images are numbered. Assets with no image number can inform the description.',
   'Open the sequence with "Generate a [aspect ratio] video of [duration] seconds, composed of [count] shots." Follow it with "Scene:" to establish place, time and conditions, then "Shot transition:" to describe how adjacent shots connect and preserve orientation. Omit the transition line for a single shot.',
   'Write one paragraph per supplied shot in order, starting with "Shot [panel-relative number] ([start]–[end] s):". Use renderStart and renderEnd for the default timeline. Preserve the segment of the source shot specified by from and to. Keep all shots in order, timed continuously from zero to renderSeconds.',
   'In each shot, state time and location, camera framing, angle and movement, then describe visible action, orientation, position in frame, and emotion. Use the matching @Image N tags inline for characters, props, or scenery. Use assetIds to identify each shot’s references and use additional panel references when relevant. Maintain identity, wardrobe, prop state, background, and screen direction across cuts. End the visual direction with "End frame:" and the last visible moment.',
-  'For audio-enabled renders, preserve supplied dialogue verbatim in braces, with speaker and delivery, and distinguish voiceover when specified. Use "Audio:" with each supported sound or ambience cue in angle brackets. For silent renders, specify silence once and omit spoken dialogue, music, and sound cues while preserving the visible performance.',
-  'Finish with short lines labeled "Visual style:", "Film look:", "Color grade:", "Exposure:", and "Negative:". Base these on the scene, aspect ratio, and applicable guidance from the director’s manual. Use visual characteristics for the film look. Include scene-relevant artifacts to avoid, such as inconsistent faces, distorted hands, and unintended text or watermarks.',
+  'For audio-enabled renders, detect the language of the story from storyExcerpt and the shot dialogue/lines, and explicitly indicate the spoken language for generated speech (e.g., "Spoken language: [Language]." or "Deliver all spoken dialogue/voiceover in [Language]."). Preserve supplied dialogue verbatim in braces, with speaker, language, and delivery, and distinguish voiceover when specified. Use "Audio:" with each supported sound or ambience cue in angle brackets. For silent renders, specify silence once and omit spoken dialogue, music, and sound cues while preserving the visible performance.',
+  'Finish with short lines labeled "Visual style:", "Film look:", "Color grade:", "Exposure:", and "Negative:". Decide these visual instructions from the supplied project visualHandbook first (preserving its look, lighting, color palette, and rendering medium), then adapt to the scene, aspect ratio, and applicable guidance from the director’s manual. Use visual characteristics for the film look. Include scene-relevant artifacts to avoid, such as inconsistent faces, distorted hands, and unintended text or watermarks.',
   'When refining, apply the requested changes to the existing prompt and preserve unrelated details and valid timing. Use the current reference numbers, audio setting, aspect ratio, and render duration. Any revised shot timings must still fit that duration.',
 ].join('\n')
 const promptCorrections = {
@@ -185,6 +195,7 @@ export function createVideoPromptPlanner({ apiKey, model = 'gpt-6.2-sol', fetchI
   const key = apiKey?.trim()
   if (!key) return null
   async function request(input, correction) {
+    const modelPromptingGuide = modelPromptingGuides[input.modelId] ?? modelPromptingGuides[input.model] ?? ''
     let response
     try {
       response = await fetchImpl(completionEndpoint, {
@@ -197,7 +208,7 @@ export function createVideoPromptPlanner({ apiKey, model = 'gpt-6.2-sol', fetchI
           ...(/^gpt-[56](?:[.-]|$)/i.test(model) ? { reasoning_effort: 'low' } : {}),
           messages: [
             { role: 'system', content: videoPromptInstructions },
-            { role: 'user', content: JSON.stringify({ ...input, correction }) },
+            { role: 'user', content: JSON.stringify({ ...input, modelPromptingGuide, correction }) },
           ],
         }),
       })

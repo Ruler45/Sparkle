@@ -11,15 +11,19 @@ export const storyboardTableSchema = `
 
 export function createStoryboardTableStore(db) {
   const get = db.prepare(`
-    SELECT script_id AS "scriptId", shots, revision, script_updated_at AS "scriptUpdatedAt", updated_at AS "updatedAt"
+    SELECT script_id AS "scriptId", shots, audit, revision, script_updated_at AS "scriptUpdatedAt", updated_at AS "updatedAt"
     FROM production_storyboard_tables WHERE project_id = ? AND script_id = ?
   `)
   const insert = db.prepare(`
-    INSERT INTO production_storyboard_tables (project_id, script_id, shots, revision, script_updated_at, updated_at)
-    VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT (script_id) DO NOTHING
+    INSERT INTO production_storyboard_tables (project_id, script_id, shots, audit, revision, script_updated_at, updated_at)
+    VALUES (?, ?, ?, NULL, 1, ?, ?) ON CONFLICT (script_id) DO NOTHING
   `)
   const update = db.prepare(`
-    UPDATE production_storyboard_tables SET shots = ?, script_updated_at = ?, updated_at = ?, revision = revision + 1
+    UPDATE production_storyboard_tables SET shots = ?, audit = NULL, script_updated_at = ?, updated_at = ?, revision = revision + 1
+    WHERE project_id = ? AND script_id = ? AND revision = ?
+  `)
+  const updateAudit = db.prepare(`
+    UPDATE production_storyboard_tables SET audit = ?, updated_at = ?
     WHERE project_id = ? AND script_id = ? AND revision = ?
   `)
 
@@ -37,6 +41,10 @@ export function createStoryboardTableStore(db) {
         ? insert.run(projectId, script.id, content, script.updatedAt, now)
         : update.run(content, script.updatedAt, now, projectId, script.id, expectedRevision)
       return result.changes ? getStoryboardTable(projectId, script.id) : null
+    },
+    saveStoryboardTableAudit(projectId, scriptId, expectedRevision, audit) {
+      const result = updateAudit.run(audit, new Date().toISOString(), projectId, scriptId, expectedRevision)
+      return result.changes ? getStoryboardTable(projectId, scriptId) : null
     },
   }
 }

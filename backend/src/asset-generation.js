@@ -7,6 +7,27 @@ const imageEndpoint = 'https://argolink.io/v1/images/generations'
 const imageEditEndpoint = 'https://argolink.io/v1/images/edits'
 const maxPromptLength = 8000
 
+export const imageGenerationOptions = Object.freeze({
+  models: [
+    { id: 'gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare' },
+    { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst' },
+    { id: 'gpt-image-1.5', name: 'GPT Image 1.5' },
+  ],
+  sizes: [
+    { id: '1024x576', label: '16:9 (1024×576)' },
+    { id: '1280x720', label: '16:9 HD (1280×720)' },
+    { id: '1024x1024', label: '1:1 (1024×1024)' },
+    { id: '576x1024', label: '9:16 (576×1024)' },
+  ],
+  qualities: [
+    { id: 'auto', label: 'Auto' },
+    { id: 'low', label: 'Low' },
+    { id: 'medium', label: 'Medium' },
+    { id: 'high', label: 'High' },
+  ],
+  counts: [1, 2, 3, 4],
+})
+
 export class AssetGenerationError extends Error {
   constructor(status, message) {
     super(message)
@@ -153,7 +174,11 @@ export function createCloudinaryAssetUploader({ cloudName, cloudApiKey, cloudApi
 
 function generatedImageData(value) {
   if (typeof value !== 'string') throw new Error('Missing image data')
-  const encoded = value.replace(/^data:image\/(?:png|jpeg|webp);base64,/i, '')
+  const encoded = value
+    .replace(/^data:image\/(?:png|jpe?g|webp);base64,/i, '')
+    .replace(/\s+/g, '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
   if (!encoded || encoded.length > 28_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error('Invalid image data')
   const bytes = Buffer.from(encoded, 'base64')
   let mime
@@ -162,6 +187,22 @@ function generatedImageData(value) {
   else if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') mime = 'image/webp'
   else throw new Error('Unsupported image format')
   return `data:${mime};base64,${encoded}`
+}
+
+async function resolveEntryImageData(entry, fetchImpl) {
+  const b64 = entry?.b64_json ?? entry?.base64 ?? entry?.image_base64
+  if (typeof b64 === 'string' && b64.trim()) {
+    return generatedImageData(b64)
+  }
+  if (typeof entry?.url === 'string' && entry.url.trim()) {
+    const url = new URL(entry.url.trim())
+    if (url.protocol !== 'https:') throw new Error('Unsupported image URL protocol')
+    const res = await fetchImpl(url.href, { redirect: 'follow', signal: AbortSignal.timeout(120_000) })
+    if (!res.ok) throw new Error(`Image URL returned HTTP ${res.status}`)
+    const buf = Buffer.from(await res.arrayBuffer())
+    return generatedImageData(buf.toString('base64'))
+  }
+  throw new Error('Missing image data')
 }
 
 function cloudinaryUrl(secureUrl) {
@@ -195,7 +236,7 @@ export function createArgoLinkImageGenerator({
   const cloudSecret = cloudApiSecret?.trim()
   if (!key || !cloud || !cloudKey || !cloudSecret) return null
 
-  return async (asset, view = getAssetImageViews(asset.type)[0], { baseAsset = null } = {}) => {
+  return async (asset, view = getAssetImageViews(asset.type)[0], { baseAsset = null, visualHandbook, model: requestedModel, size = '1024x576', quality = 'auto', n = 1 } = {}) => {
     if (!view?.key) throw new AssetGenerationError(400, 'A valid asset image view is required.')
     if (typeof asset.prompt !== 'string' || !asset.prompt.trim()) {
       throw new AssetGenerationError(400, 'Generate a prompt before generating the image.')
@@ -204,6 +245,10 @@ export function createArgoLinkImageGenerator({
     if (asset.baseAssetId && !referenceImageUrl) {
       throw new AssetGenerationError(409, 'Generate or upload an image for the base asset before generating this variant.')
     }
+    const targetModel = imageGenerationOptions.models.some((item) => item.id === requestedModel) ? requestedModel : model
+    const targetSize = imageGenerationOptions.sizes.some((item) => item.id === size) ? size : '1024x576'
+    const targetQuality = imageGenerationOptions.qualities.some((item) => item.id === quality) ? quality : 'auto'
+    const targetCount = Number.isInteger(n) && n >= 1 && n <= 4 ? n : 1
     let response
     try {
       response = await fetchImpl(referenceImageUrl ? imageEditEndpoint : imageEndpoint, {
@@ -212,12 +257,12 @@ export function createArgoLinkImageGenerator({
         signal: AbortSignal.timeout(600_000),
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model,
-          prompt: buildAssetImagePrompt(asset),
+          model: targetModel,
+          prompt: buildAssetImagePrompt(asset, visualHandbook),
           ...(referenceImageUrl ? { images: [{ image_url: referenceImageUrl }] } : {}),
-          size: '1024x576',
-          quality: 'auto',
-          n: 1,
+          size: targetSize,
+          quality: targetQuality,
+          n: targetCount,
           response_format: 'b64_json',
         }),
       })
@@ -230,51 +275,67 @@ export function createArgoLinkImageGenerator({
       throw providerError(response.status)
     }
 
-    let imageData
+    let imagesData
     try {
       const result = await response.json()
-      imageData = generatedImageData(result.data?.[0]?.b64_json)
-    } catch {
+      if (result?.error?.message) {
+        console.warn('ArgoLink image generation returned error payload:', { model: targetModel, message: result.error.message })
+        throw new AssetGenerationError(502, `ArgoLink could not generate this image: ${result.error.message}`)
+      }
+      const entries = Array.isArray(result?.data) && result.data.length ? result.data : []
+      if (!entries.length) {
+        console.warn('ArgoLink image generation returned empty data:', { model: targetModel, keys: result && typeof result === 'object' ? Object.keys(result) : typeof result })
+        throw new Error('Missing image data')
+      }
+      imagesData = await Promise.all(entries.map((entry) => resolveEntryImageData(entry, fetchImpl)))
+    } catch (error) {
+      if (error instanceof AssetGenerationError) throw error
+      console.warn('ArgoLink image generation parse failure:', { model: targetModel, reason: error?.message })
       throw new AssetGenerationError(502, 'ArgoLink returned missing or unsupported image data. Expected a base64 PNG, JPEG, or WebP image.')
     }
 
-    const timestamp = Math.floor(Date.now() / 1000)
-    const publicId = `sigma/${asset.projectId}/${asset.id}/${view.key}-${randomUUID()}`
-    const parameters = { overwrite: 'true', public_id: publicId, timestamp: String(timestamp) }
-    const body = new FormData()
-    body.append('file', imageData)
-    body.append('api_key', cloudKey)
-    body.append('timestamp', String(timestamp))
-    body.append('public_id', publicId)
-    body.append('overwrite', 'true')
-    body.append('signature', cloudinarySignature(parameters, cloudSecret))
+    async function uploadOne(imageData) {
+      const timestamp = Math.floor(Date.now() / 1000)
+      const publicId = `sigma/${asset.projectId}/${asset.id}/${view.key}-${randomUUID()}`
+      const parameters = { overwrite: 'true', public_id: publicId, timestamp: String(timestamp) }
+      const body = new FormData()
+      body.append('file', imageData)
+      body.append('api_key', cloudKey)
+      body.append('timestamp', String(timestamp))
+      body.append('public_id', publicId)
+      body.append('overwrite', 'true')
+      body.append('signature', cloudinarySignature(parameters, cloudSecret))
 
-    let upload
-    try {
-      upload = await fetchImpl(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloud)}/image/upload`, {
-        method: 'POST',
-        body,
-        signal: AbortSignal.timeout(120_000),
-      })
-    } catch {
-      throw new AssetGenerationError(502, 'Could not save the generated image to Cloudinary.')
-    }
-    if (!upload.ok) {
-      await upload.body?.cancel().catch(() => {})
-      throw new AssetGenerationError(502, 'Cloudinary could not save the generated image.')
-    }
-
-    try {
-      const saved = await upload.json()
-      if (typeof saved.public_id !== 'string') throw new Error('Invalid upload response')
-      return {
-        imageUrl: cloudinaryUrl(saved.secure_url),
-        imageProvider: 'cloudinary',
-        imageStorageKey: saved.public_id,
-        aspectRatio: imageAspectRatio(saved),
+      let upload
+      try {
+        upload = await fetchImpl(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloud)}/image/upload`, {
+          method: 'POST',
+          body,
+          signal: AbortSignal.timeout(120_000),
+        })
+      } catch {
+        throw new AssetGenerationError(502, 'Could not save the generated image to Cloudinary.')
       }
-    } catch {
-      throw new AssetGenerationError(502, 'Cloudinary returned an invalid image reference.')
+      if (!upload.ok) {
+        await upload.body?.cancel().catch(() => {})
+        throw new AssetGenerationError(502, 'Cloudinary could not save the generated image.')
+      }
+
+      try {
+        const saved = await upload.json()
+        if (typeof saved.public_id !== 'string') throw new Error('Invalid upload response')
+        return {
+          imageUrl: cloudinaryUrl(saved.secure_url),
+          imageProvider: 'cloudinary',
+          imageStorageKey: saved.public_id,
+          aspectRatio: imageAspectRatio(saved),
+        }
+      } catch {
+        throw new AssetGenerationError(502, 'Cloudinary returned an invalid image reference.')
+      }
     }
+
+    const uploaded = await Promise.all(imagesData.map(uploadOne))
+    return uploaded.length === 1 ? uploaded[0] : uploaded
   }
 }

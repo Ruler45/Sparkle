@@ -22,7 +22,7 @@ export function createPostgresPlanningStore(pool) {
   }
   const one = async (client, sql, args) => (await client.query(sql, args)).rows[0] ?? null
   const getTable = async (client, projectId, scriptId) => {
-    const row = await one(client, `SELECT script_id AS "scriptId", shots, revision, script_updated_at AS "scriptUpdatedAt",
+    const row = await one(client, `SELECT script_id AS "scriptId", shots, audit, revision, script_updated_at AS "scriptUpdatedAt",
       updated_at AS "updatedAt" FROM production_storyboard_tables WHERE project_id=$1 AND script_id=$2`, [projectId, scriptId])
     return row ? { ...row, shots: JSON.parse(row.shots) } : null
   }
@@ -94,15 +94,20 @@ export function createPostgresPlanningStore(pool) {
       if (shots) {
         const now = new Date().toISOString()
         const result = expectedRevision == null
-          ? await client.query(`INSERT INTO production_storyboard_tables (project_id,script_id,shots,revision,script_updated_at,updated_at)
-            VALUES ($1,$2,$3,1,$4,$5) ON CONFLICT(script_id) DO NOTHING`, [projectId, script.id, JSON.stringify(shots), script.updatedAt, now])
-          : await client.query(`UPDATE production_storyboard_tables SET shots=$3,script_updated_at=$4,updated_at=$5,revision=revision+1
+          ? await client.query(`INSERT INTO production_storyboard_tables (project_id,script_id,shots,audit,revision,script_updated_at,updated_at)
+            VALUES ($1,$2,$3,NULL,1,$4,$5) ON CONFLICT(script_id) DO NOTHING`, [projectId, script.id, JSON.stringify(shots), script.updatedAt, now])
+          : await client.query(`UPDATE production_storyboard_tables SET shots=$3,audit=NULL,script_updated_at=$4,updated_at=$5,revision=revision+1
             WHERE project_id=$1 AND script_id=$2 AND revision=$6`, [projectId, script.id, JSON.stringify(shots), script.updatedAt, now, expectedRevision])
         if (!result.rowCount) return { status: 'table-changed' }
         table = await getTable(client, projectId, script.id)
       } else if (!table || table.revision !== expectedRevision) return { status: 'table-changed' }
       return { status: 'saved', table, exchange: await exchange(client, projectId, script.id, userId, message, reply) }
     }),
+    saveStoryboardTableAudit: async (projectId, scriptId, expectedRevision, audit) => {
+      const result = await pool.query(`UPDATE production_storyboard_tables SET audit=$4, updated_at=$5
+        WHERE project_id=$1 AND script_id=$2 AND revision=$3`, [projectId, scriptId, expectedRevision, audit, new Date().toISOString()])
+      return result.rowCount ? getTable(pool, projectId, scriptId) : null
+    },
     buildStoryboard: (projectId, userId, scriptId, expectedRevision, message) => transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1))', [scriptId])
       if (!await authorize(client, projectId, userId)) return { status: 'access-changed' }

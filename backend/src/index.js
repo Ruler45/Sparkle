@@ -6,7 +6,7 @@ import { createArgoLinkImageGenerator, createArgoLinkPromptGenerator, createClou
 import { createArgoLinkProductionAgent, createCreativePlanner } from './production-agent.js'
 import { createDerivativeAnalyzer } from './derivative-analysis.js'
 import { openPostgresStore } from './postgres/store.js'
-import { createStoryboardPlanner } from './storyboard-planner.js'
+import { createStoryboardAuditor, createStoryboardPlanner } from './storyboard-planner.js'
 import { createArgoLinkVideoProvider, createVideoPromptPlanner } from './video-generation.js'
 
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
@@ -47,6 +47,7 @@ const app = createApp({
   creativePlanner: createCreativePlanner({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
   derivativeAnalyzer: createDerivativeAnalyzer({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
   storyboardPlanner: createStoryboardPlanner({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
+  storyboardAuditor: createStoryboardAuditor({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
   videoPromptPlanner: createVideoPromptPlanner({
     apiKey: process.env.ARGOLINK_API_KEY,
     model: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || undefined,

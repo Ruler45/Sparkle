@@ -6,6 +6,10 @@ import { createPostgresPool } from './connection.js'
 
 const migrations = [
   { version: 1, file: new URL('./migrations/001_initial.sql', import.meta.url) },
+  { version: 2, file: new URL('./migrations/002_handbooks.sql', import.meta.url) },
+  { version: 3, file: new URL('./migrations/003_video_take_selection.sql', import.meta.url) },
+  { version: 4, file: new URL('./migrations/004_storyboard_table_audit.sql', import.meta.url) },
+  { version: 5, file: new URL('./migrations/005_handbooks_catalog.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

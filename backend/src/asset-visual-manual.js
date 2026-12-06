@@ -1,16 +1,11 @@
+import { visualHandbooks } from './handbooks.js'
+
 /**
  * Default project-wide visual manual and per-asset image layout presets.
  * Keep subject description generation separate: `asset.prompt` is generated
  * first, then combined here with these presentation requirements for imaging.
  */
-export const defaultProjectVisualManual = Object.freeze({
-  name: 'US Drama',
-  instructions: [
-    'Use the visual language of a premium contemporary US television drama: photorealistic, grounded, emotionally credible, and production-ready.',
-    'Use naturalistic cinematic lighting, subtle filmic contrast, restrained color grading, realistic materials and skin texture, and clear readable detail.',
-    'Keep the image visually coherent and polished, with no logos, watermarks, captions, labels, or decorative text.',
-  ].join(' '),
-})
+export const defaultProjectVisualManual = visualHandbooks[0]
 
 export const assetImagePresets = Object.freeze({
   character: [

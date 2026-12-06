@@ -1,4 +1,6 @@
 import { startVideoTakeWorker } from './video-generation.js'
+import { mergeHandbooks, resolveVisualHandbook } from './handbooks.js'
+import { stitchVideos, VideoStitchError } from './video-stitching.js'
 import { availableResolutions, baseVideoModel, groupVideoShots, maxVideoPrompt, panelReferences, videoModels } from './video-panels.js'
 import { emptyVideoPanel } from './video-workspace-store.js'
 
@@ -191,13 +193,17 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const context = { project: req.project, user: req.user, script, stage: 'video-workspace', panelId: panel.id }
     res.status(202).json({ job: enqueueProductionJob(context, async (current) => {
       const manual = await store.getCreativePlan(current.project.id, script.id)
+      const catalog = store.listHandbooks ? mergeHandbooks(await store.listHandbooks()) : null
       const prompt = await videoPromptPlanner({
+        modelId: renderModel.id,
         model: renderModel.name,
         maxPromptLength: renderModel.maxPromptLength ?? 8000,
         duration: panel.duration,
         renderSeconds,
         aspectRatio,
         generateAudio: draft.generateAudio,
+        storyName: script.name,
+        storyExcerpt: script.content.slice(0, 1500),
         shots: panel.shots.map(({ shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds }) => ({
           shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds,
           renderStart: panelStart / panel.duration * renderSeconds,
@@ -205,6 +211,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         })),
         references: references.filter((asset) => asset.available).map(({ id, type, name, description, imageNumber }) => ({ id, type, name, description, imageNumber })),
         referenceImageCount: imageUrls.length,
+        visualHandbook: resolveVisualHandbook(current.project, catalog?.visualHandbooks),
         directorManual: manual?.content,
         previousPrompt: draft.prompt,
         instructions,
@@ -241,6 +248,40 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     if (!take) throw new VideoWorkspaceError(409, 'This panel already has a take in progress.')
     res.status(202).json({ take: { ...take, scriptName: script.name } })
     worker.wake()
+  })
+
+  app.patch(`${route}/panels/:panelId/takes/:takeId/select`, requireEditor, async (req, res) => {
+    const { script, panel } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    const take = await store.selectVideoTake(req.project.id, script.id, panel.id, req.params.takeId)
+    if (!take) throw new VideoWorkspaceError(404, 'Completed take not found for this panel.')
+    res.json({ take })
+  })
+
+  app.post(`${route}/stitch`, async (req, res) => {
+    const { script, panels } = await workspace(req.project, req.params.scriptId)
+    const takes = await store.listVideoTakes(req.project.id, script.id)
+    const selectedByPanel = new Map()
+    for (const take of takes) {
+      if (take.status === 'completed' && take.isSelected && take.videoUrl && !selectedByPanel.has(take.panelId)) {
+        selectedByPanel.set(take.panelId, take)
+      }
+    }
+    const orderedUrls = panels
+      .map((panel) => selectedByPanel.get(panel.id)?.videoUrl)
+      .filter(Boolean)
+    if (!orderedUrls.length) {
+      throw new VideoWorkspaceError(409, 'Select at least one completed take before stitching.')
+    }
+    try {
+      const videoBuffer = await stitchVideos(orderedUrls)
+      const safeName = (script.name || 'stitched-video').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'stitched-video'
+      res.set('Content-Type', 'video/mp4')
+      res.set('Content-Disposition', `attachment; filename="${safeName}-stitched.mp4"`)
+      res.send(videoBuffer)
+    } catch (error) {
+      if (error instanceof VideoStitchError) throw new VideoWorkspaceError(error.status, error.message)
+      throw error
+    }
   })
 
   app.get('/api/projects/:projectId/production-agent/video-takes/:takeId', async (req, res) => {
