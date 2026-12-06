@@ -66,15 +66,17 @@ export function useAuth() {
 
 export async function api(user, route, options = {}) {
   const base = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '')
+  const body = options.body ? JSON.stringify(options.body) : undefined
   async function request(token) {
     return fetch(`${base}/api${route}`, {
       method: options.method || 'GET',
       signal: options.signal,
+      keepalive: options.keepalive && (!body || new TextEncoder().encode(body).length <= 60_000),
       headers: {
         Authorization: `Bearer ${token}`,
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       },
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      body,
     })
   }
 
@@ -96,10 +98,10 @@ export async function api(user, route, options = {}) {
   } catch (error) {
     if (error.name === 'AbortError') throw error
     if (error.message?.includes('Google session')) throw error
-    throw new Error('Could not reach the Kronicle API. Check your connection and try again.')
+    throw new Error('Could not reach the Sparkle API. Check your connection and try again.')
   }
   if (response.status === 204) return
   const data = await response.json()
-  if (!response.ok) throw new Error(data.error || 'The request failed. Please try again.')
+  if (!response.ok) throw Object.assign(new Error(data.error || 'The request failed. Please try again.'), { status: response.status })
   return data
 }

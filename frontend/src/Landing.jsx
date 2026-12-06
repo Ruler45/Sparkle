@@ -4,9 +4,9 @@ import { useAuth } from './auth'
 
 export function Brand({ to = '/' }) {
   return (
-    <Link className="brand" to={to} aria-label="Kronicle home">
+    <Link className="brand" to={to} aria-label="Sparkle home">
       <img src="/mark.svg" alt="" width="32" height="32" />
-      Kronicle
+      Sparkle
     </Link>
   )
 }
@@ -22,10 +22,10 @@ function GoogleMark() {
 
 function WorkspacePreview() {
   return (
-    <figure className="preview" aria-label="Example Kronicle workspace showing three film projects">
+    <figure className="preview" aria-label="Example Sparkle workspace showing three film projects">
       <figcaption className="preview-top">
         <span className="window-dots"><i /><i /><i /></span>
-        <span>Kronicle Workspace</span>
+        <span>Sparkle Workspace</span>
         <span className="preview-tag">Preview</span>
       </figcaption>
       <div className="preview-body" aria-hidden="true">
