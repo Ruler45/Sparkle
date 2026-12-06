@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api } from './auth'
 
 export function useResource(user, route) {
   const [state, setState] = useState({ route: null, user: null })
   const [revision, setRevision] = useState(0)
+  const reload = useCallback(() => setRevision((value) => value + 1), [])
 
   useEffect(() => {
     if (!user || !route) return
@@ -21,7 +22,7 @@ export function useResource(user, route) {
   }, [user, route, revision])
 
   const current = state.route === route && state.user === user
-  return { ...(current ? state : {}), reload: () => setRevision((value) => value + 1) }
+  return { ...(current ? state : {}), reload }
 }
 
 export function Feedback({ resource, loading = 'Loading…' }) {

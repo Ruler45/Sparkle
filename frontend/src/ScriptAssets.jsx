@@ -58,7 +58,7 @@ export function ScriptAssets({ user, project, script, scriptRoute, assets }) {
       ) : (
         <p className="script-assets-empty">No assets are linked yet. Extract them from this script or add one manually.</p>
       )}
-      {entries.length > 0 && <Link className="script-assets-link" to={`/app/projects/${encodeURIComponent(project.id)}/asset-center`}>View in Asset Center</Link>}
+      {entries.length > 0 && <Link className="script-assets-link" to={`/app/project/asset-center?projectId=${encodeURIComponent(project.id)}`}>View in Asset Center</Link>}
       {open && (
         <Modal title={`Add asset to ${script.name}`} busy={busy} close={() => setOpen(false)} className="asset-dialog">
           <form className="project-form" onSubmit={addAsset}>

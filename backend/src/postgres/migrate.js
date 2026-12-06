@@ -1,0 +1,46 @@
+import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
+import { createPostgresPool } from './connection.js'
+
+const migrations = [
+  { version: 1, file: new URL('./migrations/001_initial.sql', import.meta.url) },
+]
+
+export async function migratePostgres(pool) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [1936748907, 1])
+    await client.query('CREATE TABLE IF NOT EXISTS sparkle_schema_migrations (version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())')
+    const existing = await client.query('SELECT version, checksum FROM sparkle_schema_migrations')
+    const applied = new Map(existing.rows.map(({ version, checksum }) => [version, checksum]))
+    for (const migration of migrations) {
+      const sql = await readFile(migration.file, 'utf8')
+      const checksum = createHash('sha256').update(sql).digest('hex')
+      if (applied.has(migration.version)) {
+        if (applied.get(migration.version) !== checksum) throw new Error(`PostgreSQL migration ${migration.version} has changed since it was applied.`)
+        continue
+      }
+      await client.query(sql)
+      await client.query('INSERT INTO sparkle_schema_migrations (version, checksum) VALUES ($1, $2)', [migration.version, checksum])
+    }
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const pool = await createPostgresPool()
+  try {
+    await migratePostgres(pool)
+    console.log('PostgreSQL migrations applied.')
+  } finally {
+    await pool.end()
+  }
+}

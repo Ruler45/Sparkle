@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createAssetStore, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
+import { assetImageOptionsSchema, assetImageViewSchema, assetVariantsSchema, createAssetStore, flexibleImageAspectSchema, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
+import { createProductionAgentStore, productionAgentSchema } from './production-agent-store.js'
+import { createCreativePlanStore, creativeDecisionSchema, creativePlanSchema } from './creative-plan-store.js'
 import { createScriptStore, scriptNumberSchema, scriptSchema } from './script-store.js'
+import { createStoryboardTableStore, storyboardTableSchema } from './storyboard-table-store.js'
+import { createStoryboardStore, storyboardSchema } from './storyboard-store.js'
+import { createVideoWorkspaceStore, videoWorkspaceSchema } from './video-workspace-store.js'
+import { baseVideoModel as defaultVideoModel } from './video-panels.js'
 
 const userColumns = `
   id TEXT PRIMARY KEY,
@@ -98,10 +104,61 @@ export function openStore(path) {
   migrate(db, 4, () => db.exec(scriptNumberSchema))
   migrate(db, 5, () => db.exec(imageAssetSchema))
   migrate(db, 6, () => db.exec(scriptAssetSchema))
+  migrate(db, 7, () => {
+    db.exec(assetImageViewSchema)
+    const existingImages = db.prepare(`
+      SELECT id, image_url AS imageUrl, image_provider AS imageProvider,
+        image_storage_key AS imageStorageKey, created_at AS createdAt
+      FROM project_assets WHERE image_url IS NOT NULL
+    `).all()
+    const insertImage = db.prepare(`
+      INSERT INTO project_asset_images
+        (id, asset_id, view_key, view_label, image_url, image_provider, image_storage_key, aspect_ratio, created_at)
+      VALUES (?, ?, 'original', 'Original image', ?, ?, ?, 'unknown', ?)
+    `)
+    for (const image of existingImages) {
+      insertImage.run(randomUUID(), image.id, image.imageUrl, image.imageProvider, image.imageStorageKey, image.createdAt)
+    }
+  })
+  migrate(db, 8, () => db.exec(assetImageOptionsSchema))
+  migrate(db, 9, () => db.exec(assetVariantsSchema))
+  migrate(db, 10, () => db.exec(productionAgentSchema))
+  migrate(db, 11, () => db.exec(flexibleImageAspectSchema))
+  migrate(db, 12, () => db.exec(creativePlanSchema))
+  migrate(db, 13, () => db.exec(creativeDecisionSchema))
+  migrate(db, 14, () => db.exec(`
+    CREATE TABLE production_script_variants (
+      script_id TEXT NOT NULL REFERENCES project_scripts(id) ON DELETE CASCADE,
+      variant_id TEXT NOT NULL REFERENCES project_assets(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (script_id, variant_id)
+    );
+    CREATE INDEX production_script_variants_by_variant ON production_script_variants(variant_id);
+  `))
+  migrate(db, 15, () => db.exec(storyboardTableSchema))
+  migrate(db, 16, () => db.exec(storyboardSchema))
+  migrate(db, 17, () => db.exec(videoWorkspaceSchema))
+  migrate(db, 18, () => db.exec(`
+    ALTER TABLE projects ADD COLUMN base_video_model TEXT;
+    CREATE TRIGGER projects_base_video_model_immutable
+      BEFORE UPDATE OF base_video_model ON projects
+      WHEN OLD.base_video_model IS NOT NULL AND NEW.base_video_model IS NOT OLD.base_video_model
+    BEGIN
+      SELECT RAISE(ABORT, 'The project base video model is locked');
+    END;
+  `))
+  migrate(db, 19, () => db.prepare('UPDATE projects SET base_video_model = ? WHERE base_video_model IS NULL').run('seedance-2.0'))
+  migrate(db, 20, () => db.exec('ALTER TABLE production_video_panels ADD COLUMN render_model TEXT'))
+  migrate(db, 21, () => db.exec(`
+    ALTER TABLE projects ADD COLUMN video_aspect_ratio TEXT NOT NULL DEFAULT '9:16';
+    ALTER TABLE production_video_panels ADD COLUMN render_duration INTEGER;
+    ALTER TABLE production_video_panels ADD COLUMN render_resolution TEXT NOT NULL DEFAULT '720p';
+    ALTER TABLE production_video_panels ADD COLUMN render_audio INTEGER NOT NULL DEFAULT 1 CHECK (render_audio IN (0, 1));
+  `))
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
-    p.title, p.description, p.format, p.status,
+    p.title, p.description, p.format, p.status, p.base_video_model AS "baseVideoModel", p.video_aspect_ratio AS "videoAspectRatio",
     p.created_at AS "createdAt", p.updated_at AS "updatedAt"
   `
   const upsertUser = db.prepare(`
@@ -123,8 +180,8 @@ export function openStore(path) {
     ))
   `)
   const insertProject = db.prepare(`
-    INSERT INTO projects (id, owner_id, title, description, format, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const updateProject = db.prepare(`
     UPDATE projects SET title = ?, description = ?, format = ?, status = ?, updated_at = ?
@@ -147,11 +204,94 @@ export function openStore(path) {
 
   const assets = createAssetStore(db)
   const scripts = createScriptStore(db)
+  const productionAgent = createProductionAgentStore(db)
+  const storyboardTables = createStoryboardTableStore(db)
+  const storyboards = createStoryboardStore(db)
+  const listProductionVariants = db.prepare('SELECT variant_id AS id FROM production_script_variants WHERE script_id = ? ORDER BY created_at, variant_id')
+  const clearProductionVariants = db.prepare('DELETE FROM production_script_variants WHERE script_id = ?')
+  const linkProductionVariant = db.prepare('INSERT OR IGNORE INTO production_script_variants (script_id, variant_id, created_at) VALUES (?, ?, ?)')
 
   return {
     ...assets,
     ...createProjectSectionStore(db),
+    ...productionAgent,
+    ...createCreativePlanStore(db),
+    ...createVideoWorkspaceStore(db),
     ...scripts,
+    getStoryboardTable: storyboardTables.getStoryboardTable,
+    getStoryboard: storyboards.getStoryboard,
+    buildStoryboard(projectId, userId, scriptId, expectedTableRevision, message) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const user = getUser.get(userId)
+        const project = getProject.get(projectId, userId, userId)
+        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status: 'access-changed' }
+
+        const script = scripts.getScript(projectId, scriptId)
+        const table = storyboardTables.getStoryboardTable(projectId, scriptId)
+        if (!script || !table) return { status: 'missing-table' }
+        if (table.scriptUpdatedAt !== script.updatedAt) return { status: 'stale-table' }
+        if (expectedTableRevision != null && expectedTableRevision !== table.revision) return { status: 'table-changed' }
+
+        const changed = storyboards.saveFromTable(projectId, table)
+        const shotCount = table.shots.length
+        const reply = changed
+          ? `The storyboard is ready with ${shotCount} ${shotCount === 1 ? 'shot' : 'shots'} from Storyboard Table revision ${table.revision}. Open a shot to review its timing, asset references, and video description.`
+          : `The storyboard already reflects Storyboard Table revision ${table.revision}.`
+        productionAgent.saveProductionAgentExchange(projectId, scriptId, userId, message, reply)
+        db.exec('COMMIT')
+        return { status: 'saved', reply, storyboardShotCount: changed ? shotCount : null }
+      } finally {
+        if (db.isTransaction) db.exec('ROLLBACK')
+      }
+    },
+    saveStoryboardExchange(projectId, userId, script, expectedRevision, shots, message, reply) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const user = getUser.get(userId)
+        const project = getProject.get(projectId, userId, userId)
+        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status: 'access-changed' }
+
+        const current = scripts.getScript(projectId, script.id)
+        if (!current || current.updatedAt !== script.updatedAt || current.name !== script.name || current.content !== script.content) return { status: 'script-changed' }
+
+        const table = shots ? storyboardTables.saveStoryboardTable(projectId, script, shots, expectedRevision) : storyboardTables.getStoryboardTable(projectId, script.id)
+        if (!table || (!shots && table.revision !== expectedRevision)) return { status: 'table-changed' }
+        const exchange = productionAgent.saveProductionAgentExchange(projectId, script.id, userId, message, reply)
+        db.exec('COMMIT')
+        return { status: 'saved', table, exchange }
+      } finally {
+        if (db.isTransaction) db.exec('ROLLBACK')
+      }
+    },
+    listProductionVariants(projectId, scriptId) {
+      if (!scripts.getScript(projectId, scriptId)) return []
+      return listProductionVariants.all(scriptId).map(({ id }) => assets.getAsset(projectId, id)).filter(Boolean)
+    },
+    saveDerivativeAnalysis(projectId, userId, scriptId, items) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const linkedBases = new Set(assets.listScriptAssets(projectId, scriptId).filter((item) => !item.baseAssetId).map(({ id }) => id))
+        const currentVariants = assets.listAssetVariants(projectId)
+        const normalized = (value) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+        const selected = []
+        let created = 0
+        clearProductionVariants.run(scriptId)
+        for (const item of items) {
+          if (!linkedBases.has(item.baseId)) throw new Error('A base asset is no longer linked to this script.')
+          let variant = item.variantId ? currentVariants.find((candidate) => candidate.id === item.variantId && candidate.baseAssetId === item.baseId) : currentVariants.find((candidate) => candidate.baseAssetId === item.baseId && normalized(candidate.name) === normalized(item.name))
+          if (item.variantId && !variant) throw new Error('A selected variant is no longer available.')
+          if (!variant) {
+            variant = assets.createAssetVariant(projectId, userId, item.baseId, { name: item.name, description: item.description, prompt: '', remarks: item.remarks })
+            currentVariants.push(variant); created++
+          }
+          linkProductionVariant.run(scriptId, variant.id, new Date().toISOString())
+          selected.push(variant)
+        }
+        db.exec('COMMIT')
+        return { created, variants: [...new Map(selected.map((item) => [item.id, item])).values()] }
+      } finally { if (db.isTransaction) db.exec('ROLLBACK') }
+    },
     saveExtractedAssets(projectId, userId, source, drafts) {
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -175,10 +315,10 @@ export function openStore(path) {
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
     listProjects: (userId) => listProjects.all(userId, userId),
     getProject: (id, userId) => getProject.get(id, userId, userId),
-    createProject(userId, { title, description, format, status }) {
+    createProject(userId, { title, description, format, status, baseVideoModel = defaultVideoModel.id }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      insertProject.run(id, userId, title, description, format, status, now, now)
+      insertProject.run(id, userId, title, description, format, status, baseVideoModel, now, now)
       return getProject.get(id, userId, userId)
     },
     updateProject(id, userId, { title, description, format, status }) {

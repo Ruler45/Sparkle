@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createApp } from '../src/app.js'
+import { openStore } from '../src/store.js'
+import { baseVideoModel, groupVideoShots } from '../src/video-panels.js'
+import { createArgoLinkVideoProvider, createVideoPromptPlanner } from '../src/video-generation.js'
+import { ProductionAgentError } from '../src/production-agent.js'
+
+test('video panels preserve order and split an overlong shot without exceeding the project model limit', () => {
+  const storyboard = {
+    scriptId: 'script',
+    shots: [7.1, 7.9, 16, 3].map((duration, index) => ({ id: String(index), shotNumber: index + 1, assetIds: [], duration })),
+  }
+  const panels = groupVideoShots(storyboard, baseVideoModel)
+  assert.deepEqual(panels.map(({ duration }) => duration), [15, 15, 4])
+  assert.deepEqual(panels.flatMap(({ shots }) => shots.map(({ shotNumber, from, to, panelStart, panelEnd }) => [shotNumber, from, to, panelStart, panelEnd])), [
+    [1, 0, 7.1, 0, 7.1], [2, 0, 7.9, 7.1, 15], [3, 0, 15, 0, 15], [3, 15, 16, 0, 1], [4, 0, 3, 1, 4],
+  ])
+})
+
+test('Video Workspace saves references and prompts and switches the take model without changing panels', { timeout: 10_000 }, async (t) => {
+  const store = openStore(':memory:')
+  store.upsertUser('owner', 'owner@example.test', 'Owner')
+  store.setRole('owner', 'producer')
+  const project = store.createProject('owner', { title: 'Rain', description: '', format: 'Short film', status: 'Production' })
+  const script = store.createScript(project.id, 'owner', { name: 'Opening', content: 'Mara knocks in the rain.', scriptNumber: 1 })
+  const directorManual = 'Use a cool, subdued grade with natural backlight for the rainy street.'
+  store.saveCreativePlan(project.id, script.id, directorManual, 'Grade: A', script.updatedAt, null)
+  const { asset } = store.createAssetForScript(project.id, 'owner', script.id, { name: 'Rainy street', description: 'A street in the rain.', prompt: '', type: 'scene' })
+  const coat = store.createAsset(project.id, 'owner', { name: 'Coat', type: 'prop', description: 'A raincoat.', prompt: '' })
+  for (const item of [asset, coat]) {
+    store.saveAssetImageView(project.id, item.id, '', { key: 'reference-sheet', label: 'Reference' }, {
+      imageUrl: `https://example.test/${item.id}.png`, imageProvider: 'test', imageStorageKey: item.id,
+    })
+  }
+  const shots = [7, 7.5, 3].map((duration, index) => ({
+    description: `Shot ${index + 1}.`, duration, scene: 'Rainy street',
+    assetIds: [asset.id], unlinkedAssets: [],
+  }))
+  store.saveStoryboardExchange(project.id, 'owner', script, null, shots, 'Draft table', 'Table ready')
+  store.buildStoryboard(project.id, 'owner', script.id, 1, 'Build storyboard')
+  const requests = []
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const provider = createArgoLinkVideoProvider({ apiKey: 'test', pollIntervalMs: 15, fetchImpl: async (url, options) => {
+    if (options.method === 'POST') {
+      assert.equal(url, 'https://argolink.io/v1/videos/generations')
+      requests.push(JSON.parse(options.body))
+      const number = requests.length
+      if (number === 1) {
+        started.resolve()
+        await release.promise
+      }
+      return Response.json({ request_id: `take-${number}` })
+    }
+    const id = url.split('/').at(-1)
+    return Response.json({ status: 'done', video: { url: `https://argolink.io/v1/videos/${id}/file?sig=test` } })
+  } })
+  const app = createApp({
+    store, videoProvider: provider, frontendOrigin: 'http://localhost:5173',
+    verifyIdToken: async () => ({ uid: 'owner', email: 'owner@example.test', email_verified: true, firebase: { sign_in_provider: 'google.com' } }),
+    videoPromptPlanner: async ({ previousPrompt, instructions, references, shots: panelShots, directorManual: manual }) => {
+      if (instructions === 'Report the provider error.') throw new ProductionAgentError(502, 'ArgoLink rejected the video prompt request (HTTP 400).')
+      assert.equal(manual, directorManual)
+      assert.deepEqual(references.map(({ id, imageNumber }) => [id, imageNumber]), [[asset.id, 1], [coat.id, 2]])
+      assert.deepEqual(panelShots.map(({ assetIds }) => assetIds), [[asset.id], [asset.id]])
+      assert.deepEqual(panelShots.map(({ panelStart, panelEnd }) => [panelStart, panelEnd]), [[0, 7], [7, 14.5]])
+      const firstCut = panelShots[0].renderEnd
+      assert.ok(Math.abs(firstCut - 7.24) < 0.01)
+      assert.deepEqual(panelShots.map(({ renderStart, renderEnd }) => [renderStart, renderEnd]), [[0, firstCut], [firstCut, 15]])
+      return previousPrompt ? `${previousPrompt} ${instructions}` : 'Rain at @Image 1. Reference the coat in @Image 2.'
+    },
+  })
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(async () => {
+    release.resolve()
+    app.locals.videoWorker.stop()
+    await new Promise((resolve) => server.close(resolve))
+    store.close()
+  })
+
+  const projectUrl = `http://127.0.0.1:${server.address().port}/api/projects/${project.id}`
+  const root = `${projectUrl}/production-agent`
+  const route = `${root}/scripts/${script.id}/video-workspace`
+  async function request(url, method = 'GET', body) {
+    const response = await fetch(url, { method, headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    return { status: response.status, body: await response.json() }
+  }
+  async function finish(response, kind, expected = 'completed') {
+    assert.equal(response.status, 202, JSON.stringify(response.body))
+    const { id } = response.body[kind === 'jobs' ? 'job' : 'take']
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const result = await request(`${root}/${kind}/${id}`)
+      assert.equal(result.status, 200)
+      if (['completed', 'failed'].includes(result.body.status)) {
+        assert.equal(result.body.status, expected, result.body.error)
+        return result.body
+      }
+      await delay(15)
+    }
+    assert.fail('Background work did not finish')
+  }
+
+  const initial = (await request(route)).body
+  assert.equal(initial.model.id, 'seedance-2.0')
+  assert.equal(initial.aspectRatio, '9:16')
+  assert.deepEqual(initial.panels.map(({ duration, renderSeconds }) => [duration, renderSeconds]), [[14.5, 15], [3, 4]])
+  const panel = initial.panels[0]
+  const panelUrl = `${route}/panels/${panel.id}`
+  assert.equal((await request(projectUrl, 'PATCH', { baseVideoModel: 'seedance-2.5' })).status, 409)
+  assert.equal((await request(panelUrl, 'PUT', { revision: 0, addedAssetIds: [coat.id] })).status, 200)
+  await finish(await request(`${panelUrl}/prompt`, 'POST', { revision: 1 }), 'jobs')
+  await finish(await request(`${panelUrl}/prompt`, 'POST', { revision: 2, instructions: 'Hold on the door.' }), 'jobs')
+  const ready = (await request(route)).body.panels[0]
+  assert.match(ready.prompt, /@Image 2.*Hold on the door/)
+  const failed = await finish(await request(`${panelUrl}/prompt`, 'POST', { revision: ready.revision, instructions: 'Report the provider error.' }), 'jobs', 'failed')
+  assert.equal(failed.panelId, panel.id)
+  assert.match(failed.error, /HTTP 400/)
+  assert.equal((await request(route)).body.panels[0].prompt, ready.prompt)
+
+  let firstTake
+  try {
+    firstTake = await request(`${panelUrl}/takes`, 'POST', { revision: ready.revision })
+    assert.equal(firstTake.status, 202)
+    await started.promise
+    assert.equal((await request(`${panelUrl}/takes`, 'POST', { revision: ready.revision })).status, 409)
+  } finally { release.resolve() }
+  await finish(firstTake, 'video-takes')
+  const switched = await request(panelUrl, 'PUT', {
+    revision: ready.revision, renderModel: 'seedance-2.5', renderDuration: 12, resolution: '1080p', generateAudio: false,
+  })
+  assert.equal(switched.status, 200)
+  const next = (await request(route)).body
+  assert.deepEqual(next.panels.map(({ id, duration }) => [id, duration]), initial.panels.map(({ id, duration }) => [id, duration]))
+  assert.equal(next.model.id, 'seedance-2.0')
+  assert.equal(next.panels[0].prompt, ready.prompt)
+  assert.equal(next.panels[0].takes[0].model, 'seedance-2.0')
+  assert.equal(next.panels[0].renderModel, 'seedance-2.5')
+  assert.equal(next.panels[0].renderSeconds, 12)
+  await finish(await request(`${panelUrl}/takes`, 'POST', { revision: switched.body.revision }), 'video-takes')
+  const refs = [`https://example.test/${asset.id}.png`, `https://example.test/${coat.id}.png`]
+  assert.deepEqual(requests.map(({ model, duration, resolution, aspect_ratio, generate_audio, reference_images }) => [model, duration, resolution, aspect_ratio, generate_audio, reference_images]), [
+    ['seedance-2.0', 15, '720p', '9:16', true, refs.map((url) => ({ url }))],
+    ['seedance-2.5', 12, '1080p', '9:16', false, refs.map((url) => ({ url }))],
+  ])
+  const takes = (await request(route)).body.panels[0].takes
+  assert.equal(takes.length, 2)
+  assert.equal(takes[0].resolution, '1080p')
+  assert.equal(takes[0].generateAudio, false)
+  assert.equal((await request(panelUrl, 'PUT', { revision: switched.body.revision, renderDuration: 31 })).status, 400)
+
+  const manual = await request(panelUrl, 'PUT', { revision: switched.body.revision, prompt: 'Hold the coat in @Image2.' })
+  const excluded = await request(panelUrl, 'PUT', { revision: manual.body.revision, excludedAssetIds: [asset.id] })
+  assert.equal(excluded.status, 200)
+  await finish(await request(`${panelUrl}/takes`, 'POST', { revision: excluded.body.revision }), 'video-takes')
+  assert.equal(requests.at(-1).prompt, 'Hold the coat in @Image 1.')
+  assert.deepEqual(requests.at(-1).reference_images, [{ url: refs[1] }])
+
+  let revision = excluded.body.revision
+  for (const [renderModel, renderDuration, resolution, generateAudio, allowed] of [
+    ['gemini-omni-1.2-flash', 3, '4k', false, ['720p', '1080p', '4k']],
+    ['wan-3', 30, '1080p', false, ['480p', '720p', '1080p']],
+    ['grok-imagine-video-1.5', 1, '720p', false, ['480p', '720p']],
+    ['minimax-h3', 4, '2k', true, ['768p', '2k']],
+  ]) {
+    const changed = await request(panelUrl, 'PUT', { revision, renderModel, renderDuration, resolution, generateAudio })
+    assert.equal(changed.status, 200, JSON.stringify(changed.body))
+    assert.deepEqual(changed.body.resolutions, allowed)
+    revision = changed.body.revision
+    assert.equal((await request(panelUrl, 'PUT', { revision, renderDuration: 0 })).status, 400)
+    assert.equal((await request(panelUrl, 'PUT', { revision, resolution: 'invalid' })).status, 400)
+    await finish(await request(`${panelUrl}/takes`, 'POST', { revision }), 'video-takes')
+    const sent = requests.at(-1)
+    assert.equal(sent.model, renderModel)
+    assert.equal(sent.duration, renderDuration)
+    assert.equal(sent.resolution, resolution)
+    assert.equal(sent.generate_audio, generateAudio)
+    if (renderModel === 'grok-imagine-video-1.5') assert.match(sent.prompt, /<IMAGE_0>/)
+  }
+  assert.equal((await request(panelUrl, 'PUT', { revision, generateAudio: false })).status, 400)
+})
+
+test('the video prompt planner retries a truncated response and exposes provider validation errors', async () => {
+  const requests = []
+  const planner = createVideoPromptPlanner({ apiKey: 'test', model: 'gpt-6.1-terra', fetchImpl: async (_url, options) => {
+    requests.push(JSON.parse(options.body))
+    const choice = requests.length === 1
+      ? { finish_reason: 'length', message: { content: 'Cut off' } }
+      : { finish_reason: 'stop', message: { content: '@Image 1: Station.\n\nComplete prompt.' } }
+    return Response.json({ choices: [choice] })
+  } })
+  assert.equal(await planner({ renderSeconds: 8, referenceImageCount: 1 }), 'Reference definitions:\n@Image 1: Station.\n\nComplete prompt.')
+  assert.equal(requests[0].reasoning_effort, 'low')
+  assert.match(requests[0].messages[0].content, /Reference definitions:.*@Image N:.*\n[\s\S]*Shot transition:[\s\S]*End frame:[\s\S]*Visual style:[\s\S]*Negative:/)
+  assert.match(requests[1].messages[1].content, /cut off/)
+
+  const rejected = createVideoPromptPlanner({ apiKey: 'test', wait: () => assert.fail('A validation error should not be retried.'), fetchImpl: async () => {
+    return Response.json({ error: { code: 'unsupported_parameter', param: 'reasoning_effort' } }, { status: 400 })
+  } })
+  await assert.rejects(rejected({}), /HTTP 400, unsupported_parameter, reasoning_effort/)
+})
+
+test('the video prompt planner recovers from gateway failures with bounded backoff', async () => {
+  const waits = []
+  const requests = []
+  const planner = createVideoPromptPlanner({
+    apiKey: 'test',
+    wait: async (ms) => { waits.push(ms) },
+    fetchImpl: async (_url, options) => {
+      requests.push(options.body)
+      if (requests.length < 3) return new Response('Bad Gateway', { status: 502 })
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Complete prompt.' } }] })
+    },
+  })
+  assert.equal(await planner({ renderSeconds: 8 }), 'Complete prompt.')
+  assert.deepEqual(waits, [1000, 2000])
+  assert.equal(requests.length, 3)
+  assert.ok(requests.every((body) => body === requests[0]))
+})
+
+test('the video prompt planner reports the final gateway failure with its request ID', async () => {
+  let attempts = 0
+  const planner = createVideoPromptPlanner({
+    apiKey: 'test',
+    wait: async () => {},
+    fetchImpl: async () => new Response('Bad Gateway', { status: 502, headers: { 'x-client-request-id': `gateway-${++attempts}` } }),
+  })
+  await assert.rejects(planner({}), /temporarily unavailable \(HTTP 502\).*ArgoLink request ID gateway-3/)
+  assert.equal(attempts, 3)
+})

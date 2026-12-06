@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState } from 'react'
-import { ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, Plus, Search, Shield, Users } from 'lucide-react'
-import { Link, Navigate, NavLink, Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom'
+import { ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
 import { Brand } from './Landing'
@@ -18,17 +18,30 @@ function Avatar({ name }) {
   return <span className="avatar" aria-hidden="true">{initials}</span>
 }
 
+function SidebarAccount({ user, profile, leave }) {
+  if (!user) return null
+  return <details className="sidebar-account">
+    <summary title="Account"><Avatar name={user.displayName || user.email} /><span className="project-sidebar-label">{user.displayName || user.email}</span></summary>
+    <div className="sidebar-account-menu">
+      <strong>{user.displayName || user.email}</strong><span>{profile?.role}</span>
+      <button type="button" onClick={leave}><LogOut size={16} /> Sign out</button>
+    </div>
+  </details>
+}
+
 export function Workspace() {
   const { user, ready, logout } = useAuth()
   const profile = useResource(user, '/me')
   const [signOutError, setSignOutError] = useState('')
   const navigate = useNavigate()
+  const location = useLocation()
+  const projectView = location.pathname === '/app/project' || location.pathname.startsWith('/app/project/')
   const accessDenied = profile.data?.role === 'user'
 
   useEffect(() => {
     if (!accessDenied) return
     navigate('/', { replace: true })
-    toast.error("You don't have access to Sigma. Please contact the Admin", {
+    toast.error("You don't have access to Sparkle. Please contact the Admin", {
       id: 'workspace-access-denied',
       duration: 6500,
     })
@@ -49,23 +62,15 @@ export function Workspace() {
   if (accessDenied) return null
   return (
     <div className="workspace">
-      <header className="app-header">
-        <div className="app-header-inner page-width">
+      {!projectView && <nav className="workspace-sidebar" aria-label="Workspace">
           <Brand to="/app" />
-          <nav className="app-nav" aria-label="Workspace">
             <NavLink to="/app" end><LayoutGrid size={17} /> Projects</NavLink>
             {profile.data?.role === 'admin' && <NavLink to="/app/team"><Shield size={17} /> Team</NavLink>}
-          </nav>
-          {user && <div className="account">
-            <Avatar name={user.displayName || user.email} />
-            <div className="account-text"><strong>{user.displayName || user.email}</strong><span>{profile.data?.role}</span></div>
-            <button className="icon-button" type="button" aria-label="Sign out" title="Sign out" onClick={leave}><LogOut size={19} /></button>
-          </div>}
-        </div>
-      </header>
-      <main className="app-main page-width">
+          <SidebarAccount user={user} profile={profile.data} leave={leave} />
+      </nav>}
+      <main className={`app-main page-width${projectView ? '' : ' has-workspace-sidebar'}`}>
         {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-        {profile.data ? <Outlet context={{ user, profile: profile.data }} /> : <Feedback resource={profile} loading="Opening your workspace…" />}
+        {profile.data ? <Outlet context={{ user, profile: profile.data, leave }} /> : <Feedback resource={profile} loading="Opening your workspace…" />}
       </main>
     </div>
   )
@@ -117,7 +122,7 @@ function ProjectDialog({ project, close, save }) {
 
 function ProjectCard({ project }) {
   return (
-    <Link className="project-card" to={`/app/projects/${project.id}`}>
+    <Link className="project-card" to={`/app/project?projectId=${encodeURIComponent(project.id)}`}>
       <div className={`card-cover cover-${formats.indexOf(project.format)}`}>
         <Clapperboard size={36} strokeWidth={1.35} />
         <span className="badge cover-label">{project.access === 'owned' ? 'Owned by you' : 'Shared with you'}</span>
@@ -147,7 +152,7 @@ export function Projects() {
   async function create(values) {
     const project = await api(user, '/projects', { method: 'POST', body: values })
     setCreating(false)
-    navigate(`/app/projects/${project.id}`)
+    navigate(`/app/project?projectId=${encodeURIComponent(project.id)}`)
   }
 
   return (
@@ -206,7 +211,7 @@ function Sharing({ user, project }) {
   return (
     <section className="surface" aria-labelledby="share-heading">
       <h2 id="share-heading"><Users size={19} /> Project access</h2>
-      <p>Share with collaborators who have signed in to Kronicle using their Google account.</p>
+      <p>Share with collaborators who have signed in to Sparkle using their Google account.</p>
       <form className="share-form" onSubmit={(event) => { event.preventDefault(); void change('POST') }}>
         <label className="visually-hidden" htmlFor="share-email">Collaborator’s Google email</label>
         <input id="share-email" type="email" placeholder="Email address" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
@@ -227,16 +232,20 @@ function Sharing({ user, project }) {
 }
 
 export function ProjectDetails() {
-  const { projectId } = useParams()
+  const [params] = useSearchParams()
+  const projectId = params.get('projectId')
+  if (!projectId) return <Navigate to="/app" replace />
   return <ProjectView key={projectId} projectId={projectId} />
 }
 
 function ProjectView({ projectId }) {
-  const { user } = useOutletContext()
+  const { user, profile, leave } = useOutletContext()
+  const [sidebarExpanded, setSidebarExpanded] = useState(true)
   const route = `/projects/${encodeURIComponent(projectId)}`
   const resource = useResource(user, route)
   const project = resource.data
-  const projectPath = `/app${route}`
+  const projectPath = '/app/project'
+  const projectQuery = `?projectId=${encodeURIComponent(projectId)}`
 
   if (!project) return (
     <div>
@@ -246,13 +255,19 @@ function ProjectView({ projectId }) {
   )
 
   return (
-    <div className="project-layout">
-      <nav className="project-sidebar" aria-label="Project pages">
-        <Link className="project-back" to="/app"><ChevronLeft size={18} aria-hidden="true" /> All projects</Link>
-        <NavLink to={projectPath} end><LayoutGrid size={18} aria-hidden="true" /> Overview</NavLink>
+    <div className={`project-layout${sidebarExpanded ? '' : ' is-sidebar-collapsed'}`}>
+      <nav className={`project-sidebar${sidebarExpanded ? '' : ' is-collapsed'}`} aria-label="Project pages">
+        <div className="sidebar-brand"><Brand to="/app" /></div>
+        <button className="project-sidebar-toggle" type="button" aria-label={sidebarExpanded ? 'Collapse project sidebar' : 'Expand project sidebar'} aria-expanded={sidebarExpanded} title={sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'} onClick={() => setSidebarExpanded((expanded) => !expanded)}>
+          {sidebarExpanded ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
+        </button>
+        <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={18} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
+        <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={18} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
         {projectPages.map(({ path, title, Icon }) => (
-          <NavLink key={path} to={`${projectPath}/${path}`}><Icon size={18} aria-hidden="true" /> {title}</NavLink>
+          <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
         ))}
+        {profile.role === 'admin' && <NavLink to="/app/team" title="Team"><Shield size={18} aria-hidden="true" /><span className="project-sidebar-label">Team</span></NavLink>}
+        <SidebarAccount user={user} profile={profile} leave={leave} />
       </nav>
       <div className="project-page">
         <Suspense fallback={<p className="feedback" role="status">Loading project page…</p>}>
@@ -289,6 +304,7 @@ export function ProjectOverview() {
           <p className="description">{project.description || 'No description yet.'}</p>
           <dl className="project-facts">
             <div><dt>Stage</dt><dd>{project.status}</dd></div>
+            <div><dt>Video aspect ratio</dt><dd>{project.videoAspectRatio}</dd></div>
             <div><dt>Last updated</dt><dd>{date.format(new Date(project.updatedAt))}</dd></div>
           </dl>
         </section>

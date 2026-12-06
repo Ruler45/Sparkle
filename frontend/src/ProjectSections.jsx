@@ -1,11 +1,13 @@
 import { lazy, useState } from 'react'
-import { Clapperboard, FileText, FolderOpen, Plus } from 'lucide-react'
+import { Clapperboard, FileText, FolderOpen, Layers, Plus } from 'lucide-react'
 import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
 import { ScriptManagement } from './ScriptManagement'
+import VideoProduction from './VideoProduction'
 
 const AssetCenter = lazy(() => import('./AssetCenter'))
+const AssetVariants = lazy(() => import('./AssetVariants'))
 
 export const projectPages = [
   {
@@ -21,14 +23,16 @@ export const projectPages = [
     Component: AssetCenter,
   },
   {
+    path: 'asset-variants',
+    title: 'Asset Variants',
+    Icon: Layers,
+    Component: AssetVariants,
+  },
+  {
     path: 'video-production',
     title: 'Video Production',
-    createLabel: 'Add video',
-    emptyTitle: 'No videos yet',
-    emptyText: 'Track planned videos and their progress.',
     Icon: Clapperboard,
-    field: 'status',
-    options: [['planned', 'Planned'], ['in_progress', 'In progress'], ['complete', 'Complete']],
+    Component: VideoProduction,
   },
 ]
 

@@ -1,0 +1,433 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronRight, ImageIcon, LoaderCircle, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { useOutletContext } from 'react-router-dom'
+import { api } from './auth'
+import { Modal } from './Modal'
+import { Feedback, useResource } from './Resource'
+import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
+
+const types = [
+  { value: '', label: 'All' },
+  { value: 'character', label: 'Characters' },
+  { value: 'prop', label: 'Props' },
+  { value: 'scene', label: 'Scenes' },
+]
+const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+function Preview({ asset, onOpen }) {
+  return asset.imageUrl
+    ? <button className="variant-preview-trigger" type="button" title="Open image" aria-label={`Open ${asset.name} image in full view`} onClick={() => onOpen(asset)}>
+      <img className="variant-preview" src={asset.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+    </button>
+    : <span className="variant-preview variant-preview-empty"><ImageIcon size={22} aria-hidden="true" /></span>
+}
+
+export default function AssetVariants() {
+  const { project, user } = useOutletContext()
+  const route = `/projects/${encodeURIComponent(project.id)}/sections/asset-variants`
+  const assetsRoute = `/projects/${encodeURIComponent(project.id)}/sections/asset-center`
+  const resource = useResource(user, route)
+  const [type, setType] = useState('')
+  const [searchText, setSearchText] = useState('')
+  const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState(() => new Set())
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [dialog, setDialog] = useState(null)
+  const [generationDialog, setGenerationDialog] = useState(null)
+  const [draft, setDraft] = useState(null)
+  const [modalAction, setModalAction] = useState('')
+  const [selectedImageId, setSelectedImageId] = useState('')
+  const [imagePreview, setImagePreview] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [startingGeneration, setStartingGeneration] = useState(false)
+  const [generatingPrompts, setGeneratingPrompts] = useState(() => getGeneratingAssetIds(user.uid, project.id, 'prompt'))
+  const [generatingImages, setGeneratingImages] = useState(() => getGeneratingAssetIds(user.uid, project.id, 'image'))
+  const [error, setError] = useState('')
+  const latest = useRef(null)
+  const bases = resource.data ?? []
+  const needle = query.trim().toLowerCase()
+  const visible = useMemo(() => bases.filter((base) => {
+    if (type && base.type !== type) return false
+    if (!needle) return true
+    const contains = (item) => [item.name, item.prompt, item.description, item.remarks].some((value) => (value ?? '').toLowerCase().includes(needle))
+    return contains(base) || base.variants.some(contains)
+  }), [bases, needle, type])
+  const selectedVariants = bases.flatMap((base) => base.variants).filter((variant) => selectedIds.has(variant.id))
+  const allVisibleVariants = visible.flatMap((base) => base.variants)
+  const allVariantsSelected = allVisibleVariants.length > 0 && allVisibleVariants.every(({ id }) => selectedIds.has(id))
+  const deleting = dialog?.mode === 'delete'
+  const editing = dialog?.mode === 'edit'
+  const adding = dialog?.mode === 'add'
+  const modalAsset = generationDialog?.asset
+    ? bases.flatMap((base) => [base, ...base.variants]).find((variant) => variant.id === generationDialog.asset.id) ?? generationDialog.asset
+    : null
+  const generationUsesBaseReference = generationDialog?.mode === 'create' || Boolean(generationDialog?.asset?.baseAssetId)
+  latest.current = { resource, generationDialog }
+
+  useEffect(() => {
+    function refresh() {
+      setGeneratingPrompts(getGeneratingAssetIds(user.uid, project.id, 'prompt'))
+      setGeneratingImages(getGeneratingAssetIds(user.uid, project.id, 'image'))
+    }
+    function onComplete(event) {
+      if (event.detail?.projectId === project.id) {
+        latest.current?.resource.reload()
+        const activeDialog = latest.current?.generationDialog
+        if (activeDialog && event.detail.assetId === activeDialog.asset?.id && event.detail.kind === 'prompt' && event.detail.result?.prompt) {
+          setDraft((previous) => ({ ...previous, prompt: event.detail.result.prompt }))
+        }
+      }
+      refresh()
+    }
+    window.addEventListener(assetGenerationJobsUpdatedEvent, refresh)
+    window.addEventListener(assetGenerationCompleteEvent, onComplete)
+    return () => {
+      window.removeEventListener(assetGenerationJobsUpdatedEvent, refresh)
+      window.removeEventListener(assetGenerationCompleteEvent, onComplete)
+    }
+  }, [project.id, user.uid])
+
+  function toggleExpanded(id) {
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function toggleSelected(id) {
+    setSelectedIds((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function open(next) {
+    setError('')
+    setDialog(next)
+  }
+
+  function openGenerate(base, asset = null) {
+    setError('')
+    setModalAction('')
+    setSelectedImageId(asset?.images?.find((image) => image.isSelected)?.id ?? asset?.images?.[0]?.id ?? '')
+    setDraft({
+      name: asset?.name ?? '',
+      description: asset?.description ?? '',
+      prompt: asset?.prompt ?? '',
+      remarks: asset?.remarks ?? '',
+      type: asset?.type ?? base.type,
+    })
+    setGenerationDialog({ base, asset, mode: asset ? 'edit' : 'create' })
+  }
+
+  async function persistGenerationAsset() {
+    if (!draft || !generationDialog) return null
+    const creating = generationDialog.mode === 'create'
+    const isVariant = creating || Boolean(generationDialog.asset.baseAssetId)
+    const endpoint = creating
+      ? `${route}/${encodeURIComponent(generationDialog.base.id)}/variants`
+      : isVariant
+        ? `${route}/${encodeURIComponent(generationDialog.asset.id)}`
+        : `${assetsRoute}/${encodeURIComponent(generationDialog.asset.id)}`
+    const fields = isVariant ? draft : { ...draft, type: draft.type || generationDialog.asset.type }
+    const updated = await api(user, endpoint, { method: creating ? 'POST' : 'PUT', body: fields })
+    setGenerationDialog((current) => current ? { ...current, asset: updated } : current)
+    if (creating || isVariant) setExpanded((previous) => new Set(previous).add(generationDialog.base.id))
+    resource.reload()
+    return updated
+  }
+
+  async function runVariantGeneration(kind, mode = 'regenerate') {
+    if (!draft || modalAction || startingGeneration) return
+    setModalAction(kind === 'image' ? 'image' : mode)
+    setBusy(true)
+    setError('')
+    try {
+      const target = await persistGenerationAsset()
+      if (!target) return
+      const endpoint = kind === 'image' ? 'generate-images' : mode === 'refine' ? 'refine-prompts' : 'generate-prompts'
+      const response = await api(user, `${assetsRoute}/${endpoint}`, { method: 'POST', body: { ids: [target.id] } })
+      trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
+      setSelectedIds(new Set())
+      toast.success(`${kind === 'image' ? 'Image' : 'Prompt'} generation started for ${target.name}.`)
+    } catch (generationError) {
+      setError(generationError.message)
+    } finally {
+      setBusy(false)
+      setModalAction('')
+    }
+  }
+
+  async function uploadVariantImage(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !draft) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      setError('Choose a PNG, JPEG, or WebP image up to 10 MB.')
+      return
+    }
+    setModalAction('upload')
+    setBusy(true)
+    setError('')
+    try {
+      const target = await persistGenerationAsset()
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('Could not read the selected image.'))
+        reader.onload = () => resolve(reader.result)
+        reader.readAsDataURL(file)
+      })
+      const updated = await api(user, `${assetsRoute}/${encodeURIComponent(target.id)}/images`, { method: 'POST', body: { data } })
+      setGenerationDialog((current) => current ? { ...current, asset: updated } : current)
+      setSelectedImageId(updated.images?.find((image) => image.isSelected)?.id ?? updated.images?.[0]?.id ?? '')
+      resource.reload()
+      toast.success('Image uploaded')
+    } catch (uploadError) {
+      setError(uploadError.message)
+    } finally {
+      setBusy(false)
+      setModalAction('')
+    }
+  }
+
+  async function confirmVariantImage() {
+    if (!modalAsset || !selectedImageId || modalAction) return
+    setModalAction('select')
+    try {
+      const updated = await api(user, `${assetsRoute}/${encodeURIComponent(modalAsset.id)}/images/${encodeURIComponent(selectedImageId)}/select`, { method: 'PATCH', body: {} })
+      setGenerationDialog((current) => current ? { ...current, asset: updated } : current)
+      resource.reload()
+      toast.success('Selected image saved')
+    } catch (selectionError) {
+      setError(selectionError.message)
+    } finally {
+      setModalAction('')
+    }
+  }
+
+  async function generate(records) {
+    if (!records.length || startingGeneration) return
+    setStartingGeneration(true)
+    const promptTargets = records.filter(({ prompt }) => !prompt)
+    const imageTargets = records.filter(({ prompt }) => Boolean(prompt))
+    try {
+      let started = 0
+      for (const [kind, targets, endpoint] of [
+        ['prompt', promptTargets, 'generate-prompts'],
+        ['image', imageTargets, 'generate-images'],
+      ]) {
+        if (!targets.length) continue
+        const response = await api(user, `${assetsRoute}/${endpoint}`, {
+          method: 'POST', body: { ids: targets.map(({ id }) => id) },
+        })
+        trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
+        started += response.jobs.length
+      }
+      setSelectedIds(new Set())
+      toast.success(`Generation started for ${started} asset${started === 1 ? '' : 's'}.`)
+    } catch (generationError) {
+      toast.error('Could not start asset generation', { description: generationError.message })
+    } finally {
+      setStartingGeneration(false)
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault()
+    const fields = Object.fromEntries(new FormData(event.currentTarget))
+    setBusy(true)
+    setError('')
+    try {
+      if (deleting) {
+        await api(user, `${route}/bulk-delete`, { method: 'POST', body: { ids: [...selectedIds] } })
+        setSelectedIds(new Set())
+      } else if (adding) {
+        const variant = await api(user, `${route}/${encodeURIComponent(dialog.base.id)}/variants`, { method: 'POST', body: fields })
+        setExpanded((previous) => new Set(previous).add(dialog.base.id))
+        toast.success(`Added ${variant.name} under ${dialog.base.name}.`)
+      } else if (editing) {
+        const saveRoute = dialog.asset.baseAssetId ? `${route}/${encodeURIComponent(dialog.asset.id)}` : `${assetsRoute}/${encodeURIComponent(dialog.asset.id)}`
+        await api(user, saveRoute, { method: 'PUT', body: fields })
+      }
+      setDialog(null)
+      resource.reload()
+    } catch (saveError) {
+      setError(saveError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submitGeneratedVariant(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const target = await persistGenerationAsset()
+      toast.success(generationDialog.mode === 'create'
+        ? `Added ${target.name} under ${generationDialog.base.name}.`
+        : `Saved changes to ${target.name}.`)
+      setGenerationDialog(null)
+    } catch (saveError) {
+      setError(saveError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rows = visible.flatMap((base) => {
+    const baseRow = { item: base, base, level: 0 }
+    if (!expanded.has(base.id)) return [baseRow]
+    const variants = base.variants
+      .filter((variant) => !needle || [variant.name, variant.description, variant.prompt, variant.remarks].some((value) => (value ?? '').toLowerCase().includes(needle)))
+      .map((item) => ({ item, base, level: 1 }))
+    return [baseRow, ...variants]
+  })
+
+  return (
+    <section className="project-section asset-variants-page" aria-labelledby="section-title">
+      <header className="section-toolbar">
+        <h1 id="section-title">Asset Variants</h1>
+        <div className="section-tools">
+          <form className="section-search search" role="search" aria-label="Search asset variants" onSubmit={(event) => { event.preventDefault(); setQuery(searchText.trim().toLowerCase()) }}>
+            <input type="search" aria-label="Search asset names" placeholder="Search asset names…" maxLength={200} value={searchText} onChange={(event) => setSearchText(event.target.value)} />
+            {query && <button className="icon-button" type="button" aria-label="Clear search" onClick={() => { setSearchText(''); setQuery('') }}><X size={16} /></button>}
+            <button className="icon-button" type="submit" aria-label="Search" title="Search"><Search size={18} /></button>
+          </form>
+          {project.canEdit && <>
+            <button className="button button-outline" type="button" disabled={!selectedVariants.length || startingGeneration} onClick={() => generate(selectedVariants)}>
+              {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Batch generate
+            </button>
+            <button className="button button-outline" type="button" disabled={!selectedVariants.length} onClick={() => open({ mode: 'delete' })}>
+              <Trash2 size={16} /> Batch delete{selectedVariants.length ? ` (${selectedVariants.length})` : ''}
+            </button>
+          </>}
+        </div>
+      </header>
+      <div className="asset-variant-type-filter" role="group" aria-label="Filter asset type">
+        {types.map((item) => <button key={item.value} type="button" aria-pressed={type === item.value} onClick={() => setType(item.value)}>{item.label}</button>)}
+      </div>
+      <div className="surface asset-variant-board">
+        {!resource.data ? <Feedback resource={resource} loading="Loading asset variants…" /> : visible.length ? (
+          <div className="asset-variant-table-scroll">
+            <table className="asset-variant-table">
+              <thead><tr>
+                <th scope="col" className="variant-expand-head"></th>
+                <th scope="col" className="variant-preview-head">Preview</th>
+                <th scope="col">Name</th><th scope="col">Prompt</th><th scope="col">Description</th><th scope="col">Remarks</th><th scope="col">Created</th><th scope="col">Operation</th>
+              </tr></thead>
+              <tbody>{rows.map(({ item, base, level }) => {
+                const isVariant = Boolean(item.baseAssetId)
+                const promptBusy = generatingPrompts.has(item.id)
+                const imageBusy = generatingImages.has(item.id)
+                return <tr className={level ? 'is-variant' : 'is-base'} key={item.id}>
+                  <td className="variant-expand-cell">{!level && <button className="variant-expand" type="button" aria-label={`${expanded.has(base.id) ? 'Collapse' : 'Expand'} ${base.name} variants`} aria-expanded={expanded.has(base.id)} onClick={() => toggleExpanded(base.id)}>
+                    {expanded.has(base.id) ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  </button>}{level && project.canEdit && <input type="checkbox" aria-label={`Select ${item.name}`} checked={selectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} />}</td>
+                  <td><Preview asset={item} onOpen={setImagePreview} /></td>
+                  <td><div className="variant-name-cell">{level > 0 && <span className="variant-branch" aria-hidden="true">↳</span>}<strong>{item.name}</strong>{!level && <span className="variant-count">{base.variants.length} variant{base.variants.length === 1 ? '' : 's'}</span>}</div></td>
+                  <td className="variant-truncate" title={item.prompt || 'No prompt'}>{item.prompt || <span className="variant-muted">No prompt</span>}</td>
+                  <td className="variant-truncate" title={item.description}>{item.description}</td>
+                  <td className="variant-truncate" title={item.remarks || ''}>{item.remarks || <span className="variant-muted">—</span>}</td>
+                  <td className="variant-created">{date.format(new Date(item.createdAt))}</td>
+                  <td><div className="variant-operations">
+                    {project.canEdit && <>
+                      <button type="button" title={promptBusy ? 'Generating prompt' : imageBusy ? 'Generating image' : 'Open the image generation editor'} disabled={startingGeneration || promptBusy || imageBusy}
+                        onClick={() => openGenerate(base, item)}>{promptBusy || imageBusy ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />}<span>Generate</span></button>
+                      {!isVariant && <button type="button" title="Create and generate a derived variant" onClick={() => openGenerate(base)}><Plus size={15} /><span>Variant</span></button>}
+                      <button type="button" title="Edit asset" onClick={() => open({ mode: 'edit', asset: item })}><Pencil size={15} /><span>Edit</span></button>
+                      {isVariant && <button className="variant-delete-action" type="button" title="Delete variant" onClick={() => { setSelectedIds(new Set([item.id])); open({ mode: 'delete' }) }}><Trash2 size={15} /><span>Delete</span></button>}
+                    </>}
+                  </div></td>
+                </tr>
+              })}</tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty section-empty asset-empty"><span className="empty-icon"><ImageIcon size={25} /></span><h3>{bases.length ? 'No matching assets' : 'No assets yet'}</h3><p>{bases.length ? 'Try another type or search.' : 'Add assets in Asset Center to organize their variants here.'}</p></div>
+        )}
+        {resource.data && allVisibleVariants.length > 0 && <div className="asset-variant-table-actions">
+          {project.canEdit && <button className="button button-outline compact" type="button" onClick={() => setSelectedIds(allVariantsSelected ? new Set() : new Set(allVisibleVariants.map(({ id }) => id)))}>{allVariantsSelected ? 'Deselect all variants' : 'Select all variants'}</button>}
+          <span>{visible.length} base asset{visible.length === 1 ? '' : 's'} · {allVisibleVariants.length} variant{allVisibleVariants.length === 1 ? '' : 's'}</span>
+        </div>}
+      </div>
+      {dialog && <Modal title={deleting ? 'Delete variants' : adding ? `Add variant — ${dialog.base.name}` : `Edit — ${dialog.asset.name}`} busy={busy} close={() => setDialog(null)} className="asset-variant-dialog">
+        <form className="project-form" onSubmit={submit}>
+          {deleting ? <p className="description">Delete {selectedIds.size} selected variant{selectedIds.size === 1 ? '' : 's'}? This removes their saved images and cannot be undone.</p> : <>
+            <label>Name<input name="name" required maxLength={120} defaultValue={adding ? `${dialog.base.name} Variant` : dialog.asset.name} data-initial-focus /></label>
+            <label>Description<textarea name="description" required rows={4} maxLength={4000} defaultValue={adding ? dialog.base.description : dialog.asset.description} /></label>
+            <label>Prompt <span className="optional">(optional)</span><textarea name="prompt" rows={5} maxLength={8000} defaultValue={adding ? dialog.base.prompt : dialog.asset.prompt} /></label>
+            {adding ? <><label>Base asset<input value={`${dialog.base.name} · ${types.find((item) => item.value === dialog.base.type)?.label}`} readOnly /></label><input type="hidden" name="remarks" value="" /></> : dialog.asset.baseAssetId
+              ? <label>Remarks <span className="optional">(optional)</span><textarea name="remarks" rows={2} maxLength={4000} defaultValue={dialog.asset.remarks} /></label>
+              : <label>Type<select name="type" defaultValue={dialog.asset.type}>{types.slice(1).map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
+          </>}
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <div className="form-actions"><button className="button button-outline" type="button" disabled={busy} onClick={() => setDialog(null)}>Cancel</button>
+            <button className={`button ${deleting ? 'button-danger' : 'button-primary'}`} type="submit" disabled={busy}>{busy ? 'Saving…' : deleting ? 'Delete variants' : adding ? 'Add variant' : 'Save changes'}</button></div>
+        </form>
+      </Modal>}
+      {generationDialog && draft && <Modal title={`Image Generation — ${draft.name || generationDialog.base.name}`} busy={busy} close={() => setGenerationDialog(null)} className="asset-dialog asset-generation-dialog">
+        <form className="project-form" onSubmit={submitGeneratedVariant}>
+          <div className="asset-edit-layout">
+            <div className="asset-edit-fields">
+              <label>Name<input required maxLength={120} value={draft.name} placeholder="Enter asset name" onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} data-initial-focus /></label>
+              <label>Description<textarea required rows={4} maxLength={4000} value={draft.description} placeholder="Describe the asset's visible appearance and condition." onChange={(event) => setDraft((value) => ({ ...value, description: event.target.value }))} /></label>
+              <label>Prompt <span className="optional">(optional)</span><textarea rows={8} maxLength={8000} value={draft.prompt} onChange={(event) => setDraft((value) => ({ ...value, prompt: event.target.value }))} placeholder="Describe the derivative asset you want to create." />
+                {modalAsset && generatingPrompts.has(modalAsset.id) && <span className="asset-modal-generation-status" role="status"><LoaderCircle className="asset-spinner" size={14} /> Generating prompt in background…</span>}
+                {modalAsset && generatingImages.has(modalAsset.id) && <span className="asset-modal-generation-status" role="status"><LoaderCircle className="asset-spinner" size={14} /> Generating image in background…</span>}
+              </label>
+              <div className="asset-modal-generation-actions" aria-label="Prompt and image generation">
+                <button className="button button-outline" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingPrompts.has(modalAsset.id)) || !draft.description.trim()} onClick={() => runVariantGeneration('prompt', 'regenerate')}>
+                  {modalAction === 'regenerate' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Prompt regenerate
+                </button>
+                <button className="button button-outline" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingPrompts.has(modalAsset.id)) || !draft.prompt.trim()} onClick={() => runVariantGeneration('prompt', 'refine')}>
+                  {modalAction === 'refine' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Prompt refine
+                </button>
+                <button className="button button-primary" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingImages.has(modalAsset.id)) || !draft.prompt.trim() || (generationUsesBaseReference && !generationDialog.base.imageUrl)} onClick={() => runVariantGeneration('image')}>
+                  {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
+                </button>
+              </div>
+              {generationUsesBaseReference && !generationDialog.base.imageUrl && <p className="asset-images-empty">Generate or upload an image for the base asset before creating an image derivative.</p>}
+              {generationUsesBaseReference
+                ? <label>Type<input value={types.find((item) => item.value === generationDialog.base.type)?.label ?? generationDialog.base.type} readOnly /></label>
+                : <label>Type<select required value={draft.type} onChange={(event) => setDraft((value) => ({ ...value, type: event.target.value }))}>{types.slice(1).map((item) => <option key={item.value} value={item.value}>{item.label.replace(/s$/, '')}</option>)}</select></label>}
+            </div>
+            <section className="asset-image-options" aria-labelledby="variant-image-options-title">
+              <div className="asset-image-options-heading">
+                <div><h3 id="variant-image-options-title">Generated images</h3><p>Choose the image to use for this asset.</p></div>
+                <label className={`asset-upload-tile${modalAction === 'upload' ? ' is-busy' : ''}`}>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || Boolean(modalAction)} onChange={uploadVariantImage} />
+                  {modalAction === 'upload' ? <LoaderCircle className="asset-spinner" size={20} /> : <Plus size={22} />}
+                  <span>{modalAction === 'upload' ? 'Uploading…' : 'Upload image'}</span>
+                </label>
+              </div>
+              {generationUsesBaseReference && <div className="variant-base-reference">
+                {generationDialog.base.imageUrl ? <img src={generationDialog.base.imageUrl} alt={`${generationDialog.base.name} base reference`} /> : <span className="variant-preview variant-preview-empty"><ImageIcon size={22} /></span>}
+                <span><strong>{generationDialog.base.name}</strong><small>Base asset reference</small></span>
+              </div>}
+              {modalAsset?.images?.length ? <div className="asset-image-options-grid">
+                {modalAsset.images.map((image) => <button key={image.id} type="button" className={`asset-image-option${selectedImageId === image.id ? ' is-selected' : ''}`} aria-pressed={selectedImageId === image.id} onClick={() => setSelectedImageId(image.id)}>
+                  <img src={image.imageUrl} alt="" /><span>{image.viewLabel}{image.isSelected ? ' · In use' : ''}</span>
+                </button>)}
+              </div> : <p className="asset-images-empty">No derivative images yet. Generate one or upload an image.</p>}
+            </section>
+          </div>
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <div className="form-actions">
+            {modalAsset && <button className="button button-outline" type="button" disabled={busy || !selectedImageId || Boolean(modalAction)} onClick={confirmVariantImage}>{modalAction === 'select' ? <LoaderCircle className="asset-spinner" size={15} /> : null} Confirm selection</button>}
+            <button className="button button-outline" type="button" disabled={busy} onClick={() => setGenerationDialog(null)}>Cancel</button>
+            <button className="button button-primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+          </div>
+        </form>
+      </Modal>}
+      {imagePreview && <Modal title={imagePreview.name} close={() => setImagePreview(null)} className="asset-image-dialog">
+        <img className="asset-image-full" src={imagePreview.imageUrl} alt={`${imagePreview.name} full-size preview`} />
+      </Modal>}
+    </section>
+  )
+}

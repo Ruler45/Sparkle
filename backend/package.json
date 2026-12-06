@@ -2,17 +2,26 @@
   "name": "kronicle-backend",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@10.28.2",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@firebase/util",
+      "protobufjs"
+    ]
+  },
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch src/index.js",
     "start": "node --env-file-if-exists=.env src/index.js",
     "grant-admin": "node --env-file-if-exists=.env src/grant-admin.js",
+    "db:migrate": "node --env-file-if-exists=.env src/postgres/migrate.js",
     "test": "node --test"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^5.1.0",
-    "firebase-admin": "^13.4.0"
+    "firebase-admin": "^13.4.0",
+    "pg": "^8.23.1"
   },
   "engines": {
     "node": ">=24"

@@ -1,0 +1,252 @@
+import { startVideoTakeWorker } from './video-generation.js'
+import { availableResolutions, baseVideoModel, groupVideoShots, maxVideoPrompt, panelReferences, videoModels } from './video-panels.js'
+import { emptyVideoPanel } from './video-workspace-store.js'
+
+export class VideoWorkspaceError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function readText(value, label, max) {
+  if (typeof value !== 'string' || value.length > max || value.includes('\0')) throw new VideoWorkspaceError(400, `${label} must use at most ${max} characters.`)
+  return value.replace(/\r\n/g, '\n')
+}
+
+function readIds(value, allowed) {
+  if (!Array.isArray(value) || value.some((id) => !allowed.has(id)) || new Set(value).size !== value.length) {
+    throw new VideoWorkspaceError(400, 'Choose asset references from this project.')
+  }
+  return value
+}
+
+function readModel(id) {
+  const model = videoModels.find((item) => item.id === id)
+  if (!model) throw new VideoWorkspaceError(400, 'Choose a supported video model.')
+  return model
+}
+
+function renderSettings(baseModel, panel, draft) {
+  const renderModel = draft.renderModel ? readModel(draft.renderModel) : baseModel
+  const clamp = (value) => Math.min(renderModel.maxSeconds, Math.max(renderModel.minSeconds, value))
+  const autoRenderSeconds = clamp(Math.ceil(panel.duration))
+  const renderSeconds = clamp(draft.renderDuration ?? autoRenderSeconds)
+  return { renderModel, renderSeconds, autoRenderSeconds }
+}
+
+function assertRevision(draft, revision) {
+  if (revision !== draft.revision) throw panelChanged()
+}
+
+const panelChanged = () => new VideoWorkspaceError(409, 'This panel changed. Reload it and review the latest version.')
+
+function imageTags() {
+  return /@Image\s*(\d+)\b|<Image\s*(\d+)\s*>/gi
+}
+
+function prepareTakePrompt(draft, { signature, references, imageUrls }) {
+  if (draft.promptSignature === signature) return draft.prompt.trim()
+  const previousImages = new Map()
+  for (const [id, url] of JSON.parse(draft.promptSignature || '[]')) {
+    if (!previousImages.has(url)) previousImages.set(url, [])
+    previousImages.get(url).push(id)
+  }
+  const previous = [...previousImages.entries()]
+  return draft.prompt.trim().replace(imageTags(), (tag, atNumber, angleNumber) => {
+    const number = Number(atNumber ?? angleNumber)
+    const reference = previous[number - 1]
+    if (!reference) return tag
+    const [oldUrl, ids] = reference
+    const current = references.find((asset) => asset.included && ids.includes(asset.id))
+    const newNumber = current?.imageNumber ?? imageUrls.indexOf(oldUrl) + 1
+    if (!newNumber) {
+      throw new VideoWorkspaceError(409, `The image previously used as @Image ${number} is unavailable. Edit the prompt to remove or replace that reference.`)
+    }
+    return `@Image ${newNumber}`
+  })
+}
+
+function assertImageNumbers(prompt, count) {
+  const invalid = [...prompt.matchAll(imageTags())].map((match) => Number(match[1] ?? match[2])).find((number) => number < 1 || number > count)
+  if (invalid !== undefined) throw new VideoWorkspaceError(409, `The prompt refers to @Image ${invalid}, which is unavailable in this panel. Update the prompt or its references.`)
+}
+
+function panelDraftData(model, panel, draft, assets) {
+  const { references, signature, imageUrls } = panelReferences(panel, draft, assets)
+  const { renderModel, renderSeconds, autoRenderSeconds } = renderSettings(model, panel, draft)
+  const resolutions = availableResolutions(renderModel, imageUrls.length)
+  return {
+    references, prompt: draft.prompt, revision: draft.revision,
+    renderModel: renderModel.id, renderDuration: draft.renderDuration, renderSeconds, autoRenderSeconds,
+    resolutions, resolution: resolutions.includes(draft.resolution) ? draft.resolution : resolutions.includes('720p') ? '720p' : resolutions[0],
+    generateAudio: renderModel.audioRequired || draft.generateAudio,
+    addedAssetIds: draft.addedAssetIds, excludedAssetIds: draft.excludedAssetIds,
+    referencesChanged: !!draft.prompt.trim() && draft.promptSignature !== signature,
+  }
+}
+
+export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, videoProvider }) {
+  const route = '/api/projects/:projectId/production-agent/scripts/:scriptId/video-workspace'
+  const worker = startVideoTakeWorker(store, videoProvider)
+
+  async function getScript(projectId, scriptId) {
+    const script = await store.getScript(projectId, scriptId)
+    if (!script) throw new VideoWorkspaceError(404, 'Script not found.')
+    return script
+  }
+
+  async function workspace({ id: projectId, baseVideoModel: projectModel, videoAspectRatio }, scriptId) {
+    const script = await getScript(projectId, scriptId)
+    const model = readModel(projectModel ?? baseVideoModel.id)
+    const storyboard = await store.getStoryboard(projectId, scriptId)
+    let panels
+    try { panels = groupVideoShots(storyboard, model) }
+    catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      throw new VideoWorkspaceError(409, error.message)
+    }
+    const original = panels.length ? await store.listAssets(projectId) : []
+    const variants = panels.length ? await store.listAssetVariants(projectId) : []
+    const assets = [...new Map([...original, ...variants].map((asset) => [asset.id, asset])).values()]
+      .map(({ id, name, description, imageUrl, type, baseAssetId }) => ({ id, name, description, imageUrl, type, baseAssetId }))
+    return { script, model, storyboard, panels, assets, aspectRatio: videoAspectRatio }
+  }
+
+  async function panelContext(project, scriptId, panelId) {
+    const data = await workspace(project, scriptId)
+    const panel = data.panels.find(({ id }) => id === panelId)
+    if (!panel) throw new VideoWorkspaceError(409, 'This panel has changed in the storyboard. Reload the workspace.')
+    const draft = await store.getVideoPanel(scriptId, data.model.id, panelId)
+    return { ...data, panel, draft, ...renderSettings(data.model, panel, draft), ...panelReferences(panel, draft, data.assets) }
+  }
+
+  app.get(route, async (req, res) => {
+    const { script, model, storyboard, panels, assets, aspectRatio } = await workspace(req.project, req.params.scriptId)
+    const saved = await store.listVideoPanels(script.id, model.id)
+    const drafts = new Map(saved.map((draft) => [draft.id, draft]))
+    const takes = await store.listVideoTakes(req.project.id, script.id)
+    const takesByPanel = Map.groupBy(takes, (take) => take.panelId)
+    res.json({
+      model, renderModels: videoModels, assets, aspectRatio,
+      canGeneratePrompt: Boolean(videoPromptPlanner),
+      canGenerateTake: Boolean(videoProvider),
+      tableRevision: storyboard?.tableRevision ?? null,
+      panels: panels.map((panel) => ({
+        ...panel, ...panelDraftData(model, panel, drafts.get(panel.id) ?? emptyVideoPanel, assets),
+        takes: takesByPanel.get(panel.id) ?? [],
+      })),
+    })
+  })
+
+  app.put(`${route}/panels/:panelId`, requireEditor, agentJson, async (req, res) => {
+    const body = req.body ?? {}
+    const { script, model, panel, draft, assets } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    assertRevision(draft, body.revision)
+    const assetIds = new Set([...assets.map(({ id }) => id), ...draft.addedAssetIds])
+    const addedAssetIds = body.addedAssetIds === undefined ? draft.addedAssetIds : readIds(body.addedAssetIds, assetIds).filter((id) => !panel.assetIds.includes(id))
+    const excludedAssetIds = body.excludedAssetIds === undefined ? draft.excludedAssetIds : readIds(body.excludedAssetIds, new Set([...panel.assetIds, ...addedAssetIds]))
+    const values = { ...draft, addedAssetIds, excludedAssetIds: excludedAssetIds.filter((id) => panel.assetIds.includes(id) || addedAssetIds.includes(id)) }
+    if (body.prompt !== undefined) {
+      values.prompt = readText(body.prompt, 'The prompt', maxVideoPrompt)
+      const { signature } = panelReferences(panel, values, assets)
+      values.promptSignature = signature
+    }
+    if (body.renderModel !== undefined) values.renderModel = readModel(body.renderModel).id
+    const { renderModel } = renderSettings(model, panel, values)
+    if (body.renderDuration !== undefined) {
+      const seconds = body.renderDuration
+      if (seconds !== null && (!Number.isInteger(seconds) || seconds < renderModel.minSeconds || seconds > renderModel.maxSeconds)) {
+        throw new VideoWorkspaceError(400, `Choose a whole duration from ${renderModel.minSeconds} to ${renderModel.maxSeconds} seconds for ${renderModel.name}.`)
+      }
+      values.renderDuration = seconds
+    } else if (values.renderDuration !== null) {
+      values.renderDuration = Math.max(renderModel.minSeconds, Math.min(renderModel.maxSeconds, values.renderDuration))
+    }
+    const resolutions = availableResolutions(renderModel, panelReferences(panel, values, assets).imageUrls.length)
+    if (body.resolution !== undefined) {
+      if (!resolutions.includes(body.resolution)) throw new VideoWorkspaceError(400, 'Choose a supported render resolution for this model and its references.')
+      values.resolution = body.resolution
+    } else if (!resolutions.includes(values.resolution)) {
+      values.resolution = resolutions.includes('720p') ? '720p' : resolutions[0]
+    }
+    if (body.generateAudio !== undefined) {
+      if (typeof body.generateAudio !== 'boolean') throw new VideoWorkspaceError(400, 'Choose whether to generate audio.')
+      if (renderModel.audioRequired && !body.generateAudio) throw new VideoWorkspaceError(400, `${renderModel.name} requires audio.`)
+      values.generateAudio = body.generateAudio
+    }
+    if (renderModel.audioRequired) values.generateAudio = true
+    const saved = await store.saveVideoPanel(script.id, model.id, panel.id, values, draft.revision)
+    if (!saved) throw panelChanged()
+    res.json(panelDraftData(model, panel, saved, assets))
+  })
+
+  app.post(`${route}/panels/:panelId/prompt`, requireEditor, agentJson, async (req, res) => {
+    if (!videoPromptPlanner) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to generate video prompts.')
+    const body = req.body ?? {}
+    const instructions = readText(body.instructions ?? '', 'Refinement instructions', 4_000).trim()
+    const { script, model, panel, draft, references, signature, imageUrls, renderModel, renderSeconds, aspectRatio } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    assertRevision(draft, body.revision)
+    if (renderModel.maxImages !== null && imageUrls.length > renderModel.maxImages) throw new VideoWorkspaceError(409, `Select up to ${renderModel.maxImages} reference images for ${renderModel.name}.`)
+    const context = { project: req.project, user: req.user, script, stage: 'video-workspace', panelId: panel.id }
+    res.status(202).json({ job: enqueueProductionJob(context, async (current) => {
+      const manual = await store.getCreativePlan(current.project.id, script.id)
+      const prompt = await videoPromptPlanner({
+        model: renderModel.name,
+        maxPromptLength: renderModel.maxPromptLength ?? 8000,
+        duration: panel.duration,
+        renderSeconds,
+        aspectRatio,
+        generateAudio: draft.generateAudio,
+        shots: panel.shots.map(({ shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds }) => ({
+          shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds,
+          renderStart: panelStart / panel.duration * renderSeconds,
+          renderEnd: panelEnd / panel.duration * renderSeconds,
+        })),
+        references: references.filter((asset) => asset.available).map(({ id, type, name, description, imageNumber }) => ({ id, type, name, description, imageNumber })),
+        referenceImageCount: imageUrls.length,
+        directorManual: manual?.content,
+        previousPrompt: draft.prompt,
+        instructions,
+      })
+      await readProductionAccess(current.project, current.user.id)
+      const latest = await panelContext(current.project, script.id, panel.id)
+      assertRevision(latest.draft, draft.revision)
+      if (latest.signature !== signature) throw new VideoWorkspaceError(409, 'The references changed while generating the prompt. Try again.')
+      assertImageNumbers(prompt, imageUrls.length)
+      const saved = await store.saveVideoPanel(script.id, model.id, panel.id, { ...draft, prompt, promptSignature: signature }, draft.revision)
+      if (!saved) throw panelChanged()
+      return { action: 'show_video_workspace', videoPromptPanelId: panel.id, reply: `Prompt saved for Panel ${panel.number}.` }
+    }) })
+  })
+
+  app.post(`${route}/panels/:panelId/takes`, requireEditor, agentJson, async (req, res) => {
+    if (!worker) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to generate video takes.')
+    const body = req.body ?? {}
+    const current = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    const { script, panel, draft, imageUrls, renderModel, renderSeconds, aspectRatio } = current
+    assertRevision(draft, body.revision)
+    if (!draft.prompt.trim()) throw new VideoWorkspaceError(409, 'Write or generate a prompt before starting a take.')
+    if (renderModel.maxImages !== null && imageUrls.length > renderModel.maxImages) throw new VideoWorkspaceError(409, `Select up to ${renderModel.maxImages} reference images for ${renderModel.name}.`)
+    const prompt = prepareTakePrompt(draft, current)
+    assertImageNumbers(prompt, imageUrls.length)
+    if (renderModel.maxPromptLength && prompt.length > renderModel.maxPromptLength) throw new VideoWorkspaceError(409, `Shorten the prompt to ${renderModel.maxPromptLength} characters for ${renderModel.name}.`)
+    const resolutions = availableResolutions(renderModel, imageUrls.length)
+    const resolution = resolutions.includes(draft.resolution) ? draft.resolution : resolutions.includes('720p') ? '720p' : resolutions[0]
+    const take = await store.queueVideoTake({
+      projectId: req.project.id, scriptId: script.id, panelId: panel.id, userId: req.user.id,
+      modelId: renderModel.id, duration: renderSeconds,
+      settings: { prompt, duration: renderSeconds, imageUrls, aspectRatio, resolution, generateAudio: renderModel.audioRequired || draft.generateAudio },
+    })
+    if (!take) throw new VideoWorkspaceError(409, 'This panel already has a take in progress.')
+    res.status(202).json({ take: { ...take, scriptName: script.name } })
+    worker.wake()
+  })
+
+  app.get('/api/projects/:projectId/production-agent/video-takes/:takeId', async (req, res) => {
+    const take = await store.getVideoTake(req.project.id, req.params.takeId)
+    if (!take) throw new VideoWorkspaceError(404, 'Video take job not found.')
+    res.json(take.status === 'submitting' ? { ...take, status: 'running' } : take)
+  })
+  return worker
+}

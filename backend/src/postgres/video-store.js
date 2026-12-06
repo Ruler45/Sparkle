@@ -1,0 +1,61 @@
+import { randomUUID } from 'node:crypto'
+const emptyVideoPanel = {
+  prompt: '', addedAssetIds: [], excludedAssetIds: [], promptSignature: '', renderModel: null,
+  renderDuration: null, resolution: '720p', generateAudio: true, revision: 0,
+}
+
+const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_asset_ids AS "excludedAssetIds",
+  prompt_signature AS "promptSignature", render_model AS "renderModel", render_duration AS "renderDuration",
+  render_resolution AS resolution, render_audio AS "generateAudio", revision`
+const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
+  video_url AS "videoUrl", progress, error, created_at AS "createdAt",
+  COALESCE(settings::jsonb->>'resolution', '720p') AS resolution,
+  COALESCE(settings::jsonb->>'aspectRatio', '9:16') AS "aspectRatio",
+  COALESCE((settings::jsonb->>'generateAudio')::boolean, true) AS "generateAudio"`
+
+function panel(row) {
+  return row ? { ...row, addedAssetIds: JSON.parse(row.addedAssetIds), excludedAssetIds: JSON.parse(row.excludedAssetIds), generateAudio: !!row.generateAudio } : emptyVideoPanel
+}
+
+export function createPostgresVideoStore(pool) {
+  const rows = async (sql, values) => (await pool.query(sql, values)).rows
+  const one = async (sql, values) => (await rows(sql, values))[0] ?? null
+  return {
+    listVideoPanels: async (scriptId, model) => (await rows(`SELECT ${panelFields} FROM production_video_panels WHERE script_id=$1 AND model=$2`, [scriptId, model])).map(panel),
+    getVideoPanel: async (scriptId, model, id) => panel(await one(`SELECT ${panelFields} FROM production_video_panels WHERE script_id=$1 AND model=$2 AND id=$3`, [scriptId, model, id])),
+    async saveVideoPanel(scriptId, model, id, value, revision) {
+      const args = [id, scriptId, model, value.prompt, JSON.stringify(value.addedAssetIds), JSON.stringify(value.excludedAssetIds),
+        value.promptSignature, value.renderModel, value.renderDuration, value.resolution, Number(value.generateAudio)]
+      const sql = revision
+        ? `UPDATE production_video_panels SET prompt=$4, added_asset_ids=$5, excluded_asset_ids=$6, prompt_signature=$7,
+          render_model=$8, render_duration=$9, render_resolution=$10, render_audio=$11, revision=revision+1
+          WHERE id=$1 AND script_id=$2 AND model=$3 AND revision=$12 RETURNING ${panelFields}`
+        : `INSERT INTO production_video_panels (id, script_id, model, prompt, added_asset_ids, excluded_asset_ids, prompt_signature,
+          render_model, render_duration, render_resolution, render_audio, revision)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1) ON CONFLICT (id) DO NOTHING RETURNING ${panelFields}`
+      const result = await one(sql, revision ? [...args, revision] : args)
+      return result ? panel(result) : null
+    },
+    listVideoTakes: (projectId, scriptId) => rows(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND script_id=$2 ORDER BY created_at DESC, id`, [projectId, scriptId]),
+    getVideoTake: (projectId, id) => one(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND id=$2`, [projectId, id]),
+    queueVideoTake: ({ projectId, scriptId, panelId, userId, modelId, duration, settings }) => {
+      const now = new Date().toISOString()
+      return one(`INSERT INTO production_video_takes
+        (id, project_id, script_id, panel_id, created_by, model, duration, settings, status, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$9) ON CONFLICT DO NOTHING RETURNING ${takeFields}`,
+      [randomUUID(), projectId, scriptId, panelId, userId, modelId, duration, JSON.stringify(settings), now])
+    },
+    pendingVideoTakes: (before) => rows(`SELECT id, model, status, request_id AS "requestId", settings, project_id AS "projectId", created_by AS "userId"
+      FROM production_video_takes WHERE status='queued' OR (status='running' AND updated_at <= $1) ORDER BY updated_at`, [before]),
+    claimVideoTake: async (id) => (await pool.query(`UPDATE production_video_takes SET status='submitting', updated_at=$2
+      WHERE id=$1 AND status='queued'`, [id, new Date().toISOString()])).rowCount === 1,
+    confirmVideoSubmission: async (id, requestId) => (await pool.query(`UPDATE production_video_takes SET status='running', request_id=$2, updated_at=$3
+      WHERE id=$1 AND status='submitting'`, [id, requestId, new Date().toISOString()])).rowCount === 1,
+    updateVideoTake: async (id, { status, videoUrl = null, progress = null, error = null }) => (await pool.query(`UPDATE production_video_takes
+      SET status=$2, video_url=$3, progress=$4, error=$5, updated_at=$6 WHERE id=$1 AND status IN ('submitting','running')`,
+    [id, status, videoUrl, progress, error, new Date().toISOString()])).rowCount === 1,
+    failInterruptedVideoSubmissions: (before) => pool.query(`UPDATE production_video_takes SET status='failed', error=$1, updated_at=$2
+      WHERE status='submitting' AND updated_at < $3`,
+    ['The server stopped before it could confirm the submission. Check ArgoLink Generation Tasks before starting another take.', new Date().toISOString(), before]),
+  }
+}
