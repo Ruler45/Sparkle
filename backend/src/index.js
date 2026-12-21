@@ -1,3 +1,4 @@
+import { createScriptAssistant } from './script-assistant.js'
 import { initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { createApp } from './app.js'
@@ -52,6 +53,7 @@ const app = createApp({
     apiKey: process.env.ARGOLINK_API_KEY,
     model: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || undefined,
   }),
+  scriptAssistant: createScriptAssistant({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
   videoProvider: createArgoLinkVideoProvider({ apiKey: process.env.ARGOLINK_API_KEY }),
 })
 const port = Number(process.env.PORT || 3001)

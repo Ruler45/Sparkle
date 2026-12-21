@@ -108,6 +108,10 @@ test('Video Workspace saves references and prompts and switches the take model w
   assert.equal(initial.model.id, 'seedance-2.0')
   assert.equal(initial.aspectRatio, '9:16')
   assert.deepEqual(initial.panels.map(({ duration, renderSeconds }) => [duration, renderSeconds]), [[14.5, 15], [3, 4]])
+  assert.deepEqual(initial.renderModels.filter(({ id }) => id === 'happywan' || id === 'happywan-prime'), [
+    { id: 'happywan', name: 'HappyWan', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, resolutions: ['480p', '720p', '1080p'] },
+    { id: 'happywan-prime', name: 'HappyWan Prime', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, resolutions: ['480p', '720p', '1080p'] },
+  ])
   const panel = initial.panels[0]
   const panelUrl = `${route}/panels/${panel.id}`
   assert.equal((await request(projectUrl, 'PATCH', { baseVideoModel: 'seedance-2.5' })).status, 409)
@@ -163,6 +167,8 @@ test('Video Workspace saves references and prompts and switches the take model w
   for (const [renderModel, renderDuration, resolution, generateAudio, allowed] of [
     ['gemini-omni-1.2-flash', 3, '4k', false, ['720p', '1080p', '4k']],
     ['wan-3', 30, '1080p', false, ['480p', '720p', '1080p']],
+    ['happywan', 45, '1080p', false, ['480p', '720p', '1080p']],
+    ['happywan-prime', 2, '480p', true, ['480p', '720p', '1080p']],
     ['grok-imagine-video-1.5', 1, '720p', false, ['480p', '720p']],
     ['minimax-h3', 4, '2k', true, ['768p', '2k']],
   ]) {

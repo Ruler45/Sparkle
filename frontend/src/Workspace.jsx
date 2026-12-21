@@ -9,7 +9,8 @@ import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
 
 const formats = ['Feature film', 'Short film', 'Series', 'Documentary', 'Other']
-const stages = ['Development', 'Pre-production', 'Production', 'Post-production', 'Complete']
+const projectTypes = { independent: 'Independent', 'video-production': 'Video production', complete: 'Complete' }
+const projectUrl = ({ id, type }) => `/app/project${type === 'independent' ? '/independent-videos' : ''}?projectId=${encodeURIComponent(id)}`
 const roles = ['user', 'writer', 'producer', 'admin']
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
@@ -65,6 +66,7 @@ export function Workspace() {
       {!projectView && <nav className="workspace-sidebar" aria-label="Workspace">
           <Brand to="/app" />
             <NavLink to="/app" end><LayoutGrid size={17} /> Projects</NavLink>
+            <NavLink to="/app/independent-videos"><Film size={17} /> Independent videos</NavLink>
             {profile.data?.role === 'admin' && <>
               <NavLink to="/app/team"><Shield size={17} /> Team</NavLink>
               <NavLink to="/app/handbooks"><BookOpen size={17} /> Handbooks</NavLink>
@@ -79,7 +81,7 @@ export function Workspace() {
   )
 }
 
-function ProjectForm({ user, project, saving, error, onSubmit, onCancel }) {
+function ProjectForm({ initialType = 'video-production', user, project, saving, error, onSubmit, onCancel }) {
   const handbooks = useResource(user, '/handbooks')
   const visualOptions = handbooks.data?.visualHandbooks ?? []
   const directorOptions = handbooks.data?.directorsHandbooks ?? []
@@ -109,7 +111,9 @@ function ProjectForm({ user, project, saving, error, onSubmit, onCancel }) {
       <label>Project name<input name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" /></label>
       <div className="field-pair">
         <label>Format<select name="format" defaultValue={project?.format || formats[0]}>{formats.map((format) => <option key={format}>{format}</option>)}</select></label>
-        <label>Stage<select name="status" defaultValue={project?.status || stages[0]}>{stages.map((stage) => <option key={stage}>{stage}</option>)}</select></label>
+        {project ? <label>Type<input value={projectTypes[project.type]} readOnly /></label> : <label>Type<select name="type" defaultValue={initialType}>
+          {Object.entries(projectTypes).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+        </select></label>}
       </div>
       <div className="field-pair">
         <label>Visual Handbook
@@ -163,7 +167,7 @@ function ProjectForm({ user, project, saving, error, onSubmit, onCancel }) {
   )
 }
 
-function ProjectDialog({ user, project, close, save }) {
+function ProjectDialog({ user, project, close, save, initialType }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -180,28 +184,28 @@ function ProjectDialog({ user, project, close, save }) {
 
   return (
     <Modal title={project ? 'Edit project' : 'New project'} close={close} busy={saving}>
-      <ProjectForm user={user} project={project} saving={saving} error={error} onSubmit={submit} onCancel={close} />
+      <ProjectForm initialType={initialType} user={user} project={project} saving={saving} error={error} onSubmit={submit} onCancel={close} />
     </Modal>
   )
 }
 
 function ProjectCard({ project }) {
   return (
-    <Link className="project-card" to={`/app/project?projectId=${encodeURIComponent(project.id)}`}>
+    <Link className="project-card" to={projectUrl(project)}>
       <div className={`card-cover cover-${formats.indexOf(project.format)}`}>
         <Clapperboard size={36} strokeWidth={1.35} />
         <span className="badge cover-label">{project.access === 'owned' ? 'Owned by you' : 'Shared with you'}</span>
       </div>
       <div className="card-content">
         <h2>{project.title}</h2>
-        <p>{project.format} <span aria-hidden="true">·</span> {project.status}</p>
+        <p>{project.format} <span aria-hidden="true">·</span> {projectTypes[project.type] ?? projectTypes['video-production']}</p>
         <div className="card-meta"><span>{project.access === 'owned' ? 'You' : project.ownerName}</span><span>{date.format(new Date(project.updatedAt))}</span></div>
       </div>
     </Link>
   )
 }
 
-export function Projects() {
+export function Projects({ independent = false }) {
   const { user } = useOutletContext()
   const resource = useResource(user, '/projects')
   const navigate = useNavigate()
@@ -211,19 +215,19 @@ export function Projects() {
   const projects = resource.data || []
   const search = query.trim().toLowerCase()
   const visible = projects.filter((project) =>
-    (filter === 'all' || project.access === filter) && project.title.toLowerCase().includes(search),
+    (!independent || project.type === 'independent') && (filter === 'all' || project.access === filter) && project.title.toLowerCase().includes(search),
   )
 
   async function create(values) {
     const project = await api(user, '/projects', { method: 'POST', body: values })
     setCreating(false)
-    navigate(`/app/project?projectId=${encodeURIComponent(project.id)}`)
+    navigate(projectUrl(project))
   }
 
   return (
     <>
       <div className="app-title">
-        <div><h1>Projects</h1><p>Browse the productions you own and the projects shared with you.</p></div>
+        <div><h1>{independent ? 'Independent videos' : 'Projects'}</h1></div>
         <button className="button button-primary" type="button" onClick={() => setCreating(true)}><Plus size={18} /> New project</button>
       </div>
       <div className="project-toolbar">
@@ -244,7 +248,7 @@ export function Projects() {
           {!search && filter !== 'shared' && <button className="button button-outline" type="button" onClick={() => setCreating(true)}><Plus size={17} /> Create a project</button>}
         </div>
       )}
-      {creating && <ProjectDialog user={user} close={() => setCreating(false)} save={create} />}
+      {creating && <ProjectDialog initialType={independent ? 'independent' : 'video-production'} user={user} close={() => setCreating(false)} save={create} />}
     </>
   )
 }
@@ -335,7 +339,9 @@ function ProjectView({ projectId }) {
         </button>
         <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={18} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
         <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={18} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
-        {projectPages.map(({ path, title, Icon }) => (
+        {project.type === 'independent' && <NavLink to={`${projectPath}/independent-videos${projectQuery}`} title="Independent videos"><Film size={18} /><span className="project-sidebar-label">Independent videos</span></NavLink>}
+        {project.type === 'complete' && <NavLink to={`${projectPath}/script-assistant${projectQuery}`} title="Script assistant"><Clapperboard size={18} /><span className="project-sidebar-label">Script assistant</span></NavLink>}
+        {project.type !== 'independent' && projectPages.map(({ path, title, Icon }) => (
           <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
         ))}
         {profile.role === 'admin' && <>
@@ -382,7 +388,7 @@ export function ProjectOverview() {
           <h2>Overview</h2>
           <p className="description">{project.description || 'No description yet.'}</p>
           <dl className="project-facts">
-            <div><dt>Stage</dt><dd>{project.status}</dd></div>
+            <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
             <div><dt>Video aspect ratio</dt><dd>{project.videoAspectRatio}</dd></div>
             <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook ? ' (customized)' : ''}</dd></div>
             <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook ? ' (customized)' : ''}</dd></div>
