@@ -45,6 +45,8 @@ function readProject(body = {}, previous = {}, catalog = mergeHandbooks()) {
   const title = body.title === undefined ? previous.title : body.title
   const description = body.description === undefined ? (previous.description ?? '') : body.description
   const format = body.format === undefined ? (previous.format ?? 'Feature film') : body.format
+  const type = body.type === undefined ? (previous.type ?? 'video-production') : body.type
+  if (!['independent', 'video-production', 'complete'].includes(type)) throw new HttpError(400, 'Choose a project type.')
   const status = body.status === undefined ? (previous.status ?? 'Development') : body.status
   const visualHandbookId = body.visualHandbookId === undefined ? (previous.visualHandbookId ?? defaultVisualHandbookId) : body.visualHandbookId
   const visualHandbook = body.visualHandbook === undefined ? (previous.visualHandbook ?? '') : body.visualHandbook
@@ -77,6 +79,7 @@ function readProject(body = {}, previous = {}, catalog = mergeHandbooks()) {
     description: description.trim(),
     format,
     status,
+    type,
     visualHandbookId,
     visualHandbook: visualHandbook.trim(),
     directorsHandbookId,
@@ -177,7 +180,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, videoProvider }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, videoProvider, scriptAssistant }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -235,9 +238,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     next()
   })
 
+  let cachedHandbookCatalog = null
   async function handbookCatalog() {
+    if (cachedHandbookCatalog) return cachedHandbookCatalog
     const rows = store.listHandbooks ? await store.listHandbooks() : []
-    return mergeHandbooks(rows)
+    cachedHandbookCatalog = mergeHandbooks(rows)
+    return cachedHandbookCatalog
   }
 
   app.get('/api/me', (req, res) => res.json(req.user))
@@ -517,6 +523,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (req.body?.baseVideoModel !== undefined && req.body.baseVideoModel !== req.project.baseVideoModel) {
       throw new HttpError(409, 'The project base video model is locked.')
     }
+    if (req.body?.type !== undefined && req.body.type !== req.project.type) throw new HttpError(409, 'Project type is set at creation.')
     const values = readProject(req.body, req.project, await handbookCatalog())
     const project = await store.updateProject(req.project.id, req.user.id, values)
     if (!project) throw new HttpError(404, 'Project not found.')
@@ -1040,6 +1047,31 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json(productionJobData(job))
   })
 
+  app.get('/api/projects/:projectId/independent-images', async (req, res) => {
+    if (req.project.type !== 'independent') throw new HttpError(404, 'Independent project not found.')
+    const assets = await store.listAssets(req.project.id)
+    res.json(assets.filter((asset) => asset.name === 'Independent generated image' && asset.imageUrl)
+      .map((asset) => ({ id: asset.id, imageUrl: asset.imageUrl, prompt: asset.prompt, createdAt: asset.createdAt })))
+  })
+
+  app.post('/api/projects/:projectId/independent-images', requireEditor, agentJson, async (req, res) => {
+    if (req.project.type !== 'independent') throw new HttpError(404, 'Independent project not found.')
+    if (!generateAssetImage) throw new HttpError(503, 'Configure image generation on the backend.')
+    const { prompt, reference } = req.body ?? {}
+    if (reference !== undefined) {
+      const url = typeof reference === 'string' ? URL.parse(reference) : null
+      if (url?.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'Choose a valid image reference.')
+    }
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 12000) throw new HttpError(400, 'Enter an image prompt.')
+    const id = randomUUID()
+    const generated = await generateAssetImage({ id, projectId: req.project.id, type: 'scene', name: 'Generated image', description: '', prompt: prompt.trim() }, { key: 'independent' }, {
+      baseAsset: reference ? { imageUrl: reference } : null,
+    })
+    const asset = await store.createAsset(req.project.id, req.user.id, { name: 'Independent generated image', type: 'scene', description: '', prompt: prompt.trim() })
+    await store.saveAssetImageView(req.project.id, asset.id, asset.prompt, { key: 'reference-sheet', label: 'Reference' }, generated)
+    res.status(201).json({ image: { id: asset.id, imageUrl: generated.imageUrl, prompt: asset.prompt, createdAt: asset.createdAt } })
+  })
+
   app.locals.videoWorker = registerVideoWorkspace(app, {
     store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, videoProvider,
   })
@@ -1047,6 +1079,17 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/jobs/active', (req, res) => {
     const job = activeProductionJobs.get(req.params.scriptId)
     res.json({ job: job?.projectId === req.project.id && job.userId === req.user.id ? productionJobData(job) : null })
+  })
+
+  app.post('/api/projects/:projectId/script-assistant', requireEditor, agentJson, async (req, res) => {
+    if (req.project.type !== 'complete') throw new HttpError(404, 'Script assistant is available for Complete projects.')
+    if (!scriptAssistant) throw new HttpError(503, 'Configure ArgoLink to use the script assistant.')
+    const { mode, brief, draft = '' } = req.body ?? {}
+    if (!['ideas', 'script'].includes(mode) || typeof brief !== 'string' || !brief.trim() || brief.length > 4000 ||
+      typeof draft !== 'string' || draft.length > 20_000) {
+      throw new HttpError(400, 'Enter a brief up to 4,000 characters and a draft up to 20,000 characters.')
+    }
+    res.json({ content: await scriptAssistant({ mode, brief: brief.trim(), draft, projectTitle: req.project.title }) })
   })
 
   app.post('/api/projects/:projectId/production-agent/chat', agentJson, async (req, res) => {
@@ -1255,6 +1298,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)
     const id = `${slug || 'handbook'}-${randomUUID().slice(0, 6)}`
     const handbook = await store.upsertHandbook({ id, kind, name, summary, instructions })
+    cachedHandbookCatalog = null
     res.status(201).json({ handbook, ...(await handbookCatalog()) })
   })
 
@@ -1264,6 +1308,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (!id || id.length > 80 || !/^[a-z0-9-]+$/.test(id)) throw new HttpError(400, 'Invalid handbook ID.')
     const { name, summary, instructions } = readHandbookBody(req.body)
     const handbook = await store.upsertHandbook({ id, kind, name, summary, instructions })
+    cachedHandbookCatalog = null
     res.json({ handbook, ...(await handbookCatalog()) })
   })
   app.patch('/api/admin/users/:userId', json, async (req, res) => {

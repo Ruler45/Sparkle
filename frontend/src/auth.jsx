@@ -66,15 +66,15 @@ export function useAuth() {
 
 export async function api(user, route, options = {}) {
   const base = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '')
-  const body = options.body ? JSON.stringify(options.body) : undefined
+  const body = options.file ?? (options.body ? JSON.stringify(options.body) : undefined)
   async function request(token) {
     return fetch(`${base}/api${route}`, {
       method: options.method || 'GET',
       signal: options.signal,
-      keepalive: options.keepalive && (!body || new TextEncoder().encode(body).length <= 60_000),
+      keepalive: options.keepalive && !options.file && (!body || new TextEncoder().encode(body).length <= 60_000),
       headers: {
         Authorization: `Bearer ${token}`,
-        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.file ? { 'Content-Type': options.contentType || options.file.type } : options.body ? { 'Content-Type': 'application/json' } : {}),
       },
       body,
     })

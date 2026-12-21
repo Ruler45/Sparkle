@@ -36,6 +36,13 @@ export function createPostgresVideoStore(pool) {
       const result = await one(sql, revision ? [...args, revision] : args)
       return result ? panel(result) : null
     },
+    saveIndependentUpload: ({ id, projectId, type, name, url, createdAt }) =>
+      pool.query(`INSERT INTO independent_uploads (id,project_id,media_type,name,url,created_at) VALUES ($1,$2,$3,$4,$5,$6)`, [id, projectId, type, name, url, createdAt]),
+    listIndependentUploads: (projectId) =>
+      rows(`SELECT media_type AS type, name, url, created_at AS "createdAt" FROM independent_uploads WHERE project_id=$1 ORDER BY created_at DESC`, [projectId]),
+    listIndependentSources: (projectId) =>
+      rows(`SELECT settings, video_url AS "videoUrl", created_at AS "createdAt" FROM production_video_takes WHERE project_id=$1 AND script_id IS NULL ORDER BY created_at DESC`, [projectId]),
+    listIndependentVideoTakes: (projectId) => rows(`SELECT ${takeFields}, settings::jsonb->>'prompt' AS prompt FROM production_video_takes WHERE project_id=$1 AND script_id IS NULL ORDER BY created_at DESC, id`, [projectId]),
     listVideoTakes: (projectId, scriptId) => rows(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND script_id=$2 ORDER BY created_at DESC, id`, [projectId, scriptId]),
     getVideoTake: (projectId, id) => one(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND id=$2`, [projectId, id]),
     queueVideoTake: ({ projectId, scriptId, panelId, userId, modelId, duration, settings }) => {

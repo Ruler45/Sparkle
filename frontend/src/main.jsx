@@ -1,3 +1,4 @@
+import { IndependentVideos, ScriptAssistant, ProductionProjectPage } from './ProjectCreationTools'
 import '@fontsource-variable/dm-sans'
 import '@fontsource-variable/manrope'
 import './styles.css'
@@ -29,12 +30,15 @@ createRoot(document.getElementById('root')).render(
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/app" element={<Workspace />}>
-            <Route index element={<Projects />} />
+            <Route index element={<Projects key="all" />} />
+            <Route path="independent-videos" element={<Projects key="independent" independent />} />
             <Route path="projects/:projectId/*" element={<LegacyProjectRedirect />} />
             <Route path="project" element={<ProjectDetails />}>
               <Route index element={<ProjectOverview />} />
+              <Route path="independent-videos" element={<IndependentVideos />} />
+              <Route path="script-assistant" element={<ScriptAssistant />} />
               {projectPages.map(({ Component = ProjectSection, ...page }) => (
-                <Route key={page.path} path={page.path} element={<Component key={page.path} page={page} />} />
+                <Route key={page.path} path={page.path} element={<ProductionProjectPage><Component key={page.path} page={page} /></ProductionProjectPage>} />
               ))}
             </Route>
             <Route path="team" element={<Team />} />

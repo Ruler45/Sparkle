@@ -1,4 +1,6 @@
-import { startVideoTakeWorker } from './video-generation.js'
+import express from 'express'
+import { randomUUID } from 'node:crypto'
+import { startVideoTakeWorker, VideoGenerationError } from './video-generation.js'
 import { mergeHandbooks, resolveVisualHandbook } from './handbooks.js'
 import { stitchVideos, VideoStitchError } from './video-stitching.js'
 import { availableResolutions, baseVideoModel, groupVideoShots, maxVideoPrompt, panelReferences, videoModels } from './video-panels.js'
@@ -91,6 +93,112 @@ function panelDraftData(model, panel, draft, assets) {
 export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, videoProvider }) {
   const route = '/api/projects/:projectId/production-agent/scripts/:scriptId/video-workspace'
   const worker = startVideoTakeWorker(store, videoProvider)
+
+  const independentRoute = '/api/projects/:projectId/independent-videos'
+  const aspectRatios = ['16:9', '9:16', '1:1']
+  const uploadTypes = {
+    image: { types: ['image/jpeg', 'image/png'], maxBytes: 20 * 1024 ** 2 },
+    video: { types: ['video/mp4', 'video/quicktime'], maxBytes: 100 * 1024 ** 2 },
+    audio: { types: ['audio/mpeg', 'audio/wav', 'audio/x-wav'], maxBytes: 15_000_000 },
+  }
+  function requireIndependent(req, _res, next) {
+    if (req.project.type !== 'independent') throw new VideoWorkspaceError(404, 'Independent video project not found.')
+    next()
+  }
+
+  app.get(independentRoute, requireIndependent, async (req, res) => {
+    res.json({ models: videoModels, aspectRatios, canGenerate: Boolean(worker), takes: await store.listIndependentVideoTakes(req.project.id) })
+  })
+
+  app.get(`${independentRoute}/assets`, requireIndependent, async (req, res) => {
+    const projectId = req.project.id
+    const [uploads, takes, images] = await Promise.all([
+      store.listIndependentUploads(projectId), store.listIndependentSources(projectId), store.listAssets(projectId),
+    ])
+    const library = new Map()
+    function add(type, url, name, createdAt, source) {
+      if (!url || library.has(url)) return
+      library.set(url, { type, url, name, createdAt, source })
+    }
+    for (const image of images) {
+      const generated = image.name === 'Independent generated image'
+      add('image', image.imageUrl, generated ? image.prompt : image.name, image.createdAt, generated ? 'generated' : 'upload')
+    }
+    const records = takes.map((take) => ({ ...take, settings: JSON.parse(take.settings) }))
+    for (const { videoUrl, settings, createdAt } of records) add('video', videoUrl, settings.prompt, createdAt, 'generated')
+    for (const item of uploads) add(item.type, item.url, item.name, item.createdAt, 'upload')
+    for (const { settings, createdAt } of records) {
+      for (const type of Object.keys(uploadTypes)) {
+        for (const url of settings[`${type}Urls`] ?? []) {
+          add(type, url, URL.parse(url)?.pathname.split('/').at(-1) || type, createdAt, 'upload')
+        }
+      }
+    }
+    res.json([...library.values()])
+  })
+
+  app.post(`${independentRoute}/references/:type`, requireIndependent, requireEditor, (req, res, next) => {
+    const format = Object.hasOwn(uploadTypes, req.params.type) ? uploadTypes[req.params.type] : null
+    if (!format?.types.includes(req.get('Content-Type'))) throw new VideoWorkspaceError(415, 'Choose a supported reference file format.')
+    express.raw({ type: () => true, limit: format.maxBytes, inflate: false })(req, res, next)
+  }, async (req, res) => {
+    if (!videoProvider?.uploadReference) throw new VideoWorkspaceError(503, 'Reference uploads are unavailable.')
+    const model = readModel(req.query.model)
+    if (!model.maxVideos) throw new VideoWorkspaceError(400, 'Choose HappyWan or HappyWan Prime for media references.')
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new VideoWorkspaceError(400, 'Choose a reference file.')
+    try {
+      const contentType = req.get('Content-Type').replace('audio/x-wav', 'audio/wav')
+      const type = req.params.type
+      const name = typeof req.query.name === 'string' ? req.query.name.replaceAll('\0', '').trim().slice(0, 255) : ''
+      const url = await videoProvider.uploadReference({ model: model.id, type, contentType, bytes: req.body })
+      await store.saveIndependentUpload({ id: randomUUID(), projectId: req.project.id, type, name: name || type, url, createdAt: new Date().toISOString() })
+      res.status(201).json({ url })
+    } catch (error) {
+      if (!(error instanceof VideoGenerationError)) throw error
+      throw new VideoWorkspaceError(502, error.message)
+    }
+  })
+
+  app.post(independentRoute, requireIndependent, requireEditor, express.json({ limit: '384kb' }), async (req, res) => {
+    if (!worker) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to generate videos.')
+    const { model, duration, resolution, aspectRatio, generateAudio } = req.body ?? {}
+    const selected = readModel(model)
+    const prompt = readText(req.body?.prompt, 'The prompt', selected.maxPromptLength ?? maxVideoPrompt).trim()
+    if (!prompt) throw new VideoWorkspaceError(400, 'Enter a video prompt.')
+    if (!Number.isInteger(duration) || duration < selected.minSeconds || duration > selected.maxSeconds) {
+      throw new VideoWorkspaceError(400, `Choose a duration between ${selected.minSeconds} and ${selected.maxSeconds} seconds.`)
+    }
+    if (!selected.resolutions.includes(resolution) || !aspectRatios.includes(aspectRatio) || typeof generateAudio !== 'boolean') {
+      throw new VideoWorkspaceError(400, 'Choose valid video settings.')
+    }
+    const references = req.body.references === undefined ? {} : req.body.references
+    if (!references || typeof references !== 'object' || Array.isArray(references)) {
+      throw new VideoWorkspaceError(400, 'Provide references by media type.')
+    }
+    const limits = { image: selected.maxVideos ? selected.maxImages : 0, video: selected.maxVideos ?? 0, audio: selected.maxAudios ?? 0 }
+    const urls = {}
+    for (const [type, limit] of Object.entries(limits)) {
+      const values = references[type] === undefined ? [] : references[type]
+      if (!Array.isArray(values) || values.length > limit) throw new VideoWorkspaceError(400, `Choose up to ${limit} ${type} references for ${selected.name}.`)
+      urls[type] = values.map((value) => {
+        const url = typeof value === 'string' && value.length <= 4096 ? URL.parse(value) : null
+        if (url?.protocol !== 'https:' || url.username || url.password) throw new VideoWorkspaceError(400, 'Use a public HTTPS link for each reference.')
+        return url.href
+      })
+    }
+    for (const [, type, number, alternateType, alternateNumber] of prompt.matchAll(/@(image|video|audio)\s*(\d+)\b|<(image|video|audio)\s*(\d+)\s*>/gi)) {
+      const mediaType = (type ?? alternateType).toLowerCase()
+      const index = Number(number ?? alternateNumber)
+      if (index < 1 || index > urls[mediaType].length) throw new VideoWorkspaceError(400, `The prompt references a missing ${mediaType} ${index}.`)
+    }
+    const take = await store.queueVideoTake({
+      projectId: req.project.id, scriptId: null, panelId: randomUUID(), userId: req.user.id,
+      modelId: selected.id, duration,
+      settings: { prompt, duration, imageUrls: urls.image, videoUrls: urls.video, audioUrls: urls.audio, aspectRatio, resolution, generateAudio: Boolean(selected.audioRequired || generateAudio) },
+    })
+    res.status(202).json({ take: { ...take, prompt } })
+    worker.wake()
+  })
 
   async function getScript(projectId, scriptId) {
     const script = await store.getScript(projectId, scriptId)

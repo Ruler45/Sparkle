@@ -181,9 +181,32 @@ export function openStore(path) {
     );
   `))
 
+  migrate(db, 26, () => {
+    db.exec("ALTER TABLE projects ADD COLUMN type TEXT NOT NULL DEFAULT 'video-production' CHECK (type IN ('independent', 'video-production', 'complete'))")
+    const table = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'production_video_takes'").get()
+    const indexes = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'production_video_takes' AND sql IS NOT NULL").all()
+    db.exec('ALTER TABLE production_video_takes RENAME TO old_video_takes')
+    db.exec(table.sql.replace('script_id TEXT NOT NULL', 'script_id TEXT'))
+    db.exec('INSERT INTO production_video_takes SELECT * FROM old_video_takes')
+    db.exec('DROP TABLE old_video_takes')
+    for (const index of indexes) db.exec(index.sql)
+  })
+
+  migrate(db, 27, () => db.exec(`
+CREATE TABLE independent_uploads (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  media_type TEXT NOT NULL CHECK (media_type IN ('image', 'video', 'audio')),
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX independent_uploads_project ON independent_uploads(project_id, created_at);
+`))
+
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
-    p.title, p.description, p.format, p.status, p.base_video_model AS "baseVideoModel", p.video_aspect_ratio AS "videoAspectRatio",
+    p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel", p.video_aspect_ratio AS "videoAspectRatio",
     p.visual_handbook_id AS "visualHandbookId", p.visual_handbook AS "visualHandbook",
     p.directors_handbook_id AS "directorsHandbookId", p.directors_handbook AS "directorsHandbook",
     p.created_at AS "createdAt", p.updated_at AS "updatedAt"
@@ -207,8 +230,8 @@ export function openStore(path) {
     ))
   `)
   const insertProject = db.prepare(`
-    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at, type)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const updateProject = db.prepare(`
     UPDATE projects SET title = ?, description = ?, format = ?, status = ?, visual_handbook_id = ?, visual_handbook = ?, directors_handbook_id = ?, directors_handbook = ?, updated_at = ?
@@ -354,10 +377,10 @@ export function openStore(path) {
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
     listProjects: (userId) => listProjects.all(userId, userId),
     getProject: (id, userId) => getProject.get(id, userId, userId),
-    createProject(userId, { title, description, format, status, baseVideoModel = defaultVideoModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+    createProject(userId, { title, description, format, status, type = 'video-production', baseVideoModel = defaultVideoModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      insertProject.run(id, userId, title, description, format, status, baseVideoModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, now)
+      insertProject.run(id, userId, title, description, format, status, baseVideoModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, now, type)
       return getProject.get(id, userId, userId)
     },
     updateProject(id, userId, { title, description, format, status, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {

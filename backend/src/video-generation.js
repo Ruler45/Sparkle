@@ -43,13 +43,35 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
 
   return {
     pollIntervalMs,
-    async submit({ model, prompt, duration, imageUrls, resolution = '720p', aspectRatio = '9:16', generateAudio = true }) {
+    async uploadReference({ model, type, contentType, bytes }) {
+      const ticket = await request('https://argolink.io/v1/media/uploads', {
+        model, type, content_type: contentType, size_bytes: bytes.length,
+      }).catch((error) => {
+        if (!(error instanceof VideoGenerationError)) throw error
+        throw new VideoGenerationError('Could not prepare the reference upload with ArgoLink.')
+      })
+      const upload = URL.parse(ticket?.upload_url)
+      const media = URL.parse(ticket?.media_url)
+      if (upload?.protocol !== 'https:' || media?.protocol !== 'https:' || upload.username || upload.password || media.username || media.password) {
+        throw new VideoGenerationError('ArgoLink returned an invalid upload ticket.')
+      }
+      const result = await fetchImpl(upload.href, {
+        method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(120_000),
+        headers: { 'Content-Type': contentType }, body: bytes,
+      }).catch(() => null)
+      if (!result?.ok) throw new VideoGenerationError('Could not upload the reference to ArgoLink.')
+      await result.body?.cancel().catch(() => {})
+      return media.href
+    },
+    async submit({ model, prompt, duration, imageUrls, videoUrls = [], audioUrls = [], resolution = '720p', aspectRatio = '9:16', generateAudio = true }) {
       const providerPrompt = model === 'grok-imagine-video-1.5'
         ? prompt.replace(/@Image\s*(\d+)\b|<Image\s*(\d+)\s*>/gi, (_tag, number, alternate) => `<IMAGE_${Number(number ?? alternate) - 1}>`)
         : prompt
       const response = await request(`${videosEndpoint}/generations`, {
         model, prompt: providerPrompt, duration, resolution, aspect_ratio: aspectRatio, generate_audio: generateAudio,
         ...(imageUrls.length ? { reference_images: imageUrls.map((url) => ({ url })) } : {}),
+        ...(videoUrls.length ? { reference_videos: videoUrls.map((url) => ({ url })) } : {}),
+        ...(audioUrls.length ? { reference_audios: audioUrls.map((url) => ({ url })) } : {}),
       })
       if (typeof response?.request_id !== 'string' || !/^[A-Za-z0-9_-]{1,150}$/.test(response.request_id)) {
         throw new VideoGenerationError('ArgoLink returned no usable request ID. Check Generation Tasks before trying again.')
@@ -135,11 +157,15 @@ export function startVideoTakeWorker(store, provider) {
   }
 }
 
+const happyWanPromptingGuide = 'Model guide (HappyWan): Use timed shot beats with clear subject actions, camera movement, and continuity across cuts. Use @Image N tags where a reference establishes a subject, prop, or setting. When audio is enabled, specify when dialogue and sound cues occur.'
+
 const modelPromptingGuides = Object.freeze({
   'seedance-2.0': 'Model guide (Seedance 2.0): Use structured multi-shot choreography with @Image N inline tags, explicit camera framing/movement, physical motion continuity, and clear end-frame anchors.',
   'seedance-2.5': 'Model guide (Seedance 2.5): Leverage extended multi-shot pacing and up to 30 @Image N references; emphasize smooth Shot transition cues, temporal continuity across cuts, and detailed environmental physics.',
   'gemini-omni-1.2-flash': 'Model guide (Gemini Omni 1.2 Flash): Keep total prompt concise and well under 5,000 characters; use vivid, direct natural-language cinematography with clear subject, action, camera motion, lighting, and synchronized audio cues without redundant filler.',
   'wan-3': 'Model guide (Wan 3): Use dense, concrete visual-motion prose—specify exact subject appearance, motion trajectory, camera movement (dolly, pan, track), lighting direction, and material textures; avoid abstract metaphors.',
+  happywan: happyWanPromptingGuide,
+  'happywan-prime': happyWanPromptingGuide,
   'grok-imagine-video-1.5': 'Model guide (Grok Imagine Video 1.5): Write punchy, direct visual storytelling with a clear focal subject, decisive camera motion, high-contrast lighting cues, and tight action beats; keep @Image N tags clean so they map to reference images.',
   'minimax-h3': 'Model guide (MiniMax H3): Audio is required—integrate synchronized dialogue, delivery tone, and ambient sound effects alongside explicit camera-subject-action-lighting structure; stay well under 7,000 characters.',
 })

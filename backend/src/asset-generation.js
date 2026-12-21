@@ -258,7 +258,7 @@ export function createArgoLinkImageGenerator({
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: targetModel,
-          prompt: buildAssetImagePrompt(asset, visualHandbook),
+          prompt: view.key === 'independent' ? asset.prompt : buildAssetImagePrompt(asset, visualHandbook),
           ...(referenceImageUrl ? { images: [{ image_url: referenceImageUrl }] } : {}),
           size: targetSize,
           quality: targetQuality,
