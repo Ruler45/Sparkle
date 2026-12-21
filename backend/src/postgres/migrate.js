@@ -24,10 +24,13 @@ export async function migratePostgres(pool) {
     const applied = new Map(existing.rows.map(({ version, checksum }) => [version, checksum]))
     for (const migration of migrations) {
       const sql = await readFile(migration.file, 'utf8')
-      const checksum = createHash('sha256').update(sql).digest('hex')
-      if (applied.has(migration.version)) {
-        if (applied.get(migration.version) !== checksum) throw new Error(`PostgreSQL migration ${migration.version} has changed since it was applied.`)
-        continue
+      const hash = (text) => createHash('sha256').update(text).digest('hex')
+const lf = sql.replace(/\r\n/g, '\n')
+const checksum = hash(lf)
+if (applied.has(migration.version)) {
+  const accepted = [checksum, hash(lf.replace(/\n/g, '\r\n'))]
+  if (!accepted.includes(applied.get(migration.version))) throw new Error(`PostgreSQL migration ${migration.version} has changed since it was applied.`)
+      continue
       }
       await client.query(sql)
       await client.query('INSERT INTO sparkle_schema_migrations (version, checksum) VALUES ($1, $2)', [migration.version, checksum])
