@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { AudioLines, Film, FolderUp, Image, Images, LayoutGrid, Search, Upload, Sparkles } from 'lucide-react'
+import { AudioLines, Check, Film, FolderUp, Image, Images, LayoutGrid, Search, Upload, Sparkles } from 'lucide-react'
 import { Modal } from './Modal'
-import { Feedback, useResource } from './Resource'
+import { Feedback } from './Resource'
 
 const categories = [
   ['all', 'All', LayoutGrid],
@@ -27,13 +27,15 @@ function Preview({ item, thumbnail = false, onFailure }) {
   return thumbnail ? <AudioLines size={30} /> : <audio {...props} controls preload="metadata" />
 }
 
-export function StudioLibrary({ user, route, project, close, upload, canUpload, attach, references, limits, mode }) {
-  const library = useResource(user, `${route}/assets`)
+export function StudioLibrary({ open, library, project, close, upload, canUpload, attach, references, limits, mode }) {
   const [category, setCategory] = useState(mode === 'image' ? 'image' : 'all')
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('recent')
   const [selection, setSelection] = useState('')
-  const [failedUrl, setFailedUrl] = useState('')
+  const [failedUrls, setFailedUrls] = useState(new Set())
+  const [chosenUrls, setChosenUrls] = useState(new Set())
+  const [notice, setNotice] = useState('')
+  if (!open) return null
   const items = (library.data ?? []).filter((item) =>
     (category === 'all' || item.type === category || item.source === category) &&
     item.name.toLowerCase().includes(search.trim().toLowerCase()),
@@ -43,10 +45,39 @@ export function StudioLibrary({ user, route, project, close, upload, canUpload, 
     return sort === 'recent' ? difference : -difference
   })
   const selected = items.find((item) => item.url === selection) ?? items[0]
-  const unavailable = selected?.url === failedUrl
-  const attached = selected && references[selected.type].some(({ url }) => url === selected.url)
-  const full = selected && references[selected.type].length >= limits[selected.type]
-  const action = attached ? 'Already attached' : full ? (limits[selected.type] ? 'Limit reached' : 'Video mode only') : 'Add asset'
+  const selectedItems = (library.data ?? []).filter((item) => chosenUrls.has(item.url) &&
+    !references[item.type].some(({ url }) => url === item.url))
+  const invalid = selectedItems.some((item) => failedUrls.has(item.url))
+  const overLimit = Object.keys(limits).some((type) =>
+    references[type].length + selectedItems.filter((item) => item.type === type).length > limits[type],
+  )
+
+  function toggle(item) {
+    setSelection(item.url)
+    setNotice('')
+    if (references[item.type].some(({ url }) => url === item.url)) {
+      setNotice('This asset is already attached.')
+      return
+    }
+    if (chosenUrls.has(item.url)) {
+      setChosenUrls((current) => {
+        const next = new Set(current)
+        next.delete(item.url)
+        return next
+      })
+      return
+    }
+    if (failedUrls.has(item.url)) {
+      setNotice('This asset could not be loaded. Retry its preview.')
+      return
+    }
+    const count = references[item.type].length + selectedItems.filter((entry) => entry.type === item.type).length
+    if (count >= limits[item.type]) {
+      setNotice(limits[item.type] ? `The limit is ${limits[item.type]} ${item.type} assets.` : `${item.type} assets are unavailable for this generation mode.`)
+      return
+    }
+    setChosenUrls((current) => new Set([...current, item.url]))
+  }
 
   return <Modal title="Add asset" close={close} className="studio-library">
     <div className="library-tools">
@@ -65,27 +96,46 @@ export function StudioLibrary({ user, route, project, close, upload, canUpload, 
       </nav>
       {!library.data ? <Feedback resource={library} loading="Loading assets..." /> : items.length ?
         <div className="library-grid">
-          {items.map((item) => <button key={item.url} type="button" title={item.name} aria-pressed={item === selected}
-            onClick={() => setSelection(item.url)}>
+          {items.map((item) => <button key={item.url} type="button" title={item.name}
+            aria-label={`${item.name}${references[item.type].some(({ url }) => url === item.url) ? ', already attached' : ''}`}
+            aria-pressed={chosenUrls.has(item.url)} className={item === selected ? 'library-current' : ''}
+            onClick={() => toggle(item)} onFocus={() => setSelection(item.url)}>
             <span><Preview item={item} thumbnail /></span>
+            {chosenUrls.has(item.url) && <span className="library-check"><Check size={14} /></span>}
             <strong>{item.name}</strong>
           </button>)}
         </div> : <div className="library-empty"><Images size={36} strokeWidth={1.3} />No assets found</div>}
       <section className="library-preview" aria-label="Asset preview">
-        {selected && <>
-          <div className="library-player">
-            {unavailable ? <div className="library-retry" role="status">
-              <p>Could not load this asset. Its link may have expired.</p>
-              <button type="button" className="button button-outline compact" onClick={() => setFailedUrl('')}>Retry preview</button>
-            </div> : <Preview key={selected.url} item={selected} onFailure={() => setFailedUrl(selected.url)} />}
+        {selected && <div className="library-player">
+          {failedUrls.has(selected.url) ? <div className="library-retry" role="status">
+            <p>Could not load this asset. Its link may have expired.</p>
+            <button type="button" className="button button-outline compact" onClick={() => setFailedUrls((current) => {
+              const next = new Set(current)
+              next.delete(selected.url)
+              return next
+            })}>Retry preview</button>
+          </div> : <Preview key={selected.url} item={selected} onFailure={() => {
+            setFailedUrls((current) => new Set([...current, selected.url]))
+            setChosenUrls((current) => {
+              const next = new Set(current)
+              next.delete(selected.url)
+              return next
+            })
+          }} />}
+        </div>}
+        <footer>
+          <div className="library-selection-summary">
+            <p>{selected?.name ?? 'Select assets to add'}</p>
+            <small aria-live="polite">{notice || (overLimit ? 'Selection exceeds the current model limit.' : selectedItems.length ? `${selectedItems.length} selected` : 'Choose one or more assets')}</small>
           </div>
-          <footer><p>{selected.name}</p>
-            <button type="button" className="button button-primary" disabled={unavailable || attached || full} onClick={() => {
-              attach(selected.type, { url: selected.url, name: selected.name })
+          <button type="button" className="button button-primary" disabled={!selectedItems.length || invalid || overLimit}
+            onClick={() => {
+              attach(selectedItems)
+              setChosenUrls(new Set())
+              setNotice('')
               close()
-            }}>{action}</button>
-          </footer>
-        </>}
+            }}>Add {selectedItems.length ? `${selectedItems.length} ` : ''}asset{selectedItems.length === 1 ? '' : 's'}</button>
+        </footer>
       </section>
     </div>
   </Modal>
