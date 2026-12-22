@@ -17,13 +17,19 @@ export async function createPostgresPool(env = process.env) {
   const caPath = env.PG_SSL_CA_FILE?.trim()
   if (sslMode === 'verify' && !caPath) throw new Error('Set PG_SSL_CA_FILE to the trusted RDS CA certificate bundle.')
   const ssl = sslMode === 'verify' ? { ca: await readFile(caPath, 'utf8'), rejectUnauthorized: true } : false
-  return new pg.Pool({
+  const pool = new pg.Pool({
     connectionString,
     ...(connectionString ? {} : { host, port: env.PGPORT ? Number(env.PGPORT) : 5432, user: env.PGUSER, database: env.PGDATABASE, password: env.PGPASSWORD }),
     ssl,
-    connectionTimeoutMillis: 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+    connectionTimeoutMillis: 30_000,
     idleTimeoutMillis: 30_000,
     query_timeout: 30_000,
     statement_timeout: 30_000,
   })
+  pool.on('error', (error) => {
+    console.error('Unexpected idle PostgreSQL client error:', error?.code || error?.message || error)
+  })
+  return pool
 }

@@ -36,10 +36,15 @@ export function createPostgresVideoStore(pool) {
       const result = await one(sql, revision ? [...args, revision] : args)
       return result ? panel(result) : null
     },
-    saveIndependentUpload: ({ id, projectId, type, name, url, createdAt }) =>
-      pool.query(`INSERT INTO independent_uploads (id,project_id,media_type,name,url,created_at) VALUES ($1,$2,$3,$4,$5,$6)`, [id, projectId, type, name, url, createdAt]),
+    saveIndependentUpload: ({ id, projectId, type, name, description = '', url, createdAt }) =>
+      pool.query(`INSERT INTO independent_uploads (id,project_id,media_type,name,description,url,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id, projectId, type, name, description, url, createdAt]),
     listIndependentUploads: (projectId) =>
-      rows(`SELECT media_type AS type, name, url, created_at AS "createdAt" FROM independent_uploads WHERE project_id=$1 ORDER BY created_at DESC`, [projectId]),
+      rows(`SELECT id, media_type AS type, name, description, url, created_at AS "createdAt" FROM independent_uploads WHERE project_id=$1 ORDER BY created_at DESC`, [projectId]),
+    async updateIndependentUploadMeta(projectId, url, { name, description }) {
+      const updated = await one(`UPDATE independent_uploads SET name=$3, description=$4 WHERE project_id=$1 AND url=$2
+        RETURNING id, media_type AS type, name, description, url, created_at AS "createdAt"`, [projectId, url, name, description])
+      return updated
+    },
     listIndependentSources: (projectId) =>
       rows(`SELECT settings, video_url AS "videoUrl", created_at AS "createdAt" FROM production_video_takes WHERE project_id=$1 AND script_id IS NULL ORDER BY created_at DESC`, [projectId]),
     listIndependentVideoTakes: (projectId) => rows(`SELECT ${takeFields}, settings::jsonb->>'prompt' AS prompt FROM production_video_takes WHERE project_id=$1 AND script_id IS NULL ORDER BY created_at DESC, id`, [projectId]),

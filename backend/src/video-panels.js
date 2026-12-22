@@ -5,8 +5,8 @@ export const videoModels = [
   { id: 'seedance-2.5', name: 'Seedance 2.5', minSeconds: 4, maxSeconds: 30, maxImages: 30, resolutions: ['480p', '720p', '1080p', '4k'] },
   { id: 'gemini-omni-1.2-flash', name: 'Gemini Omni 1.2 Flash', minSeconds: 3, maxSeconds: 15, maxImages: 10, maxPromptLength: 5000, resolutions: ['720p', '1080p', '4k'] },
   { id: 'wan-3', name: 'Wan 3', minSeconds: 2, maxSeconds: 30, maxImages: 10, resolutions: ['480p', '720p', '1080p'] },
-  { id: 'happywan', name: 'HappyWan', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, resolutions: ['480p', '720p', '1080p'] },
-  { id: 'happywan-prime', name: 'HappyWan Prime', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, resolutions: ['480p', '720p', '1080p'] },
+  { id: 'happywan', name: 'HappyWan', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, maxPromptLength: 25_000, resolutions: ['480p', '720p', '1080p'] },
+  { id: 'happywan-prime', name: 'HappyWan Prime', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, maxPromptLength: 25_000, resolutions: ['480p', '720p', '1080p'] },
   { id: 'grok-imagine-video-1.5', name: 'Grok Imagine Video 1.5', minSeconds: 1, maxSeconds: 15, maxImages: null, resolutions: ['480p', '720p', '1080p'], referenceResolutions: ['480p', '720p'] },
   { id: 'minimax-h3', name: 'MiniMax H3', minSeconds: 4, maxSeconds: 15, maxImages: 9, maxPromptLength: 7000, audioRequired: true, resolutions: ['768p', '2k'] },
 ]

@@ -1,0 +1,1 @@
+ALTER TABLE independent_uploads ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';

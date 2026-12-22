@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { AudioLines, Check, Film, FolderUp, Image, Images, LayoutGrid, LoaderCircle, RefreshCw, Search, Sparkles, Upload } from 'lucide-react'
+import { AudioLines, Film, FolderUp, Image, Images, LayoutGrid, LoaderCircle, Pencil, RefreshCw, Search, Sparkles, Upload } from 'lucide-react'
 import { Modal } from './Modal'
 import { Feedback } from './Resource'
 
@@ -33,14 +33,19 @@ function safeTime(value) {
   return Number.isNaN(parsed) ? 0 : parsed
 }
 
-export function StudioLibrary({ open, library, project, close, upload, canUpload, attach, references, limits, mode, modelName }) {
+export function StudioLibrary({ open, library, project, close, upload, canUpload, attach, references, limits, mode, modelName, onUpdateMeta }) {
   const [category, setCategory] = useState(mode === 'image' ? 'image' : 'all')
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('recent')
   const [selection, setSelection] = useState('')
   const [failedUrls, setFailedUrls] = useState(() => new Set())
-  const [chosenUrls, setChosenUrls] = useState(() => new Set())
+  const [chosenOrder, setChosenOrder] = useState(() => [])
   const [notice, setNotice] = useState('')
+  const [editingUrl, setEditingUrl] = useState('')
+  const [editName, setEditName] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [savingMeta, setSavingMeta] = useState(false)
+  const [editError, setEditError] = useState('')
   const wasOpen = useRef(false)
 
   useEffect(() => {
@@ -48,6 +53,8 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
     wasOpen.current = open
     if (!open) {
       setNotice('')
+      setEditingUrl('')
+      setEditError('')
       return
     }
     if (!opening) return
@@ -56,13 +63,20 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
     if (library.error && !library.data) library.reload()
   }, [open, mode, library.error, library.data, library.reload])
 
-  const attachedByType = useMemo(() => ({
-    image: new Set((references.image ?? []).map(({ url }) => url)),
-    video: new Set((references.video ?? []).map(({ url }) => url)),
-    audio: new Set((references.audio ?? []).map(({ url }) => url)),
+  const attachedIndexByType = useMemo(() => ({
+    image: new Map((references.image ?? []).map(({ url }, idx) => [url, idx + 1])),
+    video: new Map((references.video ?? []).map(({ url }, idx) => [url, idx + 1])),
+    audio: new Map((references.audio ?? []).map(({ url }, idx) => [url, idx + 1])),
   }), [references.image, references.video, references.audio])
 
+  const attachedByType = useMemo(() => ({
+    image: new Set(attachedIndexByType.image.keys()),
+    video: new Set(attachedIndexByType.video.keys()),
+    audio: new Set(attachedIndexByType.audio.keys()),
+  }), [attachedIndexByType])
+
   const assets = useMemo(() => library.data ?? [], [library.data])
+  const assetsByUrl = useMemo(() => new Map(assets.map((item) => [item.url, item])), [assets])
 
   const items = useMemo(() => {
     if (!open || !assets.length) return []
@@ -70,7 +84,9 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
     return assets
       .filter((item) =>
         (category === 'all' || item.type === category || item.source === category) &&
-        (!needle || (item.name || '').toLowerCase().includes(needle)),
+        (!needle ||
+          (item.name || '').toLowerCase().includes(needle) ||
+          (item.description || '').toLowerCase().includes(needle)),
       )
       .sort((a, b) => {
         if (sort === 'name') return (a.name || '').localeCompare(b.name || '')
@@ -80,9 +96,28 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
   }, [open, assets, category, search, sort])
 
   const selectedItems = useMemo(() => {
-    if (!open || !chosenUrls.size || !assets.length) return []
-    return assets.filter((item) => chosenUrls.has(item.url) && !attachedByType[item.type]?.has(item.url))
-  }, [open, assets, chosenUrls, attachedByType])
+    if (!open || !chosenOrder.length || !assets.length) return []
+    const ordered = []
+    for (const url of chosenOrder) {
+      const item = assetsByUrl.get(url)
+      if (item && !attachedByType[item.type]?.has(item.url)) ordered.push(item)
+    }
+    return ordered
+  }, [open, assets.length, assetsByUrl, chosenOrder, attachedByType])
+
+  const chosenTagNumbers = useMemo(() => {
+    const typeCounts = {
+      image: references.image?.length ?? 0,
+      video: references.video?.length ?? 0,
+      audio: references.audio?.length ?? 0,
+    }
+    const numbers = new Map()
+    for (const item of selectedItems) {
+      typeCounts[item.type] = (typeCounts[item.type] ?? 0) + 1
+      numbers.set(item.url, { number: typeCounts[item.type], type: item.type })
+    }
+    return numbers
+  }, [selectedItems, references.image, references.video, references.audio])
 
   const selectedCounts = useMemo(() => {
     const counts = { image: 0, video: 0, audio: 0 }
@@ -113,12 +148,8 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
       setNotice('This asset is already attached.')
       return
     }
-    if (chosenUrls.has(item.url)) {
-      setChosenUrls((current) => {
-        const next = new Set(current)
-        next.delete(item.url)
-        return next
-      })
+    if (chosenOrder.includes(item.url)) {
+      setChosenOrder((current) => current.filter((url) => url !== item.url))
       return
     }
     if (failedUrls.has(item.url)) {
@@ -136,7 +167,7 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
       }
       return
     }
-    setChosenUrls((current) => new Set([...current, item.url]))
+    setChosenOrder((current) => [...current, item.url])
   }
 
   return (
@@ -205,22 +236,38 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
           ) : items.length ? (
             <div className="library-grid">
               {items.map((item) => {
-                const isAttached = attachedByType[item.type]?.has(item.url)
-                const isChosen = chosenUrls.has(item.url)
+                const attachedNumber = attachedIndexByType[item.type]?.get(item.url)
+                const isAttached = attachedNumber !== undefined
+                const chosenMeta = chosenTagNumbers.get(item.url)
+                const isChosen = Boolean(chosenMeta)
+                const typeLabel = item.type[0].toUpperCase() + item.type.slice(1)
+                const tagHint = isChosen
+                  ? `, selected as @${typeLabel} ${chosenMeta.number}`
+                  : isAttached
+                    ? `, attached as @${typeLabel} ${attachedNumber}`
+                    : ''
                 return (
                   <button
                     key={item.url}
                     type="button"
-                    title={item.name}
-                    aria-label={`${item.name}${isAttached ? ', already attached' : ''}`}
+                    title={item.description ? `${item.name} — ${item.description}` : item.name}
+                    aria-label={`${item.name}${tagHint}`}
                     aria-pressed={isChosen}
                     className={`${item === selected ? 'library-current' : ''}${isAttached ? ' library-attached' : ''}`.trim()}
                     onClick={() => toggle(item)}
                     onFocus={() => setSelection(item.url)}
                   >
                     <span><Preview item={item} thumbnail /></span>
-                    {isChosen && <span className="library-check"><Check size={14} aria-hidden="true" /></span>}
-                    {isAttached && !isChosen && <span className="library-badge">Added</span>}
+                    {isChosen && (
+                      <span className="library-check" title={`Will be added as @${typeLabel} ${chosenMeta.number}`}>
+                        {chosenMeta.number}
+                      </span>
+                    )}
+                    {isAttached && !isChosen && (
+                      <span className="library-badge" title={`Already attached as @${typeLabel} ${attachedNumber}`}>
+                        #{attachedNumber}
+                      </span>
+                    )}
                     <strong>{item.name}</strong>
                   </button>
                 )
@@ -257,11 +304,7 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
                   item={selected}
                   onFailure={() => {
                     setFailedUrls((current) => new Set([...current, selected.url]))
-                    setChosenUrls((current) => {
-                      const next = new Set(current)
-                      next.delete(selected.url)
-                      return next
-                    })
+                    setChosenOrder((current) => current.filter((url) => url !== selected.url))
                   }}
                 />
               )
@@ -272,6 +315,58 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
               </div>
             )}
           </div>
+          {selected && editingUrl === selected.url ? (
+            <form className="library-meta-editor" onSubmit={async (event) => {
+              event.preventDefault()
+              if (!onUpdateMeta || !editName.trim()) return
+              setSavingMeta(true)
+              setEditError('')
+              try {
+                await onUpdateMeta(selected, { name: editName.trim(), description: editDescription.trim() })
+                setEditingUrl('')
+              } catch (failure) {
+                setEditError(failure.message)
+              } finally {
+                setSavingMeta(false)
+              }
+            }}>
+              <label>Name
+                <input value={editName} maxLength={255} required disabled={savingMeta} onChange={(event) => setEditName(event.target.value)} />
+              </label>
+              <label>Description <span className="optional">(helps Refine tag accurately)</span>
+                <textarea rows={2} value={editDescription} maxLength={2000} disabled={savingMeta}
+                  placeholder="Describe who/what is in this asset…"
+                  onChange={(event) => setEditDescription(event.target.value)} />
+              </label>
+              {editError && <p className="form-error" role="alert">{editError}</p>}
+              <div className="library-meta-actions">
+                <button type="button" className="button button-outline compact" disabled={savingMeta} onClick={() => { setEditingUrl(''); setEditError('') }}>Cancel</button>
+                <button type="submit" className="button button-primary compact" disabled={savingMeta || !editName.trim()}>
+                  {savingMeta ? 'Saving…' : 'Save details'}
+                </button>
+              </div>
+            </form>
+          ) : selected && (
+            <div className="library-meta-view">
+              <div className="library-meta-text">
+                <p>{selected.description || <em>No description yet — add one so Refine can identify this asset.</em>}</p>
+              </div>
+              {onUpdateMeta && (
+                <button
+                  type="button"
+                  className="button button-outline compact library-edit-meta"
+                  onClick={() => {
+                    setEditingUrl(selected.url)
+                    setEditName(selected.name || '')
+                    setEditDescription(selected.description || '')
+                    setEditError('')
+                  }}
+                >
+                  <Pencil size={12} aria-hidden="true" /> Edit
+                </button>
+              )}
+            </div>
+          )}
           <footer>
             <div className="library-selection-summary">
               <p>{selected?.name ?? 'Select assets to add'}</p>
@@ -289,7 +384,7 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
               disabled={!selectedItems.length || invalid || overLimit}
               onClick={() => {
                 attach(selectedItems)
-                setChosenUrls(new Set())
+                setChosenOrder([])
                 setNotice('')
                 close()
               }}

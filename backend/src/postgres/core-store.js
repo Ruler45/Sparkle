@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { baseVideoModel } from '../video-panels.js'
+import { defaultImageModel } from '../asset-generation.js'
 import { defaultDirectorsHandbookId, defaultVisualHandbookId } from '../handbooks.js'
 
 const projectFields = `p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
   p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel",
+  p.base_image_model AS "baseImageModel",
   p.video_aspect_ratio AS "videoAspectRatio",
   p.visual_handbook_id AS "visualHandbookId", p.visual_handbook AS "visualHandbook",
   p.directors_handbook_id AS "directorsHandbookId", p.directors_handbook AS "directorsHandbook",
@@ -44,16 +46,16 @@ export function createPostgresCoreStore(pool) {
       WHERE p.owner_id = $1 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1)
       ORDER BY p.updated_at DESC, p.id`, [userId])).rows,
     getProject: (id, userId) => one(`SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id WHERE ${projectAccess}`, [id, userId]),
-    async createProject(userId, { title, description, format, status, type = 'video-production', baseVideoModel: model = baseVideoModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+    async createProject(userId, { title, description, format, status, type = 'video-production', baseVideoModel: model = baseVideoModel.id, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      await pool.query(`INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at, type)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13)`, [id, userId, title, description, format, status, model, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, type])
+      await pool.query(`INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, base_image_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at, type)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14)`, [id, userId, title, description, format, status, model, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, type])
       return this.getProject(id, userId)
     },
-    async updateProject(id, userId, { title, description, format, status, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
-      await pool.query('UPDATE projects SET title=$2, description=$3, format=$4, status=$5, visual_handbook_id=$6, visual_handbook=$7, directors_handbook_id=$8, directors_handbook=$9, updated_at=$10 WHERE id=$1',
-        [id, title, description, format, status, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString()])
+    async updateProject(id, userId, { title, description, format, status, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+      await pool.query('UPDATE projects SET title=$2, description=$3, format=$4, status=$5, base_image_model=$6, visual_handbook_id=$7, visual_handbook=$8, directors_handbook_id=$9, directors_handbook=$10, updated_at=$11 WHERE id=$1',
+        [id, title, description, format, status, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString()])
       return this.getProject(id, userId)
     },
     listMembers: async (id) => (await pool.query(`SELECT u.id, u.email, u.name FROM project_members m JOIN users u ON u.id=m.user_id

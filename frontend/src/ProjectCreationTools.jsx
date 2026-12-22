@@ -1,5 +1,5 @@
 import { AudioLines, Check, Copy, Film, Image, Link2, LoaderCircle, Maximize2, Plus, Sparkles, X } from 'lucide-react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, Navigate, useOutletContext } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -7,6 +7,7 @@ import { Modal } from './Modal'
 import { StudioLibrary } from './StudioLibrary'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
+import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
 
 const projectRoute = (project) => `/projects/${encodeURIComponent(project.id)}`
 const projectPage = (project, page = '') => `/app/project${page}?projectId=${encodeURIComponent(project.id)}`
@@ -45,6 +46,228 @@ function modelResolutions(model, imageCount) {
   return imageCount > 0 && model.referenceResolutions ? model.referenceResolutions : model.resolutions
 }
 
+const promptTagPattern = /@(image|video|audio)\s*(\d+)\b|<(image|video|audio)\s*(\d+)\s*>/gi
+
+function buildTagTooltipPosition(rect, asset) {
+  const width = Math.min(280, window.innerWidth - 24)
+  const estHeight = asset ? (asset.description ? 250 : 210) : 84
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
+  const showBelow = rect.top - estHeight - 10 < 12
+  const top = showBelow
+    ? Math.min(rect.bottom + 8, window.innerHeight - estHeight - 12)
+    : Math.max(12, rect.top - estHeight - 8)
+  return { left, top, width }
+}
+
+function TagTooltipPortal({ hovered }) {
+  if (!hovered) return null
+  return createPortal(
+    <div
+      className={`independent-asset-preview independent-tag-tooltip${hovered.asset ? '' : ' is-missing'}`}
+      role="tooltip"
+      style={{ left: hovered.left, top: hovered.top, width: hovered.width }}
+    >
+      {hovered.asset ? (
+        <>
+          {hovered.asset.type === 'image' && <img src={hovered.asset.preview || hovered.asset.url} alt="" />}
+          {hovered.asset.type === 'video' && <video src={hovered.asset.preview || hovered.asset.url} muted playsInline preload="metadata" />}
+          {hovered.asset.type === 'audio' && <div className="independent-asset-preview-audio"><AudioLines size={28} aria-hidden="true" /></div>}
+          <div>
+            <strong>{hovered.asset.tag}</strong>
+            <span>{hovered.asset.name}</span>
+            {hovered.asset.description && <small>{hovered.asset.description}</small>}
+          </div>
+        </>
+      ) : (
+        <div>
+          <strong>{hovered.label}</strong>
+          <small>No matching asset is currently attached.</small>
+        </div>
+      )}
+    </div>,
+    hovered.portalTarget,
+  )
+}
+
+function renderTaggedNodes(value, tagMap, { interactive = false, onEnter, onLeave } = {}) {
+  const nodes = []
+  let offset = 0
+  for (const match of value.matchAll(promptTagPattern)) {
+    if (match.index > offset) nodes.push(value.slice(offset, match.index))
+    const type = (match[1] ?? match[3]).toLowerCase()
+    const number = Number(match[2] ?? match[4])
+    const key = `${type}:${number}`
+    const asset = tagMap.get(key) ?? null
+    nodes.push(
+      <span
+        key={`${match.index}-${key}`}
+        className={`prompt-ref-tag${asset ? '' : ' is-missing'}${interactive ? ' is-inline' : ''}`}
+        data-tag-key={key}
+        data-tag-label={match[0]}
+        onMouseEnter={interactive ? (event) => onEnter(event.currentTarget, key, match[0], asset) : undefined}
+        onMouseLeave={interactive ? onLeave : undefined}
+      >
+        {match[0]}
+      </span>,
+    )
+    offset = match.index + match[0].length
+  }
+  if (offset < value.length) nodes.push(value.slice(offset))
+  return nodes
+}
+
+function TaggedPromptText({ value, tags, className = '' }) {
+  const [hovered, setHovered] = useState(null)
+  const tagMap = useMemo(() => new Map(
+    tags.map((item) => [`${item.type}:${item.index + 1}`, item]),
+  ), [tags])
+  const nodes = useMemo(() => renderTaggedNodes(value, tagMap, {
+    interactive: true,
+    onEnter: (element, key, label, asset) => {
+      const rect = element.getBoundingClientRect()
+      const portalTarget = element.closest('dialog') ?? document.body
+      setHovered({ key, label, asset, ...buildTagTooltipPosition(rect, asset), portalTarget })
+    },
+    onLeave: () => setHovered(null),
+  }), [value, tagMap])
+
+  return (
+    <p className={className} onScroll={() => setHovered(null)}>
+      {nodes}
+      <TagTooltipPortal hovered={hovered} />
+    </p>
+  )
+}
+
+function TaggedPromptEditor({
+  value,
+  onChange,
+  tags,
+  maxLength,
+  placeholder,
+  ariaLabel,
+  inputRef,
+  className = '',
+  required = true,
+  disabled = false,
+  initialFocus = false,
+  onKeyDown,
+  onSelectChange,
+  onBlur,
+  onInputChange,
+}) {
+  const localRef = useRef(null)
+  const fieldRef = inputRef ?? localRef
+  const mirrorRef = useRef(null)
+  const [hovered, setHovered] = useState(null)
+
+  const tagMap = useMemo(() => new Map(
+    tags.map((item) => [`${item.type}:${item.index + 1}`, item]),
+  ), [tags])
+
+  useEffect(() => {
+    const field = fieldRef.current
+    const mirror = mirrorRef.current
+    if (!field || !mirror) return
+    function sync() {
+      const styles = window.getComputedStyle(field)
+      const borderX = parseFloat(styles.borderLeftWidth) + parseFloat(styles.borderRightWidth)
+      const borderY = parseFloat(styles.borderTopWidth) + parseFloat(styles.borderBottomWidth)
+      mirror.style.width = `${field.clientWidth + borderX}px`
+      mirror.style.height = `${field.clientHeight + borderY}px`
+      mirror.style.paddingTop = styles.paddingTop
+      mirror.style.paddingRight = styles.paddingRight
+      mirror.style.paddingBottom = styles.paddingBottom
+      mirror.style.paddingLeft = styles.paddingLeft
+      mirror.style.borderTopWidth = styles.borderTopWidth
+      mirror.style.borderRightWidth = styles.borderRightWidth
+      mirror.style.borderBottomWidth = styles.borderBottomWidth
+      mirror.style.borderLeftWidth = styles.borderLeftWidth
+      mirror.style.fontFamily = styles.fontFamily
+      mirror.style.fontSize = styles.fontSize
+      mirror.style.fontWeight = styles.fontWeight
+      mirror.style.lineHeight = styles.lineHeight
+      mirror.style.letterSpacing = styles.letterSpacing
+      mirror.style.wordSpacing = styles.wordSpacing
+      mirror.style.textAlign = styles.textAlign
+      mirror.style.tabSize = styles.tabSize
+      mirror.scrollTop = field.scrollTop
+      mirror.scrollLeft = field.scrollLeft
+    }
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(field)
+    return () => observer.disconnect()
+  }, [value, fieldRef])
+
+  const parts = useMemo(() => renderTaggedNodes(value, tagMap), [value, tagMap])
+
+  function updateHover(event) {
+    const mirror = mirrorRef.current
+    const field = fieldRef.current
+    if (!mirror || !field) return
+    const spans = mirror.querySelectorAll('[data-tag-key]')
+    for (const span of spans) {
+      for (const rect of span.getClientRects()) {
+        if (
+          event.clientX >= rect.left &&
+          event.clientX <= rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY <= rect.bottom
+        ) {
+          const key = span.dataset.tagKey
+          const asset = tagMap.get(key) ?? null
+          const portalTarget = field.closest('dialog') ?? document.body
+          setHovered({ key, label: span.dataset.tagLabel, asset, ...buildTagTooltipPosition(rect, asset), portalTarget })
+          return
+        }
+      }
+    }
+    setHovered(null)
+  }
+
+  return (
+    <div className={`independent-tagged-prompt ${className}`.trim()}>
+      <div className="independent-prompt-mirror" aria-hidden="true" ref={mirrorRef}>
+        <div>{parts}{'\n'}</div>
+      </div>
+      <textarea
+        ref={fieldRef}
+        data-initial-focus={initialFocus || undefined}
+        aria-label={ariaLabel}
+        required={required}
+        disabled={disabled}
+        value={value}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        onChange={(event) => {
+          const next = event.target.value
+          onChange(next)
+          onInputChange?.(event.target, next)
+        }}
+        onMouseMove={updateHover}
+        onMouseLeave={() => setHovered(null)}
+        onScroll={(event) => {
+          if (mirrorRef.current) {
+            mirrorRef.current.scrollTop = event.currentTarget.scrollTop
+            mirrorRef.current.scrollLeft = event.currentTarget.scrollLeft
+          }
+          setHovered(null)
+        }}
+        onSelect={(event) => onSelectChange?.(event.currentTarget)}
+        onKeyUp={(event) => onSelectChange?.(event.currentTarget)}
+        onMouseUp={(event) => onSelectChange?.(event.currentTarget)}
+        onBlur={(event) => {
+          setHovered(null)
+          onBlur?.(event.currentTarget)
+        }}
+        onKeyDown={onKeyDown}
+      />
+      <TagTooltipPortal hovered={hovered} />
+    </div>
+  )
+}
+
 function IndependentVideoStudio() {
   const { user, project } = useOutletContext()
   const route = `${projectRoute(project)}/independent-videos`
@@ -52,6 +275,8 @@ function IndependentVideoStudio() {
   const resource = useResource(user, route)
   const library = useResource(user, `${route}/assets`)
   const imagesResource = useResource(user, imagesRoute)
+  const imageOptionsResource = useResource(user, '/image-options')
+  const imageModels = imageOptionsResource.data?.models ?? defaultImageModels
   const { data, reload, setData } = resource
   const images = imagesResource.data ?? []
   const setImages = imagesResource.setData
@@ -61,7 +286,6 @@ function IndependentVideoStudio() {
   const [refineOpen, setRefineOpen] = useState(false)
   const promptInput = useRef(null)
   const promptSelection = useRef(null)
-  const caretAfterUpdate = useRef(null)
   const fileInput = useRef(null)
   const splitRef = useRef(null)
   const resizeFrame = useRef(null)
@@ -88,29 +312,9 @@ function IndependentVideoStudio() {
       previews.clear()
     }
   }, [])
-  useLayoutEffect(() => {
-    const input = promptInput.current
-    if (!input) return
-    if (input.innerText.replace(/\r\n/g, '\n') !== prompt) input.textContent = prompt
-    if (caretAfterUpdate.current === null) return
-    const length = caretAfterUpdate.current
-    const node = input.firstChild ?? input.appendChild(document.createTextNode(''))
-    const range = document.createRange()
-    range.setStart(node, Math.min(length, node.textContent.length))
-    range.collapse(true)
-    const selection = window.getSelection()
-    selection.removeAllRanges()
-    selection.addRange(range)
-    promptSelection.current = range.cloneRange()
-    input.focus()
-    caretAfterUpdate.current = null
-  }, [prompt])
-
-  function savePromptSelection() {
-    const selection = window.getSelection()
-    if (selection?.rangeCount && promptInput.current?.contains(selection.anchorNode) && promptInput.current.contains(selection.focusNode)) {
-      promptSelection.current = selection.getRangeAt(0).cloneRange()
-    }
+  function savePromptSelection(field = promptInput.current) {
+    if (!field) return
+    promptSelection.current = { start: field.selectionStart, end: field.selectionEnd }
   }
 
   const [assetPreview, setAssetPreview] = useState(null)
@@ -122,8 +326,12 @@ function IndependentVideoStudio() {
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkType, setLinkType] = useState('image')
   const [linkUrl, setLinkUrl] = useState('')
+  const [linkName, setLinkName] = useState('')
+  const [linkDescription, setLinkDescription] = useState('')
+  const [pendingUploads, setPendingUploads] = useState(null)
   const [showTags, setShowTags] = useState(false)
-  const [modelId, setModelId] = useState('')
+  const [modelId, setModelId] = useState(project.baseVideoModel || '')
+  const [imageModelId, setImageModelId] = useState(project.baseImageModel || defaultImageModels[0].id)
   const [duration, setDuration] = useState(5)
   const [resolution, setResolution] = useState('720p')
   const [ratio, setRatio] = useState('16:9')
@@ -179,12 +387,29 @@ function IndependentVideoStudio() {
       const next = { ...current }
       for (const item of items) {
         if (next[item.type].length < limits[item.type] && !next[item.type].some(({ url }) => url === item.url)) {
-          next[item.type] = [...next[item.type], { url: item.url, name: item.name }]
+          next[item.type] = [...next[item.type], { url: item.url, name: item.name, description: item.description || '' }]
         }
       }
       return next
     })
   }, [limits])
+  const updateAssetMeta = useCallback(async (item, { name, description }) => {
+    const response = await api(user, `${route}/assets`, {
+      method: 'PATCH',
+      body: { url: item.url, type: item.type, name, description },
+    })
+    const saved = response.asset
+    library.setData((current = []) => current.map((entry) => entry.url === saved.url
+      ? { ...entry, name: saved.name, description: saved.description }
+      : entry))
+    setReferences((current) => Object.fromEntries(
+      Object.entries(current).map(([type, list]) => [
+        type,
+        list.map((entry) => entry.url === saved.url ? { ...entry, name: saved.name, description: saved.description } : entry),
+      ]),
+    ))
+    toast.success('Asset details saved')
+  }, [user, route, library.setData])
   const closeExpandedPrompt = useCallback(() => setPromptExpanded(false), [])
   const closeRefine = useCallback(() => setRefineOpen(false), [])
   const applyRefinedPrompt = useCallback((nextPrompt, addedAssets = []) => {
@@ -197,7 +422,7 @@ function IndependentVideoStudio() {
         for (const asset of addedAssets) {
           if (!next[asset.type] || next[asset.type].some(({ url }) => url === asset.url)) continue
           if (next[asset.type].length >= limits[asset.type]) continue
-          next[asset.type] = [...next[asset.type], { url: asset.url, name: asset.name }]
+          next[asset.type] = [...next[asset.type], { url: asset.url, name: asset.name, description: asset.description || '' }]
         }
         return next
       })
@@ -216,16 +441,16 @@ function IndependentVideoStudio() {
     setReferences((current) => ({ ...current, [type]: [...current[type], item] }))
   }
 
-  async function uploadReferences(event) {
+  function uploadReferences(event) {
     const files = Array.from(event.target.files)
     event.target.value = ''
     if (!files.length) return
 
     setError('')
     const failures = []
-    let uploaded = false
+    const queued = []
     const counts = Object.fromEntries(Object.entries(references).map(([type, items]) => [type, items.length]))
-    for (const [index, file] of files.entries()) {
+    for (const file of files) {
       const format = mediaFormats.get(file.name.split('.').at(-1).toLowerCase())
       if (!format) {
         failures.push(`${file.name}: unsupported file format.`)
@@ -240,23 +465,53 @@ function IndependentVideoStudio() {
       }
       const preview = URL.createObjectURL(file)
       localPreviews.current.add(preview)
-      setUploading(files.length === 1 ? 'Uploading…' : `Uploading ${index + 1} of ${files.length}…`)
-      setPendingPreview({ type, name: file.name, preview })
+      const defaultName = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || file.name
+      queued.push({ id: `${file.name}-${Date.now()}-${Math.random()}`, file, type, contentType, preview, name: defaultName, description: '' })
+      counts[type] += 1
+    }
+    if (failures.length) setError(failures.join(' '))
+    if (queued.length) setPendingUploads(queued)
+  }
+
+  function cancelPendingUploads() {
+    if (pendingUploads) {
+      for (const item of pendingUploads) {
+        URL.revokeObjectURL(item.preview)
+        localPreviews.current.delete(item.preview)
+      }
+    }
+    setPendingUploads(null)
+  }
+
+  async function confirmPendingUploads(items) {
+    setPendingUploads(null)
+    setError('')
+    const failures = []
+    let uploaded = false
+    for (const [index, item] of items.entries()) {
+      const name = item.name.trim() || item.file.name
+      const description = item.description.trim()
+      setUploading(items.length === 1 ? 'Uploading…' : `Uploading ${index + 1} of ${items.length}…`)
+      setPendingPreview({ type: item.type, name, preview: item.preview })
       try {
-        const { url } = await api(user, `${route}/references/${type}?model=${encodeURIComponent(model.id)}&name=${encodeURIComponent(file.name)}`, {
-          method: 'POST', file, contentType,
+        const query = new URLSearchParams({
+          model: model.id,
+          name,
+          ...(description ? { description } : {}),
         })
-        addReference(type, { url, name: file.name, preview })
+        const { url } = await api(user, `${route}/references/${item.type}?${query}`, {
+          method: 'POST', file: item.file, contentType: item.contentType,
+        })
+        addReference(item.type, { url, name, description, preview: item.preview })
         library.setData((current) => [
-          { type, url, name: file.name, createdAt: new Date().toISOString(), source: 'upload' },
-          ...(current ?? []).filter((item) => item.url !== url),
+          { type: item.type, url, name, description, createdAt: new Date().toISOString(), source: 'upload' },
+          ...(current ?? []).filter((entry) => entry.url !== url),
         ])
-        counts[type] += 1
         uploaded = true
       } catch (failure) {
-        URL.revokeObjectURL(preview)
-        localPreviews.current.delete(preview)
-        failures.push(`${file.name}: ${failure.message}`)
+        URL.revokeObjectURL(item.preview)
+        localPreviews.current.delete(item.preview)
+        failures.push(`${name}: ${failure.message}`)
       }
     }
     if (uploaded) library.reload()
@@ -265,7 +520,7 @@ function IndependentVideoStudio() {
     setError(failures.join(' '))
   }
 
-  function addLink() {
+  async function addLink() {
     setError('')
     const type = effectiveLinkType
     if (references[type].length >= limits[type]) return
@@ -274,46 +529,41 @@ function IndependentVideoStudio() {
       setError('Enter a public HTTPS media link.')
       return
     }
-    addReference(type, { url: url.href, name: url.pathname.split('/').filter(Boolean).at(-1) || url.hostname })
+    const name = linkName.trim() || url.pathname.split('/').filter(Boolean).at(-1) || url.hostname
+    const description = linkDescription.trim()
+    addReference(type, { url: url.href, name, description })
     setLinkUrl('')
+    setLinkName('')
+    setLinkDescription('')
     setLinkOpen(false)
+    if (description || linkName.trim()) {
+      try {
+        await api(user, `${route}/assets`, { method: 'PATCH', body: { url: url.href, type, name, description } })
+        library.reload()
+      } catch { /* Keep attached even if library metadata save fails. */ }
+    }
   }
 
   function insertTag(tag) {
     const input = promptInput.current
-    input.focus()
-    const selection = window.getSelection()
-    const range = promptSelection.current
-    if (range && input.contains(range.startContainer) && input.contains(range.endContainer)) {
-      selection.removeAllRanges()
-      selection.addRange(range)
-    } else {
-      selection.selectAllChildren(input)
-      selection.collapseToEnd()
-    }
-    const current = selection.getRangeAt(0)
-    const before = document.createRange()
-    before.selectNodeContents(input)
-    before.setEnd(current.startContainer, current.startOffset)
-    const prefix = before.toString()
-    if (showTags && prefix.endsWith('@')) {
-      const at = current.cloneRange()
-      if (current.startContainer.nodeType === Node.TEXT_NODE && current.startOffset > 0) {
-        at.setStart(current.startContainer, current.startOffset - 1)
-        at.deleteContents()
-      }
-    }
-    current.deleteContents()
-    const spacer = prefix && !/\s$/.test(prefix) && !(showTags && prefix.endsWith('@')) ? ' ' : ''
-    const text = document.createTextNode(`${spacer}${tag} `)
-    current.insertNode(text)
-    current.setStartAfter(text)
-    current.collapse(true)
-    selection.removeAllRanges()
-    selection.addRange(current)
-    promptSelection.current = current.cloneRange()
-    setPrompt(input.innerText.replace(/\r\n/g, '\n'))
+    const limit = model.maxPromptLength ?? 12000
+    const start = promptSelection.current?.start ?? input?.selectionStart ?? prompt.length
+    const end = promptSelection.current?.end ?? input?.selectionEnd ?? start
+    const rawPrefix = prompt.slice(0, start)
+    const prefix = showTags && rawPrefix.endsWith('@') ? rawPrefix.slice(0, -1) : rawPrefix
+    const suffix = prompt.slice(end)
+    const spacer = prefix && !/\s$/.test(prefix) ? ' ' : ''
+    const insertion = `${spacer}${tag} `
+    const next = prefix + insertion + suffix
+    if (next.length > limit) return
+    const caret = prefix.length + insertion.length
+    setPrompt(next)
     setShowTags(false)
+    promptSelection.current = { start: caret, end: caret }
+    requestAnimationFrame(() => {
+      input?.focus()
+      input?.setSelectionRange(caret, caret)
+    })
   }
 
   function removeReference(type, index) {
@@ -340,7 +590,7 @@ function IndependentVideoStudio() {
     setError('')
     try {
       if (mode === 'image') {
-        const { image } = await api(user, imagesRoute, { method: 'POST', body: { prompt, reference: references.image[0]?.url } })
+        const { image } = await api(user, imagesRoute, { method: 'POST', body: { prompt, reference: references.image[0]?.url, model: imageModelId } })
         setImages((current = []) => [image, ...current])
         library.setData((current) => [
           { type: 'image', url: image.imageUrl, name: image.prompt, createdAt: image.createdAt, source: 'generated' },
@@ -390,14 +640,21 @@ function IndependentVideoStudio() {
       generateAudio={Boolean(model.audioRequired || audio)}
       prompt={prompt}
       references={references}
+      tags={tags}
       attachedCount={tags.length}
       canRefine={data.canRefinePrompt !== false}
       close={closeRefine}
       apply={applyRefinedPrompt}
     />}
+    {pendingUploads && <UploadAssetModal
+      items={pendingUploads}
+      close={cancelPendingUploads}
+      submit={confirmPendingUploads}
+    />}
     <StudioLibrary open={libraryOpen} library={library} project={project} references={references} mode={mode}
       modelName={model.name} limits={limits} canUpload={!mediaFull && !mediaDisabled && Boolean(acceptedForModel)}
-      attach={attachLibraryItems} close={closeLibrary} upload={openUploadFromLibrary} />
+      attach={attachLibraryItems} close={closeLibrary} upload={openUploadFromLibrary}
+      onUpdateMeta={project.canEdit ? updateAssetMeta : undefined} />
     <div className="independent-split" ref={splitRef} style={{ '--studio-panel-width': panelWidth + 'px' }}>
     {project.canEdit && <form className="independent-composer" onSubmit={generate} onScroll={() => setAssetPreview(null)}>
       <div className="independent-composer-main">
@@ -416,24 +673,30 @@ function IndependentVideoStudio() {
             <Link2 size={17} aria-hidden="true" />
           </button>}
         </div>
-        {supportsMedia && linkOpen && <div className="video-reference-links">
-          <select aria-label="Link media type" value={effectiveLinkType} onChange={(event) => setLinkType(event.target.value)}>
-            {availableLinkTypes.map(([type, media]) => <option value={type} key={type}>{media.label}</option>)}
-          </select>
-          <input aria-label="Reference URL" placeholder="Public HTTPS link" value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); if (!mediaDisabled) addLink() } }} />
-          <button type="button" className="button button-outline compact" onClick={addLink}
-            disabled={mediaDisabled || !linkUrl.trim() || references[effectiveLinkType].length >= limits[effectiveLinkType]}>Add link</button>
+        {supportsMedia && linkOpen && <div className="video-reference-links is-detailed">
+          <div className="video-reference-links-row">
+            <select aria-label="Link media type" value={effectiveLinkType} onChange={(event) => setLinkType(event.target.value)}>
+              {availableLinkTypes.map(([type, media]) => <option value={type} key={type}>{media.label}</option>)}
+            </select>
+            <input aria-label="Reference URL" placeholder="Public HTTPS link" value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); if (!mediaDisabled) addLink() } }} />
+            <button type="button" className="button button-outline compact" onClick={addLink}
+              disabled={mediaDisabled || !linkUrl.trim() || references[effectiveLinkType].length >= limits[effectiveLinkType]}>Add link</button>
+          </div>
+          <div className="video-reference-links-meta">
+            <input aria-label="Asset name (optional)" placeholder="Name (optional)" maxLength={255} value={linkName} onChange={(event) => setLinkName(event.target.value)} />
+            <input aria-label="Asset description (optional)" placeholder="Description — what is in this asset? (helps Refine tag accurately)" maxLength={2000} value={linkDescription} onChange={(event) => setLinkDescription(event.target.value)} />
+          </div>
         </div>}
         {tags.length > 0 && <ul className="independent-media-list" aria-label="Attached media" onScroll={() => setAssetPreview(null)}>
-          {tags.map(({ type, index, name, tag, preview, url }) => {
+          {tags.map(({ type, index, name, description, tag, preview, url }) => {
             const { Icon } = mediaTypes[type]
             const showPreview = (event) => {
               const rect = event.currentTarget.getBoundingClientRect()
-              const width = Math.min(260, window.innerWidth - 24)
-              const height = Math.min(230, window.innerHeight - 24)
+              const width = Math.min(280, window.innerWidth - 24)
+              const height = Math.min(270, window.innerHeight - 24)
               setAssetPreview({
-                type, name, tag, url: preview || url,
+                type, name, description, tag, url: preview || url,
                 left: Math.max(12, Math.min(rect.right + 10, window.innerWidth - width - 12)),
                 top: Math.max(12, Math.min(rect.top, window.innerHeight - height - 12)),
                 width,
@@ -464,7 +727,11 @@ function IndependentVideoStudio() {
           {assetPreview.type === 'image' && <img src={assetPreview.url} alt="" />}
           {assetPreview.type === 'video' && <video src={assetPreview.url} muted playsInline preload="metadata" />}
           {assetPreview.type === 'audio' && <div className="independent-asset-preview-audio"><AudioLines size={28} /></div>}
-          <div><strong>{assetPreview.tag}</strong><span>{assetPreview.name}</span></div>
+          <div>
+            <strong>{assetPreview.tag}</strong>
+            <span>{assetPreview.name}</span>
+            {assetPreview.description && <small>{assetPreview.description}</small>}
+          </div>
         </div>, document.body)}
         {pendingPreview && <div className="independent-upload-preview" role="status">
           {pendingPreview.type === 'image' && <img src={pendingPreview.preview} alt="" />}
@@ -492,27 +759,22 @@ function IndependentVideoStudio() {
               </button>
             </div>
           </div>
-          <div className="independent-prompt-editor" aria-label="Prompt" role="textbox" aria-multiline="true" aria-required="true"
-            ref={promptInput} contentEditable="plaintext-only" suppressContentEditableWarning
-            data-placeholder={isImage ? 'Describe the image you want to create…' : tags.length ? 'Describe your video. Type @ to tag a reference.' : 'Describe the video you want to create…'}
-            onInput={(event) => {
-              const input = event.currentTarget
-              let text = input.innerText.replace(/\r\n/g, '\n')
-              const limit = model.maxPromptLength ?? 12000
-              if (text.length > limit) {
-                text = text.slice(0, limit)
-                input.textContent = text
-                caretAfterUpdate.current = text.length
-              }
-              savePromptSelection()
-              const selection = window.getSelection()
-              setShowTags(Boolean(selection?.rangeCount && selection.anchorNode?.nodeType === Node.TEXT_NODE && selection.isCollapsed &&
-                selection.anchorNode.textContent[selection.anchorOffset - 1] === '@'))
-              setPrompt(text)
+          <TaggedPromptEditor
+            value={prompt}
+            onChange={setPrompt}
+            tags={tags}
+            maxLength={model.maxPromptLength ?? 12000}
+            ariaLabel="Prompt"
+            inputRef={promptInput}
+            placeholder={isImage ? 'Describe the image you want to create…' : tags.length ? 'Describe your video. Type @ to tag a reference.' : 'Describe the video you want to create…'}
+            onInputChange={(field, text) => {
+              savePromptSelection(field)
+              setShowTags(Boolean(field.selectionStart === field.selectionEnd && text[field.selectionStart - 1] === '@'))
             }}
-            onKeyUp={savePromptSelection} onMouseUp={savePromptSelection}
+            onSelectChange={savePromptSelection}
             onBlur={savePromptSelection}
-            onKeyDown={(event) => { if (event.key === 'Escape') setShowTags(false) }} />
+            onKeyDown={(event) => { if (event.key === 'Escape') setShowTags(false) }}
+          />
           {showTags && tags.length > 0 && <div className="video-tag-menu" aria-label="Insert media reference">
             {tags.map(({ name, tag }) => <button key={tag} type="button" className="button button-outline compact" onClick={() => insertTag(tag)}>{tag} · {name}</button>)}
           </div>}
@@ -522,7 +784,7 @@ function IndependentVideoStudio() {
         {error && <p className="form-error" role="alert">{error}</p>}
       </div>
       <div className="independent-composer-footer">
-        {mode === 'video' && <div className="creation-controls">
+        {mode === 'video' ? <div className="creation-controls">
           <label>Model<select value={model.id} disabled={Boolean(uploading) || busy} onChange={selectModel}>{data.models.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}</select></label>
           <label className="creation-audio"><input role="switch" type="checkbox" checked={Boolean(model.audioRequired || audio)} disabled={model.audioRequired} onChange={(event) => setAudio(event.target.checked)} />Audio</label>
           <label>Duration (s)<select value={duration} onChange={(event) => setDuration(Number(event.target.value))}>
@@ -531,6 +793,8 @@ function IndependentVideoStudio() {
           </select></label>
           <label>Resolution<select value={resolution} onChange={(event) => setResolution(event.target.value)}>{resolutions.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Aspect ratio<select value={ratio} onChange={(event) => setRatio(event.target.value)}>{data.aspectRatios.map((value) => <option key={value}>{value}</option>)}</select></label>
+        </div> : <div className="creation-controls">
+          <label style={{ gridColumn: '1 / -1' }}>Model<select value={imageModelId} disabled={Boolean(uploading) || busy} onChange={(event) => setImageModelId(event.target.value)}><ImageModelOptions models={imageModels} /></select></label>
         </div>}
         <button className="button button-primary independent-generate" disabled={mediaDisabled || exceedsLimits || !prompt.trim()}>
           <Sparkles size={17} aria-hidden="true" />{busy ? 'Submitting…' : isImage ? 'Generate image' : 'Generate video'}
@@ -590,8 +854,17 @@ function ExpandedPrompt({ value, onChange, tags, maxLength, close }) {
   }
 
   return <Modal title="Edit prompt" className="independent-prompt-dialog" close={close}>
-    <textarea ref={input} data-initial-focus aria-label="Expanded prompt" value={value}
-      maxLength={maxLength} onChange={(event) => onChange(event.target.value)} placeholder="Describe what you want to create..." />
+    <TaggedPromptEditor
+      className="is-expanded"
+      inputRef={input}
+      initialFocus
+      ariaLabel="Expanded prompt"
+      value={value}
+      onChange={onChange}
+      tags={tags}
+      maxLength={maxLength}
+      placeholder="Describe what you want to create…"
+    />
     {tags.length > 0 && <div className="expanded-prompt-tags" aria-label="Insert an asset tag">
       {tags.map(({ tag, name }) => <button key={tag} type="button" className="button button-outline compact"
         title={name} onMouseDown={(event) => event.preventDefault()} onClick={() => insert(tag)}>{tag}</button>)}
@@ -604,12 +877,29 @@ function ExpandedPrompt({ value, onChange, tags, maxLength, close }) {
 
 function RefinePromptModal({
   user, route, mode, model, duration, resolution, aspectRatio, generateAudio,
-  prompt, references, attachedCount, canRefine, close, apply,
+  prompt, references, tags, attachedCount, canRefine, close, apply,
 }) {
   const [instructions, setInstructions] = useState('')
   const [autoTagLibrary, setAutoTagLibrary] = useState(true)
   const [refining, setRefining] = useState(false)
   const [error, setError] = useState('')
+  const instructionsRef = useRef(null)
+
+  function insertTag(tag) {
+    const field = instructionsRef.current
+    const start = field?.selectionStart ?? instructions.length
+    const end = field?.selectionEnd ?? start
+    const prefix = instructions.slice(0, start)
+    const spacer = prefix && !/\s$/.test(prefix) ? ' ' : ''
+    const insertion = `${spacer}${tag} `
+    const next = prefix + insertion + instructions.slice(end)
+    if (next.length > 4000) return
+    setInstructions(next)
+    requestAnimationFrame(() => {
+      field?.focus()
+      field?.setSelectionRange(start + insertion.length, start + insertion.length)
+    })
+  }
 
   async function submit(event) {
     event.preventDefault()
@@ -637,7 +927,7 @@ function RefinePromptModal({
           instructions,
           autoTagLibrary,
           references: Object.fromEntries(
-            Object.entries(references).map(([type, items]) => [type, items.map(({ url, name }) => ({ url, name }))]),
+            Object.entries(references).map(([type, items]) => [type, items.map(({ url, name, description }) => ({ url, name, description: description || '' }))]),
           ),
         },
       })
@@ -648,28 +938,58 @@ function RefinePromptModal({
     }
   }
 
+  const missingDescriptions = Object.values(references).flat().filter((item) => !item.description?.trim()).length
+
   return <Modal title="Refine prompt" className="independent-refine-dialog" busy={refining} close={close}>
     <form className="refine-prompt-form" onSubmit={submit}>
       <div className="refine-current-prompt">
         <span className="refine-section-label">Current prompt</span>
-        <p className={prompt.trim() ? '' : 'is-empty'}>
-          {prompt.trim() || 'No draft prompt yet — your instructions will generate a structured prompt.'}
-        </p>
+        {prompt.trim() ? (
+          <TaggedPromptText value={prompt.trim()} tags={tags} />
+        ) : (
+          <p className="is-empty">No draft prompt yet — your instructions will generate a structured prompt.</p>
+        )}
       </div>
-      <label className="refine-instructions-field">
-        <span>How should this prompt be refined?</span>
-        <textarea
-          data-initial-focus
-          rows={5}
-          maxLength={4000}
-          value={instructions}
+      {missingDescriptions > 0 && (
+        <p className="refine-description-hint">
+          {missingDescriptions} attached asset{missingDescriptions === 1 ? ' is' : 's are'} missing a description. Add descriptions in <strong>Add asset</strong> so Refine can tag each reference accurately.
+        </p>
+      )}
+      <div className="refine-instructions-field">
+        <span className="refine-section-label">How should this prompt be refined?</span>
+        <TaggedPromptEditor
+          className="is-refine"
+          inputRef={instructionsRef}
+          initialFocus
+          required={false}
           disabled={refining}
-          onChange={(event) => setInstructions(event.target.value)}
+          ariaLabel="How should this prompt be refined?"
+          value={instructions}
+          onChange={setInstructions}
+          tags={tags}
+          maxLength={4000}
           placeholder={mode === 'image'
             ? 'e.g. Make it more cinematic, specify composition, golden-hour lighting, and tag my character reference…'
             : 'e.g. Structure into timed shots, add smooth dolly camera moves, crisp lighting, and tag matching assets…'}
         />
-      </label>
+        {tags.length > 0 && (
+          <div className="expanded-prompt-tags refine-tag-buttons" aria-label="Insert an asset tag">
+            {tags.map(({ tag, name }) => (
+              <button
+                key={tag}
+                type="button"
+                className="button button-outline compact"
+                title={name}
+                disabled={refining}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => insertTag(tag)}
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       <label className="refine-autotag-option">
         <input
           type="checkbox"
@@ -691,6 +1011,65 @@ function RefinePromptModal({
         <button type="button" className="button button-outline" disabled={refining} onClick={close}>Cancel</button>
         <button type="submit" className="button button-primary" disabled={refining || !canRefine || (!prompt.trim() && !instructions.trim())}>
           {refining ? <><LoaderCircle className="asset-spinner" size={16} aria-hidden="true" /> Refining…</> : <><Sparkles size={16} aria-hidden="true" /> Refine prompt</>}
+        </button>
+      </div>
+    </form>
+  </Modal>
+}
+
+function UploadAssetModal({ items, close, submit }) {
+  const [drafts, setDrafts] = useState(items)
+
+  function update(id, patch) {
+    setDrafts((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))
+  }
+
+  return <Modal title={drafts.length === 1 ? 'Upload asset' : `Upload ${drafts.length} assets`} className="independent-upload-dialog" close={close}>
+    <form className="upload-asset-form" onSubmit={(event) => {
+      event.preventDefault()
+      submit(drafts)
+    }}>
+      <p className="upload-asset-intro">Give each asset a clear name and description so <strong>Refine</strong> knows what it depicts and tags it accurately.</p>
+      <ul className="upload-asset-list">
+        {drafts.map((item, index) => (
+          <li key={item.id}>
+            <div className="upload-asset-thumb">
+              {item.type === 'image' && <img src={item.preview} alt="" />}
+              {item.type === 'video' && <video src={item.preview} muted preload="metadata" />}
+              {item.type === 'audio' && <AudioLines size={24} aria-hidden="true" />}
+            </div>
+            <div className="upload-asset-fields">
+              <label>Name
+                <input
+                  data-initial-focus={index === 0 ? true : undefined}
+                  required
+                  maxLength={255}
+                  value={item.name}
+                  onChange={(event) => update(item.id, { name: event.target.value })}
+                  placeholder="e.g. Hostel Lane, Pink Helmet, Mara"
+                />
+              </label>
+              <label>Description <span className="optional">(recommended)</span>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={item.description}
+                  onChange={(event) => update(item.id, { description: event.target.value })}
+                  placeholder={item.type === 'audio'
+                    ? 'e.g. Warm female voiceover, calm pacing, soft ambient street rain…'
+                    : item.type === 'video'
+                      ? 'e.g. Camera movement/motion reference of two people walking through a narrow alley…'
+                      : 'e.g. Narrow lane at late afternoon, cracked plaster walls, dented metal gate on screen-right…'}
+                />
+              </label>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="form-actions">
+        <button type="button" className="button button-outline" onClick={close}>Cancel</button>
+        <button type="submit" className="button button-primary">
+          <Plus size={16} aria-hidden="true" /> Upload {drafts.length === 1 ? 'asset' : `${drafts.length} assets`}
         </button>
       </div>
     </form>

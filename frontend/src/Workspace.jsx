@@ -7,6 +7,7 @@ import { Brand } from './Landing'
 import { projectPages } from './ProjectSections'
 import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
+import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
 
 const formats = ['Feature film', 'Short film', 'Series', 'Documentary', 'Other']
 const projectTypes = { independent: 'Independent', 'video-production': 'Video production', complete: 'Complete' }
@@ -83,8 +84,16 @@ export function Workspace() {
 
 function ProjectForm({ initialType = 'video-production', user, project, saving, error, onSubmit, onCancel }) {
   const handbooks = useResource(user, '/handbooks')
+  const imageOptionsResource = useResource(user, '/image-options')
+  const videoOptionsResource = useResource(user, '/video-options')
   const visualOptions = handbooks.data?.visualHandbooks ?? []
   const directorOptions = handbooks.data?.directorsHandbooks ?? []
+  const imageModels = imageOptionsResource.data?.models ?? defaultImageModels
+  const videoModels = videoOptionsResource.data?.models ?? []
+  const defaultImageModelId = imageOptionsResource.data?.defaultModel ?? defaultImageModels[0].id
+  const defaultVideoModelId = videoOptionsResource.data?.defaultModel ?? videoModels[0]?.id ?? 'seedance-2.0'
+  const [baseImageModel, setBaseImageModel] = useState(project?.baseImageModel || defaultImageModelId)
+  const [baseVideoModel, setBaseVideoModel] = useState(project?.baseVideoModel || defaultVideoModelId)
   const [visualHandbookId, setVisualHandbookId] = useState(project?.visualHandbookId || 'us-drama')
   const [visualHandbook, setVisualHandbook] = useState(project?.visualHandbook || '')
   const [customVisualOpen, setCustomVisualOpen] = useState(Boolean(project?.visualHandbook) || project?.visualHandbookId === 'custom')
@@ -94,12 +103,15 @@ function ProjectForm({ initialType = 'video-production', user, project, saving, 
 
   const selectedVisual = visualOptions.find((item) => item.id === visualHandbookId)
   const selectedDirector = directorOptions.find((item) => item.id === directorsHandbookId)
+  const lockedVideoModelLabel = videoModels.find((item) => item.id === project?.baseVideoModel)?.name ?? project?.baseVideoModel ?? defaultVideoModelId
 
   function submit(event) {
     event.preventDefault()
     const values = Object.fromEntries(new FormData(event.currentTarget))
     onSubmit({
       ...values,
+      baseImageModel,
+      ...(project ? {} : { baseVideoModel }),
       visualHandbookId,
       visualHandbook: customVisualOpen || visualHandbookId === 'custom' ? visualHandbook : '',
       directorsHandbookId,
@@ -114,6 +126,26 @@ function ProjectForm({ initialType = 'video-production', user, project, saving, 
         {project ? <label>Type<input value={projectTypes[project.type]} readOnly /></label> : <label>Type<select name="type" defaultValue={initialType}>
           {Object.entries(projectTypes).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select></label>}
+      </div>
+      <div className="field-pair">
+        <label>Default image model
+          <select value={baseImageModel} onChange={(event) => setBaseImageModel(event.target.value)}>
+            <ImageModelOptions models={imageModels} />
+          </select>
+        </label>
+        {project ? (
+          <label>Default video model
+            <input value={lockedVideoModelLabel} readOnly />
+          </label>
+        ) : (
+          <label>Default video model
+            <select value={baseVideoModel} onChange={(event) => setBaseVideoModel(event.target.value)}>
+              {videoModels.length
+                ? videoModels.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)
+                : <option value={baseVideoModel}>{baseVideoModel}</option>}
+            </select>
+          </label>
+        )}
       </div>
       <div className="field-pair">
         <label>Visual Handbook
@@ -362,10 +394,14 @@ function ProjectView({ projectId }) {
 export function ProjectOverview() {
   const { user, project, setProject } = useOutletContext()
   const handbooks = useResource(user, '/handbooks')
+  const imageOptionsResource = useResource(user, '/image-options')
+  const videoOptionsResource = useResource(user, '/video-options')
   const [editing, setEditing] = useState(false)
 
   const visualLabel = handbooks.data?.visualHandbooks?.find((item) => item.id === project.visualHandbookId)?.name ?? project.visualHandbookId ?? 'US Drama'
   const directorLabel = handbooks.data?.directorsHandbooks?.find((item) => item.id === project.directorsHandbookId)?.name ?? project.directorsHandbookId ?? 'Classical Drama'
+  const imageModelLabel = (imageOptionsResource.data?.models ?? defaultImageModels).find((item) => item.id === project.baseImageModel)?.name ?? project.baseImageModel ?? defaultImageModels[0].name
+  const videoModelLabel = videoOptionsResource.data?.models?.find((item) => item.id === project.baseVideoModel)?.name ?? project.baseVideoModel ?? 'Seedance 2.0'
 
   async function save(values) {
     const updated = await api(user, `/projects/${encodeURIComponent(project.id)}`, { method: 'PATCH', body: values })
@@ -390,6 +426,8 @@ export function ProjectOverview() {
           <dl className="project-facts">
             <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
             <div><dt>Video aspect ratio</dt><dd>{project.videoAspectRatio}</dd></div>
+            <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
+            <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
             <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook ? ' (customized)' : ''}</dd></div>
             <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook ? ' (customized)' : ''}</dd></div>
             <div><dt>Last updated</dt><dd>{date.format(new Date(project.updatedAt))}</dd></div>

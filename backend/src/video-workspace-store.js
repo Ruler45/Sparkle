@@ -104,10 +104,14 @@ export function createVideoWorkspaceStore(db) {
         : insertPanel.run(panelId, scriptId, modelId, ...fields)
       return result.changes ? readPanel(getPanel.get(scriptId, modelId, panelId)) : null
     },
-    saveIndependentUpload: ({ id, projectId, type, name, url, createdAt }) =>
-      db.prepare(`INSERT INTO independent_uploads (id,project_id,media_type,name,url,created_at) VALUES (?,?,?,?,?,?)`).run(id, projectId, type, name, url, createdAt),
+    saveIndependentUpload: ({ id, projectId, type, name, description = '', url, createdAt }) =>
+      db.prepare(`INSERT INTO independent_uploads (id,project_id,media_type,name,description,url,created_at) VALUES (?,?,?,?,?,?,?)`).run(id, projectId, type, name, description, url, createdAt),
     listIndependentUploads: (projectId) =>
-      db.prepare(`SELECT media_type AS type, name, url, created_at AS "createdAt" FROM independent_uploads WHERE project_id=? ORDER BY created_at DESC`).all(projectId),
+      db.prepare(`SELECT id, media_type AS type, name, description, url, created_at AS "createdAt" FROM independent_uploads WHERE project_id=? ORDER BY created_at DESC`).all(projectId),
+    updateIndependentUploadMeta(projectId, url, { name, description }) {
+      return db.prepare(`UPDATE independent_uploads SET name=?, description=? WHERE project_id=? AND url=?
+        RETURNING id, media_type AS type, name, description, url, created_at AS "createdAt"`).get(name, description, projectId, url) ?? null
+    },
     listIndependentSources: (projectId) =>
       db.prepare(`SELECT settings, video_url AS "videoUrl", created_at AS "createdAt" FROM production_video_takes WHERE project_id=? AND script_id IS NULL ORDER BY created_at DESC`).all(projectId),
     listIndependentVideoTakes: (projectId) => db.prepare(`SELECT ${takeFields}, json_extract(settings, '$.prompt') AS prompt FROM production_video_takes WHERE project_id = ? AND script_id IS NULL ORDER BY created_at DESC, id`).all(projectId).map(readTake),

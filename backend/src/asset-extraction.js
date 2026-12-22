@@ -1,4 +1,5 @@
-const endpoint = 'https://argolink.io/v1/chat/completions'
+import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+
 export const maxExtractedAssets = 120
 export const maxExtractedDescription = 480
 
@@ -26,7 +27,7 @@ export class AssetExtractionError extends Error {
   }
 }
 
-export function createArgoLinkAssetExtractor({ apiKey, model = 'gpt-6.2-sol', fetchImpl = fetch }) {
+export function createArgoLinkAssetExtractor({ apiKey, model = defaultTextModel, fetchImpl = fetch, apiFormat, baseUrl }) {
   const key = apiKey?.trim()
   if (!key) return null
 
@@ -34,20 +35,19 @@ export function createArgoLinkAssetExtractor({ apiKey, model = 'gpt-6.2-sol', fe
     const signal = AbortSignal.timeout(90_000)
     let response
     try {
-      response = await fetchImpl(endpoint, {
-        method: 'POST',
-        redirect: 'error',
+      response = await callArgoLinkText({
+        apiKey: key,
+        model,
+        messages: [
+          { role: 'system', content: instructions },
+          { role: 'user', content: JSON.stringify({ title: name, script: content }) },
+        ],
+        responseFormat: { type: 'json_object' },
+        maxTokens: 10_000,
         signal,
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: instructions },
-            { role: 'user', content: JSON.stringify({ title: name, script: content }) },
-          ],
-          response_format: { type: 'json_object' },
-          max_completion_tokens: 10_000,
-        }),
+        fetchImpl,
+        apiFormat,
+        baseUrl,
       })
     } catch {
       if (signal.aborted) throw new AssetExtractionError(504, 'ArgoLink took too long to extract the assets. Try again.')
@@ -55,13 +55,17 @@ export function createArgoLinkAssetExtractor({ apiKey, model = 'gpt-6.2-sol', fe
     }
 
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {})
+      const payload = await response.json().catch(() => null)
+      const message = typeof payload?.error?.message === 'string' ? payload.error.message.trim().slice(0, 180) : ''
       if (response.status === 401 || response.status === 403) {
         throw new AssetExtractionError(503, 'ArgoLink authentication failed. Check the server API key.')
       }
       if (response.status === 402) throw new AssetExtractionError(503, 'Check the ArgoLink account balance.')
       if (response.status === 429) throw new AssetExtractionError(503, 'ArgoLink is rate limited. Try again shortly.')
-      if (response.status === 404) throw new AssetExtractionError(503, 'The configured ArgoLink model is unavailable. Check ARGOLINK_MODEL on the backend.')
+      if (response.status === 404) {
+        const suffix = [model ? `model "${model}"` : '', message].filter(Boolean).join(': ')
+        throw new AssetExtractionError(503, `The configured ArgoLink model is unavailable${suffix ? ` (${suffix})` : ''}. Check ARGOLINK_MODEL on the backend.`)
+      }
       throw new AssetExtractionError(502, 'ArgoLink could not extract the assets. Try again.')
     }
 

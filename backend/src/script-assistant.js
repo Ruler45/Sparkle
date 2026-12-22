@@ -1,6 +1,7 @@
-﻿import { completionEndpoint, ProductionAgentError, providerError } from './production-agent.js'
+import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+import { ProductionAgentError, providerError } from './production-agent.js'
 
-export function createScriptAssistant({ apiKey, model = 'gpt-6.2-sol', fetchImpl = fetch }) {
+export function createScriptAssistant({ apiKey, model = defaultTextModel, fetchImpl = fetch, apiFormat, baseUrl }) {
   const key = apiKey?.trim()
   if (!key) return null
 
@@ -10,15 +11,18 @@ export function createScriptAssistant({ apiKey, model = 'gpt-6.2-sol', fetchImpl
       : 'Write or revise a screenplay from the brief and any supplied draft. Use scene headings, action, and dialogue. Return only the screenplay text.'
     let response
     try {
-      response = await fetchImpl(completionEndpoint, {
-        method: 'POST',
-        redirect: 'error',
+      response = await callArgoLinkText({
+        apiKey: key,
+        model,
+        maxTokens: 8000,
         signal: AbortSignal.timeout(120_000),
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, max_completion_tokens: 8000, messages: [
+        fetchImpl,
+        apiFormat,
+        baseUrl,
+        messages: [
           { role: 'system', content: system },
           { role: 'user', content: JSON.stringify({ projectTitle, brief, draft }) },
-        ] }),
+        ],
       })
     } catch {
       throw new ProductionAgentError(502, 'Could not reach ArgoLink for script assistance.')

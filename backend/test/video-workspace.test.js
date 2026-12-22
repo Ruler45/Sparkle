@@ -109,8 +109,8 @@ test('Video Workspace saves references and prompts and switches the take model w
   assert.equal(initial.aspectRatio, '9:16')
   assert.deepEqual(initial.panels.map(({ duration, renderSeconds }) => [duration, renderSeconds]), [[14.5, 15], [3, 4]])
   assert.deepEqual(initial.renderModels.filter(({ id }) => id === 'happywan' || id === 'happywan-prime'), [
-    { id: 'happywan', name: 'HappyWan', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, resolutions: ['480p', '720p', '1080p'] },
-    { id: 'happywan-prime', name: 'HappyWan Prime', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, resolutions: ['480p', '720p', '1080p'] },
+    { id: 'happywan', name: 'HappyWan', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, maxPromptLength: 25000, resolutions: ['480p', '720p', '1080p'] },
+    { id: 'happywan-prime', name: 'HappyWan Prime', maxVideos: 10, maxAudios: 10, minSeconds: 2, maxSeconds: 45, maxImages: 50, maxPromptLength: 25000, resolutions: ['480p', '720p', '1080p'] },
   ])
   const panel = initial.panels[0]
   const panelUrl = `${route}/panels/${panel.id}`
@@ -218,7 +218,7 @@ test('the video prompt planner recovers from gateway failures with bounded backo
     fetchImpl: async (_url, options) => {
       requests.push(options.body)
       if (requests.length < 3) return new Response('Bad Gateway', { status: 502 })
-      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Complete prompt.' } }] })
+      return Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Complete prompt.' }] })
     },
   })
   assert.equal(await planner({ renderSeconds: 8 }), 'Complete prompt.')
@@ -238,6 +238,31 @@ test('the video prompt planner reports the final gateway failure with its reques
   assert.equal(attempts, 3)
 })
 
+test('both video refiners preserve surrounding draft text and reject edits outside the requested shot', async () => {
+  const draft = 'Scene:  Warm light.\r\n\r\nShot 1 (0–2 s): Wide shot.\r\n\r\nShot 2 (2–5 s): Dolly in under blue light.\r\n\r\nExposure: Soft.  '
+  for (const { createRefiner, instructions, shot } of [
+    { createRefiner: createVideoPromptPlanner, instructions: 'In Shot 2 only, change the dolly to a pan.', shot: null },
+    { createRefiner: createIndependentPromptRefiner, instructions: 'Change the second shot’s dolly to a pan.', shot: 2 },
+  ]) {
+    const calls = []
+    const refine = createRefiner({
+      apiKey: 'test',
+      fetchImpl: async (url, options) => {
+        calls.push({ url, body: JSON.parse(options.body) })
+        const edits = [{ original: 'Dolly in', replacement: 'Pan left' }]
+        if (calls.length === 1) edits.push({ original: 'Warm light', replacement: 'Cool light' })
+        return Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ shot, edits }) }] })
+      },
+    })
+    const result = await refine({ mode: 'video', previousPrompt: draft, prompt: draft, instructions, refinementInstructions: instructions })
+    assert.equal(typeof result === 'string' ? result : result.prompt, draft.replace('Dolly in', 'Pan left'))
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].url, 'https://argolink.io/v1/messages')
+    assert.equal(calls[0].body.model, 'claude-sonnet-5-6')
+    assert.match(calls[0].body.system, /preserve everything the user did not ask to change, including lighting/i)
+  }
+})
+
 test('independent prompt refiner structures prompts and auto-tags library assets safely', async () => {
   const refinerCalls = []
   const store = openStore(':memory:')
@@ -249,6 +274,7 @@ test('independent prompt refiner structures prompts and auto-tags library assets
     projectId: project.id,
     type: 'image',
     name: 'Hero Portrait',
+    description: 'Young mechanic in an orange work jacket, warm rim light',
     url: 'https://cdn.example.com/hero.png',
     createdAt: '2026-12-22T01:00:00.000Z',
   })
@@ -264,20 +290,27 @@ test('independent prompt refiner structures prompts and auto-tags library assets
     apiKey: 'test',
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body)
-      const payload = JSON.parse(body.messages[1].content)
+      const payload = JSON.parse(body.messages.at(-1).content)
+      assert.equal(body.model, payload.mode === 'video' ? 'claude-sonnet-5-6' : 'gpt-6.1-terra')
       refinerCalls.push(payload)
-      const hero = payload.libraryCandidates.find((item) => item.name === 'Hero Portrait')
+      const hero = payload.libraryCandidates.find((item) => item.name === 'Hero Portrait' || item.name === 'Mara')
       const walk = payload.libraryCandidates.find((item) => item.name === 'Walk Reference')
       const responseJson = payload.mode === 'video'
         ? {
-            prompt: `Reference definitions:\n@Image 1: Attached scene.\n${hero ? `${`[[${hero.id}]]`}: Hero.\n` : ''}\nShot 1 (0–5 s): ${hero ? `[[${hero.id}]]` : '@Image 1'} walks through @Image 1${walk ? ` matching [[${walk.id}]]` : ''}.`,
-            attachIds: [hero?.id, walk?.id].filter(Boolean),
+            shot: null,
+            edits: [{
+              original: payload.prompt,
+              replacement: `Reference definitions:\n@Image 1: Attached scene.\n${hero ? `${`[[${hero.id}]]`}: Hero.\n` : ''}\nShot 1 (0–5 s): ${hero ? `[[${hero.id}]]` : '@Image 1'} walks through @Image 1${walk ? ` matching [[${walk.id}]]` : ''}.`,
+            }],
           }
         : {
             prompt: `Subject: [[${hero?.id}]] in golden-hour lighting.`,
             attachIds: hero ? [hero.id] : [],
           }
-      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(responseJson) } }] })
+      const text = JSON.stringify(responseJson)
+      return Response.json(payload.mode === 'video'
+        ? { stop_reason: 'end_turn', content: [{ type: 'text', text }] }
+        : { choices: [{ finish_reason: 'stop', message: { content: text } }] })
     },
   })
 
@@ -328,9 +361,31 @@ test('independent prompt refiner structures prompts and auto-tags library assets
     assert.match(videoRefined.body.prompt, /@Image 2/)
     assert.doesNotMatch(videoRefined.body.prompt, /\[\[lib-/)
     assert.deepEqual(videoRefined.body.addedAssets, [
-      { type: 'image', url: 'https://cdn.example.com/hero.png', name: 'Hero Portrait', tag: '@Image 2' },
+      {
+        type: 'image',
+        url: 'https://cdn.example.com/hero.png',
+        name: 'Hero Portrait',
+        description: 'Young mechanic in an orange work jacket, warm rim light',
+        tag: '@Image 2',
+      },
     ])
     assert.equal(refinerCalls[0].remainingLimits.video, 0)
+    assert.equal(refinerCalls[0].libraryCandidates[0].description, 'Young mechanic in an orange work jacket, warm rim light')
+
+    const patchRes = await fetch(`${base}/assets`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: 'https://cdn.example.com/hero.png',
+        type: 'image',
+        name: 'Mara',
+        description: 'Lead mechanic wearing a bright orange jacket',
+      }),
+    })
+    const patched = await patchRes.json()
+    assert.equal(patchRes.status, 200, JSON.stringify(patched))
+    assert.equal(patched.asset.name, 'Mara')
+    assert.equal(patched.asset.description, 'Lead mechanic wearing a bright orange jacket')
 
     const imageRefined = await post('/refine-prompt', {
       mode: 'image',
@@ -342,7 +397,13 @@ test('independent prompt refiner structures prompts and auto-tags library assets
     assert.equal(imageRefined.status, 200, JSON.stringify(imageRefined.body))
     assert.equal(imageRefined.body.prompt, 'Subject: @Image 1 in golden-hour lighting.')
     assert.deepEqual(imageRefined.body.addedAssets, [
-      { type: 'image', url: 'https://cdn.example.com/hero.png', name: 'Hero Portrait', tag: '@Image 1' },
+      {
+        type: 'image',
+        url: 'https://cdn.example.com/hero.png',
+        name: 'Mara',
+        description: 'Lead mechanic wearing a bright orange jacket',
+        tag: '@Image 1',
+      },
     ])
   } finally {
     server.close()

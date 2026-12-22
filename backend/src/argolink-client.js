@@ -1,0 +1,257 @@
+export const defaultArgoLinkBaseUrl = 'https://argolink.io/v1'
+export const defaultTextModel = 'gpt-6.1-terra'
+export const completionEndpoint = `${defaultArgoLinkBaseUrl}/chat/completions`
+
+const supportedFormats = new Set(['auto', 'chat', 'responses', 'messages'])
+const modelEndpointCache = new Map()
+
+export function normalizeArgoLinkBaseUrl(value) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  return (raw || defaultArgoLinkBaseUrl).replace(/\/+$/, '')
+}
+
+export function normalizeApiFormat(value) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return supportedFormats.has(raw) ? raw : 'auto'
+}
+
+export function isGptReasoningModel(model) {
+  return /^gpt-[56](?:[.-]|$)/i.test(model || '')
+}
+
+export function resetArgoLinkEndpointCache() {
+  modelEndpointCache.clear()
+}
+
+function endpointFor(baseUrl, format) {
+  if (format === 'responses') return `${baseUrl}/responses`
+  if (format === 'messages') return `${baseUrl}/messages`
+  return `${baseUrl}/chat/completions`
+}
+
+function candidateFormats(baseUrl, model, apiFormat) {
+  const format = normalizeApiFormat(apiFormat)
+  if (format !== 'auto') return [format]
+
+  const cacheKey = `${baseUrl}::${model}`
+  const cached = modelEndpointCache.get(cacheKey)
+  const defaults = /^claude-/i.test(model || '')
+    ? ['messages', 'chat']
+    : ['chat', 'responses']
+
+  if (!cached) return defaults
+  return [cached, ...defaults.filter((item) => item !== cached)]
+}
+
+function splitSystemMessages(messages = []) {
+  const systemParts = []
+  const rest = []
+  for (const message of messages) {
+    if (!message || typeof message.content !== 'string') continue
+    if (message.role === 'system') systemParts.push(message.content)
+    else rest.push({ role: message.role === 'assistant' ? 'assistant' : 'user', content: message.content })
+  }
+  return { system: systemParts.join('\n\n'), messages: rest }
+}
+
+function mergeConsecutiveRoles(messages) {
+  const merged = []
+  for (const message of messages) {
+    const previous = merged.at(-1)
+    if (previous && previous.role === message.role) {
+      previous.content = `${previous.content}\n\n${message.content}`
+    } else {
+      merged.push({ ...message })
+    }
+  }
+  return merged
+}
+
+function buildPayload(format, { model, messages, maxTokens, responseFormat, reasoningEffort }) {
+  if (format === 'responses') {
+    const { system, messages: rest } = splitSystemMessages(messages)
+    const body = {
+      model,
+      input: rest.map(({ role, content }) => ({ role, content })),
+    }
+    if (system) body.instructions = system
+    if (maxTokens) body.max_output_tokens = maxTokens
+    if (responseFormat) body.text = { format: responseFormat }
+    if (reasoningEffort && isGptReasoningModel(model)) body.reasoning = { effort: reasoningEffort }
+    return body
+  }
+
+  if (format === 'messages') {
+    const { system, messages: rest } = splitSystemMessages(messages)
+    const body = {
+      model,
+      messages: mergeConsecutiveRoles(rest),
+      max_tokens: maxTokens || 4096,
+    }
+    if (system) body.system = system
+    return body
+  }
+
+  const body = { model, messages }
+  if (responseFormat) body.response_format = responseFormat
+  if (maxTokens) body.max_completion_tokens = maxTokens
+  if (reasoningEffort && isGptReasoningModel(model)) body.reasoning_effort = reasoningEffort
+  return body
+}
+
+function headersFor(format, apiKey) {
+  if (format === 'messages') {
+    return {
+      Authorization: `Bearer ${apiKey}`,
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'Content-Type': 'application/json',
+    }
+  }
+  return {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  }
+}
+
+function normalizeResponsesPayload(data) {
+  let content = typeof data?.output_text === 'string' ? data.output_text : ''
+  let refusal = null
+  if (Array.isArray(data?.output)) {
+    const textParts = []
+    for (const item of data.output) {
+      if (item?.type === 'message' && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part?.type === 'output_text' && typeof part.text === 'string') textParts.push(part.text)
+          if (part?.type === 'text' && typeof part.text === 'string') textParts.push(part.text)
+          if (part?.type === 'refusal' && typeof part.refusal === 'string') refusal = part.refusal
+        }
+      }
+    }
+    if (!content && textParts.length) content = textParts.join('')
+  }
+
+  let finishReason = 'stop'
+  if (data?.status === 'incomplete') {
+    finishReason = data?.incomplete_details?.reason === 'content_filter' ? 'content_filter' : 'length'
+  } else if (refusal) {
+    finishReason = 'content_filter'
+  } else if (data?.status && data.status !== 'completed') {
+    finishReason = data.status
+  }
+
+  const usage = data?.usage ? {
+    prompt_tokens: data.usage.input_tokens ?? data.usage.prompt_tokens,
+    completion_tokens: data.usage.output_tokens ?? data.usage.completion_tokens,
+    total_tokens: data.usage.total_tokens,
+    ...(data.usage.input_tokens_details ? { prompt_tokens_details: data.usage.input_tokens_details } : {}),
+    ...(data.usage.output_tokens_details ? { completion_tokens_details: data.usage.output_tokens_details } : {}),
+  } : undefined
+
+  return {
+    choices: [{ message: { content, refusal }, finish_reason: finishReason }],
+    ...(usage ? { usage } : {}),
+  }
+}
+
+function normalizeMessagesPayload(data) {
+  const parts = Array.isArray(data?.content) ? data.content : []
+  const content = parts
+    .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('')
+
+  let finishReason = 'stop'
+  if (data?.stop_reason === 'max_tokens') finishReason = 'length'
+  else if (data?.stop_reason === 'refusal') finishReason = 'content_filter'
+  else if (data?.stop_reason && data.stop_reason !== 'end_turn' && data.stop_reason !== 'stop_sequence') {
+    finishReason = data.stop_reason
+  }
+
+  const inputTokens = data?.usage?.input_tokens
+  const outputTokens = data?.usage?.output_tokens
+  const usage = data?.usage ? {
+    prompt_tokens: inputTokens,
+    completion_tokens: outputTokens,
+    total_tokens: Number.isFinite(inputTokens) && Number.isFinite(outputTokens) ? inputTokens + outputTokens : undefined,
+  } : undefined
+
+  return {
+    choices: [{ message: { content, refusal: finishReason === 'content_filter' ? 'Refused' : null }, finish_reason: finishReason }],
+    ...(usage ? { usage } : {}),
+  }
+}
+
+function makeJsonResponse(payload, sourceResponse) {
+  const headers = new Headers()
+  const requestId = sourceResponse.headers.get('x-client-request-id')
+  if (requestId) headers.set('x-client-request-id', requestId)
+  headers.set('content-type', 'application/json')
+  return new Response(JSON.stringify(payload), { status: sourceResponse.status, headers })
+}
+
+function looksLikeEndpointMismatch(status, errorText) {
+  if (status === 405) return true
+  if (status !== 404 && status !== 400 && status !== 422) return false
+  return /does not support this endpoint|use an endpoint listed|not supported on|use \/v1\/(responses|messages|chat\/completions)|invalid endpoint|unknown endpoint|unsupported endpoint|wrong endpoint|only available (?:on|via) (?:the )?(?:responses|messages|chat)|not a chat model|requires? (?:the )?(?:responses|messages)/i.test(errorText)
+}
+
+export async function callArgoLinkText({
+  apiKey,
+  model = defaultTextModel,
+  messages,
+  maxTokens,
+  responseFormat,
+  reasoningEffort,
+  signal,
+  fetchImpl = fetch,
+  baseUrl = process.env.ARGOLINK_BASE_URL,
+  apiFormat = process.env.ARGOLINK_API_FORMAT,
+}) {
+  const resolvedKey = typeof apiKey === 'string' ? apiKey.trim() : apiKey
+  const resolvedBaseUrl = normalizeArgoLinkBaseUrl(baseUrl)
+  const formats = candidateFormats(resolvedBaseUrl, model, apiFormat)
+  const cacheKey = `${resolvedBaseUrl}::${model}`
+
+  let firstErrorResponse = null
+  let lastResponse = null
+  for (let index = 0; index < formats.length; index++) {
+    const format = formats[index]
+    const url = endpointFor(resolvedBaseUrl, format)
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: headersFor(format, resolvedKey),
+      body: JSON.stringify(buildPayload(format, { model, messages, maxTokens, responseFormat, reasoningEffort })),
+    })
+
+    if (response.ok) {
+      modelEndpointCache.set(cacheKey, format)
+      if (format === 'chat') return response
+      const data = await response.json().catch(() => null)
+      const normalized = format === 'responses' ? normalizeResponsesPayload(data) : normalizeMessagesPayload(data)
+      return makeJsonResponse(normalized, response)
+    }
+
+    const canFallback = index < formats.length - 1
+    if (!canFallback) {
+      if (firstErrorResponse && (looksLikeEndpointMismatch(response.status, '') || response.status === 404 || response.status === 401 || response.status === 403)) {
+        return firstErrorResponse
+      }
+      return response
+    }
+
+    const errorText = await response.text().catch(() => '')
+    const headers = new Headers(response.headers)
+    if (!headers.has('content-type')) headers.set('content-type', 'application/json')
+    lastResponse = new Response(errorText, { status: response.status, headers })
+    if (!firstErrorResponse) firstErrorResponse = lastResponse.clone()
+
+    if (!looksLikeEndpointMismatch(response.status, errorText)) {
+      return lastResponse
+    }
+  }
+
+  return firstErrorResponse || lastResponse
+}

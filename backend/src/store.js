@@ -12,6 +12,7 @@ import { createStoryboardTableStore, storyboardTableSchema } from './storyboard-
 import { createStoryboardStore, storyboardSchema } from './storyboard-store.js'
 import { createVideoWorkspaceStore, videoWorkspaceSchema } from './video-workspace-store.js'
 import { baseVideoModel as defaultVideoModel } from './video-panels.js'
+import { defaultImageModel } from './asset-generation.js'
 import { defaultDirectorsHandbookId, defaultVisualHandbookId } from './handbooks.js'
 
 const userColumns = `
@@ -204,9 +205,18 @@ CREATE TABLE independent_uploads (
 CREATE INDEX independent_uploads_project ON independent_uploads(project_id, created_at);
 `))
 
+  migrate(db, 28, () => {
+    db.exec('ALTER TABLE projects ADD COLUMN base_image_model TEXT')
+    db.prepare('UPDATE projects SET base_image_model = ? WHERE base_image_model IS NULL').run(defaultImageModel.id)
+  })
+
+  migrate(db, 29, () => {
+    db.exec("ALTER TABLE independent_uploads ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+  })
+
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
-    p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel", p.video_aspect_ratio AS "videoAspectRatio",
+    p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel", p.base_image_model AS "baseImageModel", p.video_aspect_ratio AS "videoAspectRatio",
     p.visual_handbook_id AS "visualHandbookId", p.visual_handbook AS "visualHandbook",
     p.directors_handbook_id AS "directorsHandbookId", p.directors_handbook AS "directorsHandbook",
     p.created_at AS "createdAt", p.updated_at AS "updatedAt"
@@ -230,11 +240,11 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     ))
   `)
   const insertProject = db.prepare(`
-    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at, type)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, base_image_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at, type)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const updateProject = db.prepare(`
-    UPDATE projects SET title = ?, description = ?, format = ?, status = ?, visual_handbook_id = ?, visual_handbook = ?, directors_handbook_id = ?, directors_handbook = ?, updated_at = ?
+    UPDATE projects SET title = ?, description = ?, format = ?, status = ?, base_image_model = ?, visual_handbook_id = ?, visual_handbook = ?, directors_handbook_id = ?, directors_handbook = ?, updated_at = ?
     WHERE id = ?
   `)
   const listMembers = db.prepare(`
@@ -377,14 +387,14 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
     listProjects: (userId) => listProjects.all(userId, userId),
     getProject: (id, userId) => getProject.get(id, userId, userId),
-    createProject(userId, { title, description, format, status, type = 'video-production', baseVideoModel = defaultVideoModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+    createProject(userId, { title, description, format, status, type = 'video-production', baseVideoModel = defaultVideoModel.id, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      insertProject.run(id, userId, title, description, format, status, baseVideoModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, now, type)
+      insertProject.run(id, userId, title, description, format, status, baseVideoModel, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, now, type)
       return getProject.get(id, userId, userId)
     },
-    updateProject(id, userId, { title, description, format, status, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
-      updateProject.run(title, description, format, status, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString(), id)
+    updateProject(id, userId, { title, description, format, status, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+      updateProject.run(title, description, format, status, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString(), id)
       return getProject.get(id, userId, userId)
     },
     listMembers: (id) => listMembers.all(id),

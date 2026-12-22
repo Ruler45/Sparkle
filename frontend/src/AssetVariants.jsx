@@ -39,7 +39,12 @@ export default function AssetVariants() {
   const [draft, setDraft] = useState(null)
   const [modalAction, setModalAction] = useState('')
   const [selectedImageId, setSelectedImageId] = useState('')
-  const [imageOptions, setImageOptions] = useState(defaultImageOptions)
+  const [imageOptions, setImageOptions] = useState(() => ({
+    ...defaultImageOptions,
+    model: project.baseImageModel || defaultImageOptions.model,
+  }))
+  const imageModelsResource = useResource(user, '/image-options')
+  const imageModels = imageModelsResource.data?.models
   const [imagePreview, setImagePreview] = useState(null)
   const [busy, setBusy] = useState(false)
   const [startingGeneration, setStartingGeneration] = useState(false)
@@ -339,7 +344,7 @@ export default function AssetVariants() {
             <button className="icon-button" type="submit" aria-label="Search" title="Search"><Search size={18} /></button>
           </form>
           {project.canEdit && <>
-            <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} />
+            <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} models={imageModels} />
             <button className="button button-outline" type="button" disabled={!selectedVariants.length || startingGeneration} onClick={() => generate(selectedVariants)}>
               {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Batch generate
             </button>
@@ -432,7 +437,7 @@ export default function AssetVariants() {
                   {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
                 </button>
               </div>
-              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={busy || startingGeneration || Boolean(modalAction)} />
+              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={busy || startingGeneration || Boolean(modalAction)} models={imageModels} />
               {generationUsesBaseReference && !generationDialog.base.imageUrl && <p className="asset-images-empty">Generate or upload an image for the base asset before creating an image derivative.</p>}
               {generationUsesBaseReference
                 ? <label>Type<input value={types.find((item) => item.value === generationDialog.base.type)?.label ?? generationDialog.base.type} readOnly /></label>

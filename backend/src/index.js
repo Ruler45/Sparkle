@@ -17,18 +17,19 @@ if (!projectId) {
 // ID token verification uses the project ID and Google's public signing keys.
 const auth = getAuth(initializeApp({ projectId }))
 const store = await openPostgresStore()
+const textTransport = {
+  apiKey: process.env.ARGOLINK_API_KEY,
+  apiFormat: process.env.ARGOLINK_API_FORMAT?.trim() || undefined,
+  baseUrl: process.env.ARGOLINK_BASE_URL?.trim() || undefined,
+}
+const textConfig = { ...textTransport, model: process.env.ARGOLINK_MODEL?.trim() || undefined }
+
 const app = createApp({
   store,
   verifyIdToken: (token) => auth.verifyIdToken(token),
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
-  extractAssets: createArgoLinkAssetExtractor({
-    apiKey: process.env.ARGOLINK_API_KEY,
-    model: process.env.ARGOLINK_MODEL?.trim() || undefined,
-  }),
-  generateAssetPrompt: createArgoLinkPromptGenerator({
-    apiKey: process.env.ARGOLINK_API_KEY,
-    model: process.env.ARGOLINK_MODEL?.trim() || undefined,
-  }),
+  extractAssets: createArgoLinkAssetExtractor(textConfig),
+  generateAssetPrompt: createArgoLinkPromptGenerator(textConfig),
   generateAssetImage: createArgoLinkImageGenerator({
     apiKey: process.env.ARGOLINK_API_KEY,
     model: process.env.ARGOLINK_IMAGE_MODEL?.trim() || undefined,
@@ -41,23 +42,18 @@ const app = createApp({
     cloudApiKey: process.env.CLOUDINARY_API_KEY,
     cloudApiSecret: process.env.CLOUDINARY_API_SECRET,
   }),
-  productionAgent: createArgoLinkProductionAgent({
-    apiKey: process.env.ARGOLINK_API_KEY,
-    model: process.env.ARGOLINK_MODEL?.trim() || undefined,
-  }),
-  creativePlanner: createCreativePlanner({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
-  derivativeAnalyzer: createDerivativeAnalyzer({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
-  storyboardPlanner: createStoryboardPlanner({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
-  storyboardAuditor: createStoryboardAuditor({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
-  videoPromptPlanner: createVideoPromptPlanner({
-    apiKey: process.env.ARGOLINK_API_KEY,
-    model: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || process.env.ARGOLINK_MODEL?.trim() || undefined,
-  }),
+  productionAgent: createArgoLinkProductionAgent(textConfig),
+  creativePlanner: createCreativePlanner(textConfig),
+  derivativeAnalyzer: createDerivativeAnalyzer(textConfig),
+  storyboardPlanner: createStoryboardPlanner(textConfig),
+  storyboardAuditor: createStoryboardAuditor(textConfig),
+  videoPromptPlanner: createVideoPromptPlanner(textTransport),
   independentPromptRefiner: createIndependentPromptRefiner({
-    apiKey: process.env.ARGOLINK_API_KEY,
-    model: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || process.env.ARGOLINK_MODEL?.trim() || undefined,
+    ...textConfig,
+    // Preserve the model configured for Independent Studio's image prompt refinement.
+    model: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || textConfig.model,
   }),
-  scriptAssistant: createScriptAssistant({ apiKey: process.env.ARGOLINK_API_KEY, model: process.env.ARGOLINK_MODEL?.trim() || undefined }),
+  scriptAssistant: createScriptAssistant(textConfig),
   videoProvider: createArgoLinkVideoProvider({ apiKey: process.env.ARGOLINK_API_KEY }),
 })
 const port = Number(process.env.PORT || 3001)

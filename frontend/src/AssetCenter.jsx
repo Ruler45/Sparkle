@@ -66,7 +66,12 @@ export default function AssetCenter() {
   const [modalAction, setModalAction] = useState('')
   const [modalPrompt, setModalPrompt] = useState('')
   const [selectedImageId, setSelectedImageId] = useState('')
-  const [imageOptions, setImageOptions] = useState(defaultImageOptions)
+  const [imageOptions, setImageOptions] = useState(() => ({
+    ...defaultImageOptions,
+    model: project.baseImageModel || defaultImageOptions.model,
+  }))
+  const imageModelsResource = useResource(user, '/image-options')
+  const imageModels = imageModelsResource.data?.models
   const results = (assets.data ?? []).filter((asset) => (
     (!type || asset.type === type) &&
     (!status || (status === 'need-prompt' && !asset.prompt && !asset.imageUrl) ||
@@ -347,7 +352,7 @@ export default function AssetCenter() {
           </div>
           {project.canEdit && (
             <div className="asset-generation">
-              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} />
+              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} models={imageModels} />
               <button className="button button-outline" type="button" disabled={!promptEligible.length || startingGeneration}
                 title="Generate or replace prompts for selected assets" onClick={() => generate('prompt')}>
                 {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} aria-hidden="true" />} {selected.some((record) => record.prompt) ? 'Regenerate prompt' : 'Generate prompt'}
@@ -435,7 +440,7 @@ export default function AssetCenter() {
                             {modalAction === 'image' || generatingAssetIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
                           </button>
                         </div>
-                        <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={Boolean(modalAction) || startingGeneration} />
+                        <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={Boolean(modalAction) || startingGeneration} models={imageModels} />
                         <label>Type<select name="type" required defaultValue={asset.type}>
                           {assetTypes.map((item) => <option value={item.value} key={item.value}>{item.name}</option>)}
                         </select></label>

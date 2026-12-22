@@ -2,13 +2,13 @@ import cors from 'cors'
 import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
-import { AssetGenerationError, imageGenerationOptions } from './asset-generation.js'
+import { AssetGenerationError, defaultImageModel, imageGenerationOptions } from './asset-generation.js'
 import { getAssetImageViews } from './asset-image-views.js'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
-import { baseVideoModel } from './video-panels.js'
+import { baseVideoModel, videoModels } from './video-panels.js'
 import {
   defaultDirectorsHandbookId,
   defaultVisualHandbookId,
@@ -52,6 +52,10 @@ function readProject(body = {}, previous = {}, catalog = mergeHandbooks()) {
   const visualHandbook = body.visualHandbook === undefined ? (previous.visualHandbook ?? '') : body.visualHandbook
   const directorsHandbookId = body.directorsHandbookId === undefined ? (previous.directorsHandbookId ?? defaultDirectorsHandbookId) : body.directorsHandbookId
   const directorsHandbook = body.directorsHandbook === undefined ? (previous.directorsHandbook ?? '') : body.directorsHandbook
+  const baseImageModel = body.baseImageModel === undefined ? (previous.baseImageModel ?? defaultImageModel.id) : body.baseImageModel
+  if (typeof baseImageModel !== 'string' || !imageGenerationOptions.models.some((item) => item.id === baseImageModel)) {
+    throw new HttpError(400, 'Choose a valid default image generation model.')
+  }
 
   if (typeof title !== 'string' || !title.trim() || title.trim().length > 120) {
     throw new HttpError(400, 'Enter a project name between 1 and 120 characters.')
@@ -80,6 +84,7 @@ function readProject(body = {}, previous = {}, catalog = mergeHandbooks()) {
     format,
     status,
     type,
+    baseImageModel,
     visualHandbookId,
     visualHandbook: visualHandbook.trim(),
     directorsHandbookId,
@@ -248,7 +253,8 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
 
   app.get('/api/me', (req, res) => res.json(req.user))
   app.get('/api/handbooks', async (_req, res) => res.json(await handbookCatalog()))
-  app.get('/api/image-options', (_req, res) => res.json(imageGenerationOptions))
+  app.get('/api/image-options', (_req, res) => res.json({ ...imageGenerationOptions, defaultModel: defaultImageModel.id }))
+  app.get('/api/video-options', (_req, res) => res.json({ models: videoModels, defaultModel: baseVideoModel.id }))
 
   app.use('/api', (req, res, next) => {
     if (!workspaceRoles.has(req.user.role)) {
@@ -263,8 +269,14 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.post('/api/projects', json, async (req, res) => {
-    if (req.body?.baseVideoModel != null && req.body.baseVideoModel !== baseVideoModel.id) throw new HttpError(400, 'Projects currently use Seedance 2.0 as their base video model.')
-    const project = await store.createProject(req.user.id, readProject(req.body, {}, await handbookCatalog()))
+    const requestedVideoModel = req.body?.baseVideoModel === undefined ? baseVideoModel.id : req.body.baseVideoModel
+    if (typeof requestedVideoModel !== 'string' || !videoModels.some((item) => item.id === requestedVideoModel)) {
+      throw new HttpError(400, 'Choose a valid default video generation model.')
+    }
+    const project = await store.createProject(req.user.id, {
+      ...readProject(req.body, {}, await handbookCatalog()),
+      baseVideoModel: requestedVideoModel,
+    })
     res.status(201).json(withAccess(project, req.user))
   })
 
@@ -415,7 +427,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           const project = await store.getProject(job.projectId, job.userId)
           const catalog = await handbookCatalog()
           const visualHandbook = resolveVisualHandbook(project ?? {}, catalog.visualHandbooks)
-          const generated = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset, visualHandbook, ...(job.imageOptions ?? {}) })
+          const jobOptions = job.imageOptions ?? {}
+          const resolvedOptions = {
+            ...jobOptions,
+            model: jobOptions.model || project?.baseImageModel || defaultImageModel.id,
+          }
+          const generated = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset, visualHandbook, ...resolvedOptions })
           const images = Array.isArray(generated) ? generated : [generated]
           for (const image of images) {
             const updated = await store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
@@ -1057,19 +1074,24 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.post('/api/projects/:projectId/independent-images', requireEditor, agentJson, async (req, res) => {
     if (req.project.type !== 'independent') throw new HttpError(404, 'Independent project not found.')
     if (!generateAssetImage) throw new HttpError(503, 'Configure image generation on the backend.')
-    const { prompt, reference } = req.body ?? {}
+    const { prompt, reference, model: requestedModel } = req.body ?? {}
     if (reference !== undefined) {
       const url = typeof reference === 'string' ? URL.parse(reference) : null
       if (url?.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'Choose a valid image reference.')
     }
+    if (requestedModel !== undefined && (typeof requestedModel !== 'string' || !imageGenerationOptions.models.some((item) => item.id === requestedModel))) {
+      throw new HttpError(400, 'Choose a valid image generation model.')
+    }
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 12000) throw new HttpError(400, 'Enter an image prompt.')
     const id = randomUUID()
+    const model = requestedModel || req.project.baseImageModel || defaultImageModel.id
     const generated = await generateAssetImage({ id, projectId: req.project.id, type: 'scene', name: 'Generated image', description: '', prompt: prompt.trim() }, { key: 'independent' }, {
       baseAsset: reference ? { imageUrl: reference } : null,
+      model,
     })
     const asset = await store.createAsset(req.project.id, req.user.id, { name: 'Independent generated image', type: 'scene', description: '', prompt: prompt.trim() })
     await store.saveAssetImageView(req.project.id, asset.id, asset.prompt, { key: 'reference-sheet', label: 'Reference' }, generated)
-    res.status(201).json({ image: { id: asset.id, imageUrl: generated.imageUrl, prompt: asset.prompt, createdAt: asset.createdAt } })
+    res.status(201).json({ image: { id: asset.id, imageUrl: generated.imageUrl, prompt: asset.prompt, model, createdAt: asset.createdAt } })
   })
 
   app.locals.videoWorker = registerVideoWorkspace(app, {

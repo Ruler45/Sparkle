@@ -111,13 +111,21 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       store.listIndependentUploads(projectId), store.listIndependentSources(projectId), store.listAssets(projectId),
     ])
     const library = new Map()
-    function add(type, url, name, createdAt, source) {
+    function add(type, url, name, createdAt, source, description = '') {
       if (!url || library.has(url)) return
-      library.set(url, { type, url, name, createdAt, source })
+      library.set(url, { type, url, name, description: description || '', createdAt, source })
     }
+    for (const item of uploads) add(item.type, item.url, item.name, item.createdAt, 'upload', item.description)
     for (const image of images) {
       const generated = image.name === 'Independent generated image'
-      add('image', image.imageUrl, generated ? image.prompt : image.name, image.createdAt, generated ? 'generated' : 'upload')
+      add(
+        'image',
+        image.imageUrl,
+        generated ? image.prompt : image.name,
+        image.createdAt,
+        generated ? 'generated' : 'upload',
+        generated ? image.prompt : (image.description || image.prompt || ''),
+      )
     }
     const records = takes.map((take) => {
       let settings = {}
@@ -127,12 +135,11 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       }
       return { ...take, settings }
     })
-    for (const { videoUrl, settings, createdAt } of records) add('video', videoUrl, settings.prompt || 'Generated video', createdAt, 'generated')
-    for (const item of uploads) add(item.type, item.url, item.name, item.createdAt, 'upload')
+    for (const { videoUrl, settings, createdAt } of records) add('video', videoUrl, settings.prompt || 'Generated video', createdAt, 'generated', settings.prompt || '')
     for (const { settings, createdAt } of records) {
       for (const type of Object.keys(uploadTypes)) {
         for (const url of settings[`${type}Urls`] ?? []) {
-          add(type, url, URL.parse(url)?.pathname.split('/').at(-1) || type, createdAt, 'upload')
+          add(type, url, URL.parse(url)?.pathname.split('/').at(-1) || type, createdAt, 'upload', '')
         }
       }
     }
@@ -153,6 +160,25 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     res.json(await listIndependentLibrary(req.project.id))
   })
 
+  app.patch(`${independentRoute}/assets`, requireIndependent, requireEditor, agentJson, async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : ''
+    const parsedUrl = rawUrl && rawUrl.length <= 4096 ? URL.parse(rawUrl) : null
+    if (parsedUrl?.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+      throw new VideoWorkspaceError(400, 'Provide a valid HTTPS asset URL.')
+    }
+    const type = Object.hasOwn(uploadTypes, req.body?.type) ? req.body.type : 'image'
+    const name = typeof req.body?.name === 'string' ? req.body.name.replaceAll('\0', '').trim().slice(0, 255) : ''
+    const description = typeof req.body?.description === 'string' ? req.body.description.replaceAll('\0', '').trim().slice(0, 2000) : ''
+    if (!name) throw new VideoWorkspaceError(400, 'Enter an asset name.')
+    let updated = await store.updateIndependentUploadMeta?.(req.project.id, parsedUrl.href, { name, description })
+    if (!updated) {
+      const createdAt = new Date().toISOString()
+      await store.saveIndependentUpload({ id: randomUUID(), projectId: req.project.id, type, name, description, url: parsedUrl.href, createdAt })
+      updated = { type, url: parsedUrl.href, name, description, createdAt, source: 'upload' }
+    }
+    res.json({ asset: { type: updated.type ?? type, url: updated.url ?? parsedUrl.href, name: updated.name, description: updated.description ?? '', createdAt: updated.createdAt, source: 'upload' } })
+  })
+
   function independentLimits(model) {
     return {
       image: model.maxImages === null ? null : (model.maxImages ?? 0),
@@ -166,8 +192,10 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const mode = req.body?.mode === 'image' ? 'image' : 'video'
     const selected = mode === 'video' ? readModel(req.body?.model) : null
     const maxPromptLength = selected ? (selected.maxPromptLength ?? maxVideoPrompt) : maxVideoPrompt
-    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : ''
     const instructions = typeof req.body?.instructions === 'string' ? req.body.instructions.trim() : ''
+    const draftPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt : ''
+    const editing = mode === 'video' && Boolean(draftPrompt.trim() && instructions)
+    const prompt = editing ? draftPrompt : draftPrompt.trim()
     if (prompt.length > maxPromptLength) {
       throw new VideoWorkspaceError(400, `The prompt must be ${maxPromptLength.toLocaleString()} characters or fewer.`)
     }
@@ -187,28 +215,33 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const attached = { image: [], video: [], audio: [] }
     const attachedUrls = new Set()
     const attachedReferences = []
+    const autoTagLibrary = req.body?.autoTagLibrary !== false
+    const library = await listIndependentLibrary(req.project.id)
+    const libraryByUrl = new Map(library.map((item) => [item.url, item]))
     for (const type of Object.keys(typeLabels)) {
       const list = Array.isArray(rawRefs[type]) ? rawRefs[type] : []
       for (const item of list) {
         const url = typeof item?.url === 'string' ? item.url : ''
         if (!url || attachedUrls.has(url)) continue
+        const saved = libraryByUrl.get(url)
         const index = attached[type].length + 1
-        const name = typeof item?.name === 'string' ? item.name.trim().slice(0, 200) : type
-        attached[type].push({ url, name })
+        const name = (typeof item?.name === 'string' && item.name.trim() ? item.name.trim() : (saved?.name || type)).slice(0, 200)
+        const description = (typeof item?.description === 'string' && item.description.trim()
+          ? item.description.trim()
+          : (saved?.description || '')).slice(0, 800)
+        attached[type].push({ url, name, description })
         attachedUrls.add(url)
-        attachedReferences.push({ tag: `@${typeLabels[type]} ${index}`, type, name })
+        attachedReferences.push({ tag: `@${typeLabels[type]} ${index}`, type, name, description })
       }
     }
     const remainingLimits = Object.fromEntries(Object.entries(limits).map(([type, limit]) => [
       type,
       limit === null ? null : Math.max(0, limit - attached[type].length),
     ]))
-    const autoTagLibrary = req.body?.autoTagLibrary !== false
     const hasOpenSlot = Object.values(remainingLimits).some((remaining) => remaining === null || remaining > 0)
     const candidatesById = new Map()
     const libraryCandidates = []
     if (autoTagLibrary && hasOpenSlot) {
-      const library = await listIndependentLibrary(req.project.id)
       const eligible = library
         .filter((item) => {
           if (!item.url || attachedUrls.has(item.url)) return false
@@ -220,9 +253,17 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       for (const [index, item] of eligible.entries()) {
         const id = `lib-${index + 1}`
         candidatesById.set(id, item)
-        libraryCandidates.push({ id, type: item.type, name: (item.name || item.type).slice(0, 160) })
+        libraryCandidates.push({
+          id,
+          type: item.type,
+          name: (item.name || item.type).slice(0, 160),
+          description: (item.description || '').slice(0, 400),
+        })
       }
     }
+
+    const catalog = store.listHandbooks ? mergeHandbooks(await store.listHandbooks()) : null
+    const visualHandbook = resolveVisualHandbook(req.project, catalog?.visualHandbooks)
 
     const duration = mode === 'video' && Number.isInteger(req.body?.duration)
       ? Math.max(selected.minSeconds, Math.min(selected.maxSeconds, req.body.duration))
@@ -242,12 +283,16 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       generateAudio,
       prompt,
       refinementInstructions: instructions,
+      visualHandbook,
       attachedReferences,
       libraryCandidates,
       remainingLimits,
     })
 
-    const usedTokenIds = [...result.prompt.matchAll(/\[\[(lib-\d+)\]\]/gi)].map((match) => match[1].toLowerCase())
+    const libraryToken = /\[\[(lib-\d+)\]\]/gi
+    const originalTokens = new Set(editing ? [...prompt.matchAll(libraryToken)].map((match) => match[1].toLowerCase()) : [])
+    const usedTokenIds = [...result.prompt.matchAll(libraryToken)]
+      .map((match) => match[1].toLowerCase()).filter((id) => !originalTokens.has(id))
     const requestedIds = [...new Set([...usedTokenIds, ...(result.attachIds ?? []).map((id) => id.toLowerCase())])]
     const counts = { image: attached.image.length, video: attached.video.length, audio: attached.audio.length }
     const assignedTags = new Map()
@@ -260,11 +305,18 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       counts[item.type] += 1
       const tag = `@${typeLabels[item.type]} ${counts[item.type]}`
       assignedTags.set(id, tag)
-      addedAssets.push({ type: item.type, url: item.url, name: item.name || item.type, tag })
+      addedAssets.push({ type: item.type, url: item.url, name: item.name || item.type, description: item.description || '', tag })
     }
-    let refinedPrompt = result.prompt.replace(/\[\[(lib-\d+)\]\]/gi, (_match, rawId) => assignedTags.get(rawId.toLowerCase()) ?? '')
-    refinedPrompt = refinedPrompt.replace(/[ \t]{2,}/g, ' ').replace(/ +\n/g, '\n').trim()
-    if (refinedPrompt.length > maxPromptLength) refinedPrompt = refinedPrompt.slice(0, maxPromptLength).trim()
+    let refinedPrompt = result.prompt.replace(libraryToken, (match, rawId) => {
+      const id = rawId.toLowerCase()
+      return originalTokens.has(id) ? match : (assignedTags.get(id) ?? '')
+    })
+    if (editing) {
+      if (refinedPrompt.length > maxPromptLength) throw new VideoWorkspaceError(502, 'The edit exceeds this video model’s prompt limit. Shorten the requested change.')
+    } else {
+      refinedPrompt = refinedPrompt.replace(/[ \t]{2,}/g, ' ').replace(/ +\n/g, '\n').trim()
+      if (refinedPrompt.length > maxPromptLength) refinedPrompt = refinedPrompt.slice(0, maxPromptLength).trim()
+    }
     res.json({ prompt: refinedPrompt, addedAssets })
   })
 
@@ -282,9 +334,10 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     try {
       const contentType = req.get('Content-Type').replace('audio/x-wav', 'audio/wav')
       const name = typeof req.query.name === 'string' ? req.query.name.replaceAll('\0', '').trim().slice(0, 255) : ''
+      const description = typeof req.query.description === 'string' ? req.query.description.replaceAll('\0', '').trim().slice(0, 2000) : ''
       const url = await videoProvider.uploadReference({ model: model.id, type, contentType, bytes: req.body })
-      await store.saveIndependentUpload({ id: randomUUID(), projectId: req.project.id, type, name: name || type, url, createdAt: new Date().toISOString() })
-      res.status(201).json({ url })
+      await store.saveIndependentUpload({ id: randomUUID(), projectId: req.project.id, type, name: name || type, description, url, createdAt: new Date().toISOString() })
+      res.status(201).json({ url, name: name || type, description })
     } catch (error) {
       if (!(error instanceof VideoGenerationError)) throw error
       throw new VideoWorkspaceError(502, error.message)
@@ -394,13 +447,13 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const addedAssetIds = body.addedAssetIds === undefined ? draft.addedAssetIds : readIds(body.addedAssetIds, assetIds).filter((id) => !panel.assetIds.includes(id))
     const excludedAssetIds = body.excludedAssetIds === undefined ? draft.excludedAssetIds : readIds(body.excludedAssetIds, new Set([...panel.assetIds, ...addedAssetIds]))
     const values = { ...draft, addedAssetIds, excludedAssetIds: excludedAssetIds.filter((id) => panel.assetIds.includes(id) || addedAssetIds.includes(id)) }
+    if (body.renderModel !== undefined) values.renderModel = readModel(body.renderModel).id
+    const { renderModel } = renderSettings(model, panel, values)
     if (body.prompt !== undefined) {
-      values.prompt = readText(body.prompt, 'The prompt', maxVideoPrompt)
+      values.prompt = readText(body.prompt, 'The prompt', Math.max(maxVideoPrompt, renderModel.maxPromptLength ?? 0))
       const { signature } = panelReferences(panel, values, assets)
       values.promptSignature = signature
     }
-    if (body.renderModel !== undefined) values.renderModel = readModel(body.renderModel).id
-    const { renderModel } = renderSettings(model, panel, values)
     if (body.renderDuration !== undefined) {
       const seconds = body.renderDuration
       if (seconds !== null && (!Number.isInteger(seconds) || seconds < renderModel.minSeconds || seconds > renderModel.maxSeconds)) {
