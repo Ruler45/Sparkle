@@ -90,7 +90,7 @@ function panelDraftData(model, panel, draft, assets) {
   }
 }
 
-export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, videoProvider }) {
+export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider }) {
   const route = '/api/projects/:projectId/production-agent/scripts/:scriptId/video-workspace'
   const worker = startVideoTakeWorker(store, videoProvider)
 
@@ -106,12 +106,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     next()
   }
 
-  app.get(independentRoute, requireIndependent, async (req, res) => {
-    res.json({ models: videoModels, aspectRatios, canGenerate: Boolean(worker), takes: await store.listIndependentVideoTakes(req.project.id) })
-  })
-
-  app.get(`${independentRoute}/assets`, requireIndependent, async (req, res) => {
-    const projectId = req.project.id
+  async function listIndependentLibrary(projectId) {
     const [uploads, takes, images] = await Promise.all([
       store.listIndependentUploads(projectId), store.listIndependentSources(projectId), store.listAssets(projectId),
     ])
@@ -141,7 +136,21 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         }
       }
     }
-    res.json([...library.values()])
+    return [...library.values()]
+  }
+
+  app.get(independentRoute, requireIndependent, async (req, res) => {
+    res.json({
+      models: videoModels,
+      aspectRatios,
+      canGenerate: Boolean(worker),
+      canRefinePrompt: Boolean(independentPromptRefiner),
+      takes: await store.listIndependentVideoTakes(req.project.id),
+    })
+  })
+
+  app.get(`${independentRoute}/assets`, requireIndependent, async (req, res) => {
+    res.json(await listIndependentLibrary(req.project.id))
   })
 
   function independentLimits(model) {
@@ -151,6 +160,113 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       audio: model.maxAudios ?? 0,
     }
   }
+
+  app.post(`${independentRoute}/refine-prompt`, requireIndependent, requireEditor, agentJson, async (req, res) => {
+    if (!independentPromptRefiner) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to refine prompts.')
+    const mode = req.body?.mode === 'image' ? 'image' : 'video'
+    const selected = mode === 'video' ? readModel(req.body?.model) : null
+    const maxPromptLength = selected ? (selected.maxPromptLength ?? maxVideoPrompt) : maxVideoPrompt
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : ''
+    const instructions = typeof req.body?.instructions === 'string' ? req.body.instructions.trim() : ''
+    if (prompt.length > maxPromptLength) {
+      throw new VideoWorkspaceError(400, `The prompt must be ${maxPromptLength.toLocaleString()} characters or fewer.`)
+    }
+    if (instructions.length > 4000) {
+      throw new VideoWorkspaceError(400, 'Use 4,000 characters or fewer for refinement instructions.')
+    }
+    if (!prompt && !instructions) {
+      throw new VideoWorkspaceError(400, 'Enter a prompt or refinement instructions.')
+    }
+    const rawRefs = req.body?.references && typeof req.body.references === 'object' && !Array.isArray(req.body.references)
+      ? req.body.references
+      : {}
+    const typeLabels = { image: 'Image', video: 'Video', audio: 'Audio' }
+    const limits = mode === 'image'
+      ? { image: 1, video: 0, audio: 0 }
+      : independentLimits(selected)
+    const attached = { image: [], video: [], audio: [] }
+    const attachedUrls = new Set()
+    const attachedReferences = []
+    for (const type of Object.keys(typeLabels)) {
+      const list = Array.isArray(rawRefs[type]) ? rawRefs[type] : []
+      for (const item of list) {
+        const url = typeof item?.url === 'string' ? item.url : ''
+        if (!url || attachedUrls.has(url)) continue
+        const index = attached[type].length + 1
+        const name = typeof item?.name === 'string' ? item.name.trim().slice(0, 200) : type
+        attached[type].push({ url, name })
+        attachedUrls.add(url)
+        attachedReferences.push({ tag: `@${typeLabels[type]} ${index}`, type, name })
+      }
+    }
+    const remainingLimits = Object.fromEntries(Object.entries(limits).map(([type, limit]) => [
+      type,
+      limit === null ? null : Math.max(0, limit - attached[type].length),
+    ]))
+    const autoTagLibrary = req.body?.autoTagLibrary !== false
+    const hasOpenSlot = Object.values(remainingLimits).some((remaining) => remaining === null || remaining > 0)
+    const candidatesById = new Map()
+    const libraryCandidates = []
+    if (autoTagLibrary && hasOpenSlot) {
+      const library = await listIndependentLibrary(req.project.id)
+      const eligible = library
+        .filter((item) => {
+          if (!item.url || attachedUrls.has(item.url)) return false
+          const rem = remainingLimits[item.type]
+          return rem === null || rem > 0
+        })
+        .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
+        .slice(0, 60)
+      for (const [index, item] of eligible.entries()) {
+        const id = `lib-${index + 1}`
+        candidatesById.set(id, item)
+        libraryCandidates.push({ id, type: item.type, name: (item.name || item.type).slice(0, 160) })
+      }
+    }
+
+    const duration = mode === 'video' && Number.isInteger(req.body?.duration)
+      ? Math.max(selected.minSeconds, Math.min(selected.maxSeconds, req.body.duration))
+      : (selected?.minSeconds ?? null)
+    const aspectRatio = aspectRatios.includes(req.body?.aspectRatio) ? req.body.aspectRatio : aspectRatios[0]
+    const resolution = selected && selected.resolutions.includes(req.body?.resolution) ? req.body.resolution : (selected?.resolutions[0] ?? null)
+    const generateAudio = mode === 'video' ? Boolean(selected.audioRequired || req.body?.generateAudio) : false
+
+    const result = await independentPromptRefiner({
+      mode,
+      modelId: selected?.id ?? 'image',
+      modelName: selected?.name ?? 'Image generation',
+      maxPromptLength,
+      duration,
+      resolution,
+      aspectRatio,
+      generateAudio,
+      prompt,
+      refinementInstructions: instructions,
+      attachedReferences,
+      libraryCandidates,
+      remainingLimits,
+    })
+
+    const usedTokenIds = [...result.prompt.matchAll(/\[\[(lib-\d+)\]\]/gi)].map((match) => match[1].toLowerCase())
+    const requestedIds = [...new Set([...usedTokenIds, ...(result.attachIds ?? []).map((id) => id.toLowerCase())])]
+    const counts = { image: attached.image.length, video: attached.video.length, audio: attached.audio.length }
+    const assignedTags = new Map()
+    const addedAssets = []
+    for (const id of requestedIds) {
+      const item = candidatesById.get(id)
+      if (!item || assignedTags.has(id)) continue
+      const limit = limits[item.type]
+      if (limit !== null && counts[item.type] >= limit) continue
+      counts[item.type] += 1
+      const tag = `@${typeLabels[item.type]} ${counts[item.type]}`
+      assignedTags.set(id, tag)
+      addedAssets.push({ type: item.type, url: item.url, name: item.name || item.type, tag })
+    }
+    let refinedPrompt = result.prompt.replace(/\[\[(lib-\d+)\]\]/gi, (_match, rawId) => assignedTags.get(rawId.toLowerCase()) ?? '')
+    refinedPrompt = refinedPrompt.replace(/[ \t]{2,}/g, ' ').replace(/ +\n/g, '\n').trim()
+    if (refinedPrompt.length > maxPromptLength) refinedPrompt = refinedPrompt.slice(0, maxPromptLength).trim()
+    res.json({ prompt: refinedPrompt, addedAssets })
+  })
 
   app.post(`${independentRoute}/references/:type`, requireIndependent, requireEditor, (req, res, next) => {
     const format = Object.hasOwn(uploadTypes, req.params.type) ? uploadTypes[req.params.type] : null

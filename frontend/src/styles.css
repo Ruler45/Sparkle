@@ -1108,6 +1108,14 @@ body:has(.independent-studio) { min-width: 0; overflow: hidden; }
   display: flex; align-items: center; justify-content: space-between;
   color: var(--muted); font-size: .72rem; font-weight: 650; margin-bottom: 4px;
 }
+.independent-prompt-toolbar-actions { display: flex; align-items: center; gap: 4px; }
+.independent-prompt-toolbar .independent-refine-trigger {
+  min-height: 26px; padding: 0 9px; gap: 5px; font-size: .72rem; font-weight: 650;
+  border-color: #4f4030; background: #26201a; color: #f4d09a;
+}
+.independent-prompt-toolbar .independent-refine-trigger:not(:disabled):hover {
+  border-color: #8a6842; background: #332920; color: #fff0d2;
+}
 .independent-prompt-toolbar .independent-expand-prompt { width: 28px; height: 28px; }
 .independent-prompt-editor {
   display: block; width: 100%; height: clamp(100px, 19dvh, 170px);
@@ -1222,6 +1230,34 @@ body:has(.independent-studio) { min-width: 0; overflow: hidden; }
 .expanded-prompt-tags { display: flex; flex-wrap: wrap; gap: 6px; max-height: 96px; overflow: auto; margin-top: 12px; }
 .expanded-prompt-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 .expanded-prompt-footer span { color: var(--muted); font-size: .78rem; }
+
+.dialog.independent-refine-dialog { width: min(620px, calc(100vw - 32px)); }
+.refine-prompt-form { display: grid; gap: 14px; }
+.refine-current-prompt {
+  display: grid; gap: 6px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 9px; background: #121214;
+}
+.refine-section-label { font-size: .72rem; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.refine-current-prompt p {
+  font-size: .84rem; line-height: 1.5; color: #e5e2e6;
+  max-height: 96px; overflow-y: auto; scrollbar-width: thin;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.refine-current-prompt p.is-empty { color: var(--muted); font-style: italic; }
+.refine-instructions-field { display: grid; gap: 6px; font-size: .86rem; font-weight: 650; }
+.refine-instructions-field textarea {
+  display: block; width: 100%; resize: vertical; min-height: 112px; max-height: 40dvh;
+  padding: 11px 12px; border: 1px solid #4a454c; border-radius: 9px;
+  background: #212024; color: #f5f2ea; font: inherit; font-weight: 400; line-height: 1.55;
+}
+.refine-instructions-field textarea:focus-visible { border-color: #8a6842; outline: 1px solid var(--accent); outline-offset: 0; }
+.refine-autotag-option {
+  display: flex; align-items: flex-start; gap: 10px;
+  font-size: .84rem; font-weight: 600; color: #e8e2da; cursor: pointer;
+}
+.refine-autotag-option input { margin: 3px 0 0; accent-color: var(--accent); flex: none; }
+.refine-autotag-option span { display: grid; gap: 2px; }
+.refine-autotag-option small { font-size: .76rem; font-weight: 400; color: var(--muted); }
 
 /* Asset library modal */
 .dialog.studio-library {

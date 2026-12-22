@@ -180,7 +180,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, videoProvider, scriptAssistant }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -1073,7 +1073,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.locals.videoWorker = registerVideoWorkspace(app, {
-    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, videoProvider,
+    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider,
   })
 
   app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/jobs/active', (req, res) => {

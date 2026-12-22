@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createApp } from '../src/app.js'
 import { openStore } from '../src/store.js'
 import { baseVideoModel, groupVideoShots } from '../src/video-panels.js'
-import { createArgoLinkVideoProvider, createVideoPromptPlanner } from '../src/video-generation.js'
+import { createArgoLinkVideoProvider, createIndependentPromptRefiner, createVideoPromptPlanner } from '../src/video-generation.js'
 import { ProductionAgentError } from '../src/production-agent.js'
 
 test('video panels preserve order and split an overlong shot without exceeding the project model limit', () => {
@@ -236,4 +236,117 @@ test('the video prompt planner reports the final gateway failure with its reques
   })
   await assert.rejects(planner({}), /temporarily unavailable \(HTTP 502\).*ArgoLink request ID gateway-3/)
   assert.equal(attempts, 3)
+})
+
+test('independent prompt refiner structures prompts and auto-tags library assets safely', async () => {
+  const refinerCalls = []
+  const store = openStore(':memory:')
+  store.upsertUser('owner', 'owner@example.com', 'Owner')
+  store.setRole('owner', 'admin')
+  const project = store.createProject('owner', { title: 'Studio', format: 'Short film', description: '', type: 'independent', status: 'Development' })
+  store.saveIndependentUpload({
+    id: 'u1',
+    projectId: project.id,
+    type: 'image',
+    name: 'Hero Portrait',
+    url: 'https://cdn.example.com/hero.png',
+    createdAt: '2026-12-22T01:00:00.000Z',
+  })
+  store.saveIndependentUpload({
+    id: 'u2',
+    projectId: project.id,
+    type: 'video',
+    name: 'Walk Reference',
+    url: 'https://cdn.example.com/walk.mp4',
+    createdAt: '2026-12-22T02:00:00.000Z',
+  })
+  const refiner = createIndependentPromptRefiner({
+    apiKey: 'test',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body)
+      const payload = JSON.parse(body.messages[1].content)
+      refinerCalls.push(payload)
+      const hero = payload.libraryCandidates.find((item) => item.name === 'Hero Portrait')
+      const walk = payload.libraryCandidates.find((item) => item.name === 'Walk Reference')
+      const responseJson = payload.mode === 'video'
+        ? {
+            prompt: `Reference definitions:\n@Image 1: Attached scene.\n${hero ? `${`[[${hero.id}]]`}: Hero.\n` : ''}\nShot 1 (0–5 s): ${hero ? `[[${hero.id}]]` : '@Image 1'} walks through @Image 1${walk ? ` matching [[${walk.id}]]` : ''}.`,
+            attachIds: [hero?.id, walk?.id].filter(Boolean),
+          }
+        : {
+            prompt: `Subject: [[${hero?.id}]] in golden-hour lighting.`,
+            attachIds: hero ? [hero.id] : [],
+          }
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(responseJson) } }] })
+    },
+  })
+
+  const app = createApp({
+    store,
+    verifyIdToken: async (token) => ({
+      uid: token,
+      email: `${token}@example.com`,
+      name: token,
+      email_verified: true,
+      firebase: { sign_in_provider: 'google.com' },
+    }),
+    independentPromptRefiner: refiner,
+  })
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const base = `http://127.0.0.1:${server.address().port}/api/projects/${project.id}/independent-videos`
+  const post = async (route, body) => {
+    const res = await fetch(`${base}${route}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, body: await res.json() }
+  }
+  try {
+    const metaRes = await fetch(base, { headers: { Authorization: 'Bearer owner' } })
+    const meta = await metaRes.json()
+    assert.equal(metaRes.status, 200, JSON.stringify(meta))
+    assert.equal(meta.canRefinePrompt, true)
+
+    const empty = await post('/refine-prompt', { mode: 'video', model: 'happywan', prompt: '  ', instructions: '  ' })
+    assert.equal(empty.status, 400)
+
+    const videoRefined = await post('/refine-prompt', {
+      mode: 'video',
+      model: 'seedance-2.0',
+      duration: 5,
+      resolution: '720p',
+      aspectRatio: '16:9',
+      generateAudio: true,
+      prompt: 'Hero walks through the scene',
+      instructions: 'Structure as a timed shot and tag matching assets',
+      autoTagLibrary: true,
+      references: { image: [{ url: 'https://cdn.example.com/scene.png', name: 'Scene' }], video: [], audio: [] },
+    })
+    assert.equal(videoRefined.status, 200, JSON.stringify(videoRefined.body))
+    assert.match(videoRefined.body.prompt, /@Image 2/)
+    assert.doesNotMatch(videoRefined.body.prompt, /\[\[lib-/)
+    assert.deepEqual(videoRefined.body.addedAssets, [
+      { type: 'image', url: 'https://cdn.example.com/hero.png', name: 'Hero Portrait', tag: '@Image 2' },
+    ])
+    assert.equal(refinerCalls[0].remainingLimits.video, 0)
+
+    const imageRefined = await post('/refine-prompt', {
+      mode: 'image',
+      prompt: 'portrait',
+      instructions: 'Make it cinematic',
+      autoTagLibrary: true,
+      references: { image: [], video: [], audio: [] },
+    })
+    assert.equal(imageRefined.status, 200, JSON.stringify(imageRefined.body))
+    assert.equal(imageRefined.body.prompt, 'Subject: @Image 1 in golden-hour lighting.')
+    assert.deepEqual(imageRefined.body.addedAssets, [
+      { type: 'image', url: 'https://cdn.example.com/hero.png', name: 'Hero Portrait', tag: '@Image 1' },
+    ])
+  } finally {
+    server.close()
+    await once(server, 'close')
+    store.close()
+  }
 })

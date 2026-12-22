@@ -2,6 +2,7 @@ import { AudioLines, Check, Copy, Film, Image, Link2, LoaderCircle, Maximize2, P
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, Navigate, useOutletContext } from 'react-router-dom'
+import { toast } from 'sonner'
 import { Modal } from './Modal'
 import { StudioLibrary } from './StudioLibrary'
 import { api } from './auth'
@@ -57,6 +58,7 @@ function IndependentVideoStudio() {
   const [mode, setMode] = useState('video')
   const [prompt, setPrompt] = useState('')
   const [promptExpanded, setPromptExpanded] = useState(false)
+  const [refineOpen, setRefineOpen] = useState(false)
   const promptInput = useRef(null)
   const promptSelection = useRef(null)
   const caretAfterUpdate = useRef(null)
@@ -184,6 +186,29 @@ function IndependentVideoStudio() {
     })
   }, [limits])
   const closeExpandedPrompt = useCallback(() => setPromptExpanded(false), [])
+  const closeRefine = useCallback(() => setRefineOpen(false), [])
+  const applyRefinedPrompt = useCallback((nextPrompt, addedAssets = []) => {
+    promptSelection.current = null
+    setShowTags(false)
+    setPrompt(nextPrompt)
+    if (addedAssets.length) {
+      setReferences((current) => {
+        const next = { ...current }
+        for (const asset of addedAssets) {
+          if (!next[asset.type] || next[asset.type].some(({ url }) => url === asset.url)) continue
+          if (next[asset.type].length >= limits[asset.type]) continue
+          next[asset.type] = [...next[asset.type], { url: asset.url, name: asset.name }]
+        }
+        return next
+      })
+    }
+    setRefineOpen(false)
+    toast.success(
+      addedAssets.length
+        ? `Prompt refined · ${addedAssets.length} asset${addedAssets.length === 1 ? '' : 's'} tagged`
+        : 'Prompt refined',
+    )
+  }, [limits])
 
   if (!data) return <Feedback resource={resource} />
 
@@ -354,6 +379,22 @@ function IndependentVideoStudio() {
     <div className="app-title"><div><h1>Independent studio</h1><p>{project.title}</p></div></div>
     {promptExpanded && <ExpandedPrompt value={prompt} onChange={setPrompt} tags={tags}
       maxLength={model.maxPromptLength ?? 12000} close={closeExpandedPrompt} />}
+    {refineOpen && <RefinePromptModal
+      user={user}
+      route={route}
+      mode={mode}
+      model={model}
+      duration={duration}
+      resolution={resolution}
+      aspectRatio={ratio}
+      generateAudio={Boolean(model.audioRequired || audio)}
+      prompt={prompt}
+      references={references}
+      attachedCount={tags.length}
+      canRefine={data.canRefinePrompt !== false}
+      close={closeRefine}
+      apply={applyRefinedPrompt}
+    />}
     <StudioLibrary open={libraryOpen} library={library} project={project} references={references} mode={mode}
       modelName={model.name} limits={limits} canUpload={!mediaFull && !mediaDisabled && Boolean(acceptedForModel)}
       attach={attachLibraryItems} close={closeLibrary} upload={openUploadFromLibrary} />
@@ -434,10 +475,22 @@ function IndependentVideoStudio() {
         <div className="video-reference-prompt">
           <div className="independent-prompt-toolbar">
             <span>Prompt</span>
-            <button type="button" className="icon-button independent-expand-prompt" aria-label="Expand prompt" title="Expand prompt"
-              onClick={() => { setShowTags(false); promptSelection.current = null; setPromptExpanded(true) }}>
-              <Maximize2 size={15} aria-hidden="true" />
-            </button>
+            <div className="independent-prompt-toolbar-actions">
+              <button
+                type="button"
+                className="button button-outline compact independent-refine-trigger"
+                disabled={busy || Boolean(uploading) || data.canRefinePrompt === false}
+                title={data.canRefinePrompt === false ? 'Configure ArgoLink to refine prompts' : 'Refine and structure prompt'}
+                onClick={() => { setShowTags(false); setRefineOpen(true) }}
+              >
+                <Sparkles size={13} aria-hidden="true" />
+                <span>Refine</span>
+              </button>
+              <button type="button" className="icon-button independent-expand-prompt" aria-label="Expand prompt" title="Expand prompt"
+                onClick={() => { setShowTags(false); promptSelection.current = null; setPromptExpanded(true) }}>
+                <Maximize2 size={15} aria-hidden="true" />
+              </button>
+            </div>
           </div>
           <div className="independent-prompt-editor" aria-label="Prompt" role="textbox" aria-multiline="true" aria-required="true"
             ref={promptInput} contentEditable="plaintext-only" suppressContentEditableWarning
@@ -546,6 +599,101 @@ function ExpandedPrompt({ value, onChange, tags, maxLength, close }) {
     <div className="expanded-prompt-footer"><span>{value.length.toLocaleString()} / {maxLength.toLocaleString()}</span>
       <button type="button" className="button button-primary" onClick={close}>Done</button>
     </div>
+  </Modal>
+}
+
+function RefinePromptModal({
+  user, route, mode, model, duration, resolution, aspectRatio, generateAudio,
+  prompt, references, attachedCount, canRefine, close, apply,
+}) {
+  const [instructions, setInstructions] = useState('')
+  const [autoTagLibrary, setAutoTagLibrary] = useState(true)
+  const [refining, setRefining] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event) {
+    event.preventDefault()
+    if (!canRefine) {
+      setError('Configure ArgoLink on the backend to refine prompts.')
+      return
+    }
+    if (!prompt.trim() && !instructions.trim()) {
+      setError('Enter refinement instructions or add a draft prompt first.')
+      return
+    }
+    setRefining(true)
+    setError('')
+    try {
+      const response = await api(user, `${route}/refine-prompt`, {
+        method: 'POST',
+        body: {
+          mode,
+          model: model.id,
+          duration,
+          resolution,
+          aspectRatio,
+          generateAudio,
+          prompt,
+          instructions,
+          autoTagLibrary,
+          references: Object.fromEntries(
+            Object.entries(references).map(([type, items]) => [type, items.map(({ url, name }) => ({ url, name }))]),
+          ),
+        },
+      })
+      apply(response.prompt, response.addedAssets ?? [])
+    } catch (failure) {
+      setError(failure.message)
+      setRefining(false)
+    }
+  }
+
+  return <Modal title="Refine prompt" className="independent-refine-dialog" busy={refining} close={close}>
+    <form className="refine-prompt-form" onSubmit={submit}>
+      <div className="refine-current-prompt">
+        <span className="refine-section-label">Current prompt</span>
+        <p className={prompt.trim() ? '' : 'is-empty'}>
+          {prompt.trim() || 'No draft prompt yet — your instructions will generate a structured prompt.'}
+        </p>
+      </div>
+      <label className="refine-instructions-field">
+        <span>How should this prompt be refined?</span>
+        <textarea
+          data-initial-focus
+          rows={5}
+          maxLength={4000}
+          value={instructions}
+          disabled={refining}
+          onChange={(event) => setInstructions(event.target.value)}
+          placeholder={mode === 'image'
+            ? 'e.g. Make it more cinematic, specify composition, golden-hour lighting, and tag my character reference…'
+            : 'e.g. Structure into timed shots, add smooth dolly camera moves, crisp lighting, and tag matching assets…'}
+        />
+      </label>
+      <label className="refine-autotag-option">
+        <input
+          type="checkbox"
+          checked={autoTagLibrary}
+          disabled={refining}
+          onChange={(event) => setAutoTagLibrary(event.target.checked)}
+        />
+        <span>
+          Auto-tag matching assets from project library
+          <small>
+            {attachedCount
+              ? `${attachedCount} attached asset${attachedCount === 1 ? '' : 's'} will also be tagged automatically.`
+              : `Respects ${mode === 'image' ? 'image generation' : model.name} reference limits.`}
+          </small>
+        </span>
+      </label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-actions">
+        <button type="button" className="button button-outline" disabled={refining} onClick={close}>Cancel</button>
+        <button type="submit" className="button button-primary" disabled={refining || !canRefine || (!prompt.trim() && !instructions.trim())}>
+          {refining ? <><LoaderCircle className="asset-spinner" size={16} aria-hidden="true" /> Refining…</> : <><Sparkles size={16} aria-hidden="true" /> Refine prompt</>}
+        </button>
+      </div>
+    </form>
   </Modal>
 }
 
