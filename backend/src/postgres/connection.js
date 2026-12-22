@@ -21,5 +21,9 @@ export async function createPostgresPool(env = process.env) {
     connectionString,
     ...(connectionString ? {} : { host, port: env.PGPORT ? Number(env.PGPORT) : 5432, user: env.PGUSER, database: env.PGDATABASE, password: env.PGPASSWORD }),
     ssl,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+    query_timeout: 30_000,
+    statement_timeout: 30_000,
   })
 }

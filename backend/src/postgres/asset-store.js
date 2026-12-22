@@ -25,11 +25,26 @@ export function createPostgresAssetStore(pool) {
       throw error
     } finally { client.release() }
   }
+  function formatAsset(asset, images) {
+    const required = getAssetImageViews(asset.type)
+    return { ...asset, images, imageGenerationComplete: required.length > 0 && required.every(({ key: view }) => images.some(({ viewKey }) => viewKey === view)) }
+  }
   async function hydrate(client, asset) {
     if (!asset) return asset
     const images = (await client.query(`SELECT ${imageFields} FROM project_asset_images WHERE asset_id=$1 ORDER BY created_at DESC,id DESC`, [asset.id])).rows
-    const required = getAssetImageViews(asset.type)
-    return { ...asset, images, imageGenerationComplete: required.length > 0 && required.every(({ key: view }) => images.some(({ viewKey }) => viewKey === view)) }
+    return formatAsset(asset, images)
+  }
+  async function hydrateMany(client, assets) {
+    if (!assets.length) return []
+    const ids = assets.map(({ id }) => id)
+    const rows = (await client.query(`SELECT ${imageFields} FROM project_asset_images WHERE asset_id = ANY($1::text[]) ORDER BY created_at DESC,id DESC`, [ids])).rows
+    const byAsset = new Map()
+    for (const row of rows) {
+      const list = byAsset.get(row.assetId)
+      if (list) list.push(row)
+      else byAsset.set(row.assetId, [row])
+    }
+    return assets.map((asset) => formatAsset(asset, byAsset.get(asset.id) ?? []))
   }
   const get = (client, projectId, id) => one(client, `SELECT ${fields} FROM project_assets WHERE project_id=$1 AND id=$2`, [projectId, id])
   const list = async (client, projectId, variants = false) => (await client.query(`SELECT ${fields} FROM project_assets WHERE project_id=$1 AND
@@ -76,13 +91,13 @@ export function createPostgresAssetStore(pool) {
     })
   }
   return {
-    listAssets: async (projectId) => Promise.all((await list(pool, projectId)).map((asset) => hydrate(pool, asset))),
-    listAssetVariants: async (projectId) => Promise.all((await list(pool, projectId, true)).map((asset) => hydrate(pool, asset))),
+    listAssets: async (projectId) => hydrateMany(pool, await list(pool, projectId)),
+    listAssetVariants: async (projectId) => hydrateMany(pool, await list(pool, projectId, true)),
     getAsset: async (projectId, id) => hydrate(pool, await get(pool, projectId, id)),
     listScriptAssets: async (projectId, scriptId) => {
       const assets = (await pool.query(`SELECT ${linkedFields} FROM project_script_assets sa JOIN project_assets a ON a.id=sa.asset_id
         WHERE a.project_id=$1 AND sa.script_id=$2 ORDER BY a.asset_type,lower(a.name),a.id`, [projectId, scriptId])).rows
-      return Promise.all(assets.map((asset) => hydrate(pool, asset)))
+      return hydrateMany(pool, assets)
     },
     createAsset: (projectId, userId, draft) => create(pool, projectId, userId, draft),
     createAssetVariant: (projectId, userId, baseId, draft) => variant(pool, projectId, userId, baseId, draft),
@@ -127,10 +142,10 @@ export function createPostgresAssetStore(pool) {
       return { status:'saved', created, updated, skipped:drafts.length-created-updated }
     }),
     listProductionVariants: async (projectId, scriptId) => {
-      const result = await pool.query(`SELECT a.* FROM production_script_variants v JOIN project_assets a ON a.id=v.variant_id
+      const result = await pool.query(`SELECT ${linkedFields} FROM production_script_variants v JOIN project_assets a ON a.id=v.variant_id
         JOIN project_scripts s ON s.id=v.script_id WHERE s.project_id=$1 AND a.project_id=$1 AND s.id=$2
         ORDER BY v.created_at,v.variant_id`, [projectId,scriptId])
-      return Promise.all(result.rows.map(async ({ id }) => hydrate(pool, await get(pool, projectId, id))))
+      return hydrateMany(pool, result.rows)
     },
     saveDerivativeAnalysis: (projectId, userId, scriptId, items) => tx(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 2))', [projectId])

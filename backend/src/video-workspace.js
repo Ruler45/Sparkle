@@ -124,8 +124,15 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       const generated = image.name === 'Independent generated image'
       add('image', image.imageUrl, generated ? image.prompt : image.name, image.createdAt, generated ? 'generated' : 'upload')
     }
-    const records = takes.map((take) => ({ ...take, settings: JSON.parse(take.settings) }))
-    for (const { videoUrl, settings, createdAt } of records) add('video', videoUrl, settings.prompt, createdAt, 'generated')
+    const records = takes.map((take) => {
+      let settings = {}
+      if (take.settings && typeof take.settings === 'object') settings = take.settings
+      else if (typeof take.settings === 'string') {
+        try { settings = JSON.parse(take.settings) ?? {} } catch { settings = {} }
+      }
+      return { ...take, settings }
+    })
+    for (const { videoUrl, settings, createdAt } of records) add('video', videoUrl, settings.prompt || 'Generated video', createdAt, 'generated')
     for (const item of uploads) add(item.type, item.url, item.name, item.createdAt, 'upload')
     for (const { settings, createdAt } of records) {
       for (const type of Object.keys(uploadTypes)) {
@@ -137,6 +144,14 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     res.json([...library.values()])
   })
 
+  function independentLimits(model) {
+    return {
+      image: model.maxImages === null ? null : (model.maxImages ?? 0),
+      video: model.maxVideos ?? 0,
+      audio: model.maxAudios ?? 0,
+    }
+  }
+
   app.post(`${independentRoute}/references/:type`, requireIndependent, requireEditor, (req, res, next) => {
     const format = Object.hasOwn(uploadTypes, req.params.type) ? uploadTypes[req.params.type] : null
     if (!format?.types.includes(req.get('Content-Type'))) throw new VideoWorkspaceError(415, 'Choose a supported reference file format.')
@@ -144,11 +159,12 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   }, async (req, res) => {
     if (!videoProvider?.uploadReference) throw new VideoWorkspaceError(503, 'Reference uploads are unavailable.')
     const model = readModel(req.query.model)
-    if (!model.maxVideos) throw new VideoWorkspaceError(400, 'Choose HappyWan or HappyWan Prime for media references.')
+    const type = req.params.type
+    const limit = independentLimits(model)[type]
+    if (limit === 0) throw new VideoWorkspaceError(400, `${model.name} does not support ${type} references.`)
     if (!Buffer.isBuffer(req.body) || !req.body.length) throw new VideoWorkspaceError(400, 'Choose a reference file.')
     try {
       const contentType = req.get('Content-Type').replace('audio/x-wav', 'audio/wav')
-      const type = req.params.type
       const name = typeof req.query.name === 'string' ? req.query.name.replaceAll('\0', '').trim().slice(0, 255) : ''
       const url = await videoProvider.uploadReference({ model: model.id, type, contentType, bytes: req.body })
       await store.saveIndependentUpload({ id: randomUUID(), projectId: req.project.id, type, name: name || type, url, createdAt: new Date().toISOString() })
@@ -175,16 +191,21 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     if (!references || typeof references !== 'object' || Array.isArray(references)) {
       throw new VideoWorkspaceError(400, 'Provide references by media type.')
     }
-    const limits = { image: selected.maxVideos ? selected.maxImages : 0, video: selected.maxVideos ?? 0, audio: selected.maxAudios ?? 0 }
+    const limits = independentLimits(selected)
     const urls = {}
     for (const [type, limit] of Object.entries(limits)) {
       const values = references[type] === undefined ? [] : references[type]
-      if (!Array.isArray(values) || values.length > limit) throw new VideoWorkspaceError(400, `Choose up to ${limit} ${type} references for ${selected.name}.`)
+      if (!Array.isArray(values) || (limit !== null && values.length > limit)) {
+        throw new VideoWorkspaceError(400, limit === 0 ? `${selected.name} does not support ${type} references.` : `Choose up to ${limit} ${type} references for ${selected.name}.`)
+      }
       urls[type] = values.map((value) => {
         const url = typeof value === 'string' && value.length <= 4096 ? URL.parse(value) : null
         if (url?.protocol !== 'https:' || url.username || url.password) throw new VideoWorkspaceError(400, 'Use a public HTTPS link for each reference.')
         return url.href
       })
+    }
+    if (!availableResolutions(selected, urls.image.length).includes(resolution)) {
+      throw new VideoWorkspaceError(400, 'Choose a supported resolution for the selected model and references.')
     }
     for (const [, type, number, alternateType, alternateNumber] of prompt.matchAll(/@(image|video|audio)\s*(\d+)\b|<(image|video|audio)\s*(\d+)\s*>/gi)) {
       const mediaType = (type ?? alternateType).toLowerCase()

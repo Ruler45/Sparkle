@@ -66,18 +66,39 @@ export function useAuth() {
 
 export async function api(user, route, options = {}) {
   const base = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '')
+  const method = options.method || 'GET'
+  const timeoutMs = options.timeout ?? (method === 'GET' ? 30_000 : 0)
   const body = options.file ?? (options.body ? JSON.stringify(options.body) : undefined)
   async function request(token) {
-    return fetch(`${base}/api${route}`, {
-      method: options.method || 'GET',
-      signal: options.signal,
-      keepalive: options.keepalive && !options.file && (!body || new TextEncoder().encode(body).length <= 60_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(options.file ? { 'Content-Type': options.contentType || options.file.type } : options.body ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body,
-    })
+    const controller = timeoutMs > 0 ? new AbortController() : null
+    let timedOut = false
+    const onAbort = () => controller?.abort(options.signal?.reason)
+    if (controller && options.signal) {
+      if (options.signal.aborted) onAbort()
+      else options.signal.addEventListener('abort', onAbort, { once: true })
+    }
+    const timer = controller ? setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs) : null
+    try {
+      return await fetch(`${base}/api${route}`, {
+        method,
+        signal: controller ? controller.signal : options.signal,
+        keepalive: options.keepalive && !options.file && (!body || new TextEncoder().encode(body).length <= 60_000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(options.file ? { 'Content-Type': options.contentType || options.file.type } : options.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body,
+      })
+    } catch (error) {
+      if (timedOut) throw Object.assign(new Error('The request timed out. Check your connection and try again.'), { name: 'TimeoutError' })
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (controller && options.signal) options.signal.removeEventListener('abort', onAbort)
+    }
   }
 
   let response
@@ -97,6 +118,7 @@ export async function api(user, route, options = {}) {
     }
   } catch (error) {
     if (error.name === 'AbortError') throw error
+    if (error.name === 'TimeoutError') throw error
     if (error.message?.includes('Google session')) throw error
     throw new Error('Could not reach the Sparkle API. Check your connection and try again.')
   }
