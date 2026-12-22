@@ -57,7 +57,8 @@ export function groupVideoShots(storyboard, model) {
 
 export function panelReferences(panel, draft, assets) {
   const catalog = new Map(assets.map((asset) => [asset.id, asset]))
-  const ids = new Set([...panel.assetIds, ...draft.addedAssetIds])
+  const removed = new Set(draft.removedAssetIds ?? [])
+  const ids = new Set([...panel.assetIds.filter((id) => !removed.has(id)), ...draft.addedAssetIds])
   const excluded = new Set(draft.excludedAssetIds)
   const images = new Map()
   const references = [...ids].map((id) => {

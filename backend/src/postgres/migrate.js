@@ -14,6 +14,7 @@ const migrations = [
   { version: 7, file: new URL('./migrations/007_independent_uploads.sql', import.meta.url) },
   { version: 8, file: new URL('./migrations/008_project_base_image_model.sql', import.meta.url) },
   { version: 9, file: new URL('./migrations/009_independent_upload_description.sql', import.meta.url) },
+  { version: 10, file: new URL('./migrations/010_video_panel_removed_assets.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

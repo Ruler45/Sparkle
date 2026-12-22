@@ -214,6 +214,10 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     db.exec("ALTER TABLE independent_uploads ADD COLUMN description TEXT NOT NULL DEFAULT ''")
   })
 
+  migrate(db, 30, () => {
+    db.exec("ALTER TABLE production_video_panels ADD COLUMN removed_asset_ids TEXT NOT NULL DEFAULT '[]'")
+  })
+
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
     p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel", p.base_image_model AS "baseImageModel", p.video_aspect_ratio AS "videoAspectRatio",

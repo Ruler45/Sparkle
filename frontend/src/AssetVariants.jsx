@@ -443,47 +443,52 @@ export default function AssetVariants() {
             <button className={`button ${deleting ? 'button-danger' : 'button-primary'}`} type="submit" disabled={busy}>{busy ? 'Saving…' : deleting ? 'Delete variants' : adding ? 'Add variant' : 'Save changes'}</button></div>
         </form>
       </Modal>}
-      {generationDialog && draft && <Modal title={`Image Generation — ${draft.name || generationDialog.base.name}`} busy={busy} close={() => setGenerationDialog(null)} className="asset-dialog asset-generation-dialog">
+      {generationDialog && draft && <Modal title={`Image Generation — ${draft.name || generationDialog.base.name}`} busy={busy} close={() => setGenerationDialog(null)} className="asset-generation-dialog">
         <form className="project-form" onSubmit={submitGeneratedVariant}>
           <div className="asset-edit-layout">
             <div className="asset-edit-fields">
-              <label>Name<input required maxLength={120} value={draft.name} placeholder="Enter asset name" onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} data-initial-focus /></label>
-              <label>Description<textarea required rows={4} maxLength={4000} value={draft.description} placeholder="Describe the asset's visible appearance and condition." onChange={(event) => setDraft((value) => ({ ...value, description: event.target.value }))} /></label>
-              <label>Prompt <span className="optional">(optional)</span><textarea rows={8} maxLength={8000} value={draft.prompt} onChange={(event) => setDraft((value) => ({ ...value, prompt: event.target.value }))} placeholder="Describe the derivative asset you want to create." />
+              <div className="asset-name-type-row">
+                <label>Name<input required maxLength={120} value={draft.name} placeholder="Enter asset name" onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} data-initial-focus /></label>
+                {generationUsesBaseReference
+                  ? <label>Type<input value={types.find((item) => item.value === generationDialog.base.type)?.label ?? generationDialog.base.type} readOnly /></label>
+                  : <label>Type<select required value={draft.type} onChange={(event) => setDraft((value) => ({ ...value, type: event.target.value }))}>{types.slice(1).map((item) => <option key={item.value} value={item.value}>{item.label.replace(/s$/, '')}</option>)}</select></label>}
+              </div>
+              <label>Description<textarea required rows={2} maxLength={4000} value={draft.description} placeholder="Describe the asset's visible appearance and condition." onChange={(event) => setDraft((value) => ({ ...value, description: event.target.value }))} /></label>
+              <label className="asset-prompt-label">Prompt <span className="optional">(optional)</span><textarea rows={6} maxLength={8000} value={draft.prompt} onChange={(event) => setDraft((value) => ({ ...value, prompt: event.target.value }))} placeholder="Describe the derivative asset you want to create." />
                 {modalAsset && generatingPrompts.has(modalAsset.id) && <span className="asset-modal-generation-status" role="status"><LoaderCircle className="asset-spinner" size={14} /> Generating prompt in background…</span>}
                 {modalAsset && generatingImages.has(modalAsset.id) && <span className="asset-modal-generation-status" role="status"><LoaderCircle className="asset-spinner" size={14} /> Generating image in background…</span>}
               </label>
               <div className="asset-modal-generation-actions" aria-label="Prompt and image generation">
-                <button className="button button-outline" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingPrompts.has(modalAsset.id)) || !draft.description.trim()} onClick={() => runVariantGeneration('prompt', 'regenerate')}>
-                  {modalAction === 'regenerate' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Prompt regenerate
-                </button>
                 <button className="button button-outline" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingPrompts.has(modalAsset.id)) || !draft.prompt.trim()} onClick={() => runVariantGeneration('prompt', 'refine')}>
-                  {modalAction === 'refine' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Prompt refine
+                  {modalAction === 'refine' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />} Refine
+                </button>
+                <button className="button button-outline" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingPrompts.has(modalAsset.id)) || !draft.description.trim()} onClick={() => runVariantGeneration('prompt', 'regenerate')}>
+                  {modalAction === 'regenerate' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />} Regenerate
                 </button>
                 <button className="button button-primary" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingImages.has(modalAsset.id)) || !draft.prompt.trim() || (generationUsesBaseReference && !generationDialog.base.imageUrl)} onClick={() => runVariantGeneration('image')}>
-                  {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
+                  {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={14} /> : <ImageIcon size={14} />} Generate image
                 </button>
               </div>
               <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={busy || startingGeneration || Boolean(modalAction)} models={imageModels} />
-              {generationUsesBaseReference && !generationDialog.base.imageUrl && <p className="asset-images-empty">Generate or upload an image for the base asset before creating an image derivative.</p>}
-              {generationUsesBaseReference
-                ? <label>Type<input value={types.find((item) => item.value === generationDialog.base.type)?.label ?? generationDialog.base.type} readOnly /></label>
-                : <label>Type<select required value={draft.type} onChange={(event) => setDraft((value) => ({ ...value, type: event.target.value }))}>{types.slice(1).map((item) => <option key={item.value} value={item.value}>{item.label.replace(/s$/, '')}</option>)}</select></label>}
+              {generationUsesBaseReference && !generationDialog.base.imageUrl && <p className="vw-notice is-warn">Generate or upload an image for the base asset before creating an image derivative.</p>}
             </div>
             <section className="asset-image-options" aria-labelledby="variant-image-options-title">
               <div className="asset-image-options-heading">
-                <div><h3 id="variant-image-options-title">Generated images</h3><p>Choose the image to use for this asset.</p></div>
+                <div>
+                  <h3 id="variant-image-options-title">Generated images {modalAsset?.images?.length ? <span className="asset-studio-count">{modalAsset.images.length}</span> : null}</h3>
+                  <p>Choose the image to use for this asset.</p>
+                </div>
                 <label className={`asset-upload-tile${modalAction === 'upload' ? ' is-busy' : ''}`}>
                   <input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy || Boolean(modalAction)} onChange={uploadVariantImage} />
-                  {modalAction === 'upload' ? <LoaderCircle className="asset-spinner" size={20} /> : <Plus size={22} />}
-                  <span>{modalAction === 'upload' ? 'Uploading…' : 'Upload image'}</span>
+                  {modalAction === 'upload' ? <LoaderCircle className="asset-spinner" size={14} /> : <Plus size={14} />}
+                  <span>{modalAction === 'upload' ? 'Uploading…' : 'Upload'}</span>
                 </label>
               </div>
               {generationUsesBaseReference && <div className="variant-base-reference">
-                {generationDialog.base.imageUrl ? <img src={generationDialog.base.imageUrl} alt={`${generationDialog.base.name} base reference`} /> : <span className="variant-preview variant-preview-empty"><ImageIcon size={22} /></span>}
+                {generationDialog.base.imageUrl ? <img src={generationDialog.base.imageUrl} alt={`${generationDialog.base.name} base reference`} /> : <span className="variant-preview variant-preview-empty"><ImageIcon size={18} /></span>}
                 <span><strong>{generationDialog.base.name}</strong><small>Base asset reference</small></span>
               </div>}
-              {modalAsset?.images?.length ? <div className="asset-image-options-grid">
+              {modalAsset?.images?.length ? <div className={`asset-image-options-grid${modalAsset.images.length === 1 ? ' is-single' : ''}`}>
                 {modalAsset.images.map((image) => <button key={image.id} type="button" className={`asset-image-option${selectedImageId === image.id ? ' is-selected' : ''}`} aria-pressed={selectedImageId === image.id} onClick={() => setSelectedImageId(image.id)}>
                   <img src={image.imageUrl} alt="" /><span>{image.viewLabel}{image.isSelected ? ' · In use' : ''}</span>
                 </button>)}

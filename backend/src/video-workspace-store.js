@@ -36,8 +36,8 @@ export const videoWorkspaceSchema = `
 `
 
 const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_asset_ids AS "excludedAssetIds",
-  prompt_signature AS "promptSignature", render_model AS "renderModel", render_duration AS "renderDuration",
-  render_resolution AS resolution, render_audio AS "generateAudio", revision`
+  removed_asset_ids AS "removedAssetIds", prompt_signature AS "promptSignature", render_model AS "renderModel",
+  render_duration AS "renderDuration", render_resolution AS resolution, render_audio AS "generateAudio", revision`
 const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
   video_url AS "videoUrl", progress, error, is_selected AS "isSelected", created_at AS "createdAt",
   COALESCE(json_extract(settings, '$.resolution'), '720p') AS resolution,
@@ -45,12 +45,18 @@ const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, d
   COALESCE(json_extract(settings, '$.generateAudio'), 1) AS "generateAudio"`
 
 export const emptyVideoPanel = {
-  prompt: '', addedAssetIds: [], excludedAssetIds: [], promptSignature: '', renderModel: null,
+  prompt: '', addedAssetIds: [], excludedAssetIds: [], removedAssetIds: [], promptSignature: '', renderModel: null,
   renderDuration: null, resolution: '720p', generateAudio: true, revision: 0,
 }
 
 function readPanel(row) {
-  return { ...row, addedAssetIds: JSON.parse(row.addedAssetIds), excludedAssetIds: JSON.parse(row.excludedAssetIds), generateAudio: !!row.generateAudio }
+  return {
+    ...row,
+    addedAssetIds: JSON.parse(row.addedAssetIds),
+    excludedAssetIds: JSON.parse(row.excludedAssetIds),
+    removedAssetIds: JSON.parse(row.removedAssetIds ?? '[]'),
+    generateAudio: !!row.generateAudio,
+  }
 }
 
 function readTake(row) {
@@ -61,10 +67,10 @@ export function createVideoWorkspaceStore(db) {
   const getPanel = db.prepare(`SELECT ${panelFields} FROM production_video_panels WHERE script_id = ? AND model = ? AND id = ?`)
   const listPanels = db.prepare(`SELECT ${panelFields} FROM production_video_panels WHERE script_id = ? AND model = ?`)
   const insertPanel = db.prepare(`INSERT INTO production_video_panels
-    (id, script_id, model, prompt, added_asset_ids, excluded_asset_ids, prompt_signature, render_model, render_duration, render_resolution, render_audio, revision)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT (id) DO NOTHING`)
+    (id, script_id, model, prompt, added_asset_ids, excluded_asset_ids, removed_asset_ids, prompt_signature, render_model, render_duration, render_resolution, render_audio, revision)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT (id) DO NOTHING`)
   const updatePanel = db.prepare(`UPDATE production_video_panels
-    SET prompt = ?, added_asset_ids = ?, excluded_asset_ids = ?, prompt_signature = ?, render_model = ?,
+    SET prompt = ?, added_asset_ids = ?, excluded_asset_ids = ?, removed_asset_ids = ?, prompt_signature = ?, render_model = ?,
       render_duration = ?, render_resolution = ?, render_audio = ?, revision = revision + 1
     WHERE script_id = ? AND model = ? AND id = ? AND revision = ?`)
   const listTakes = db.prepare(`SELECT ${takeFields} FROM production_video_takes WHERE project_id = ? AND script_id = ?
@@ -97,7 +103,8 @@ export function createVideoWorkspaceStore(db) {
     saveVideoPanel(scriptId, modelId, panelId, values, expectedRevision) {
       const fields = [
         values.prompt, JSON.stringify(values.addedAssetIds), JSON.stringify(values.excludedAssetIds),
-        values.promptSignature, values.renderModel, values.renderDuration, values.resolution, Number(values.generateAudio),
+        JSON.stringify(values.removedAssetIds ?? []), values.promptSignature, values.renderModel,
+        values.renderDuration, values.resolution, Number(values.generateAudio),
       ]
       const result = expectedRevision
         ? updatePanel.run(...fields, scriptId, modelId, panelId, expectedRevision)

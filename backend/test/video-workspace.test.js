@@ -139,6 +139,12 @@ test('Video Workspace saves references and prompts and switches the take model w
     revision: ready.revision, renderModel: 'seedance-2.5', renderDuration: 12, resolution: '1080p', generateAudio: false,
   })
   assert.equal(switched.status, 200)
+  const noop = await request(panelUrl, 'PUT', {
+    revision: switched.body.revision, prompt: switched.body.prompt, renderModel: 'seedance-2.5',
+    renderDuration: 12, resolution: '1080p', generateAudio: false,
+  })
+  assert.equal(noop.status, 200)
+  assert.equal(noop.body.revision, switched.body.revision)
   const next = (await request(route)).body
   assert.deepEqual(next.panels.map(({ id, duration }) => [id, duration]), initial.panels.map(({ id, duration }) => [id, duration]))
   assert.equal(next.model.id, 'seedance-2.0')
@@ -165,7 +171,36 @@ test('Video Workspace saves references and prompts and switches the take model w
   assert.equal(requests.at(-1).prompt, 'Hold the coat in @Image 1.')
   assert.deepEqual(requests.at(-1).reference_images, [{ url: refs[1] }])
 
-  let revision = excluded.body.revision
+  // Removing a shot-linked asset drops it from references and clears it from excludedAssetIds; restoring brings it back.
+  assert.equal((await request(panelUrl, 'PUT', { revision: excluded.body.revision, removedAssetIds: [coat.id] })).status, 400)
+  const removed = await request(panelUrl, 'PUT', { revision: excluded.body.revision, removedAssetIds: [asset.id], excludedAssetIds: [asset.id] })
+  assert.equal(removed.status, 200, JSON.stringify(removed.body))
+  assert.deepEqual(removed.body.removedAssetIds, [asset.id])
+  assert.deepEqual(removed.body.excludedAssetIds, [])
+  assert.equal(removed.body.references.some((item) => item.id === asset.id), false)
+  const afterRemoveGet = (await request(route)).body.panels[0]
+  assert.deepEqual(afterRemoveGet.removedAssetIds, [asset.id])
+  assert.equal(afterRemoveGet.references.some((item) => item.id === asset.id), false)
+  // Deleting a manually added asset also persists across reloads.
+  const removedAdded = await request(panelUrl, 'PUT', { revision: removed.body.revision, addedAssetIds: [], removedAssetIds: [asset.id] })
+  assert.equal(removedAdded.status, 200, JSON.stringify(removedAdded.body))
+  const afterRemovedAddedGet = (await request(route)).body.panels[0]
+  assert.deepEqual(afterRemovedAddedGet.addedAssetIds, [])
+  assert.equal(afterRemovedAddedGet.references.some((item) => item.id === coat.id), false)
+  // Restore both so downstream assertions keep the same reference set.
+  const restored = await request(panelUrl, 'PUT', { revision: removedAdded.body.revision, addedAssetIds: [coat.id], removedAssetIds: [] })
+  assert.equal(restored.status, 200, JSON.stringify(restored.body))
+  assert.deepEqual(restored.body.removedAssetIds, [])
+  assert.equal(restored.body.references.some((item) => item.id === asset.id), true)
+  assert.equal(restored.body.references.some((item) => item.id === coat.id), true)
+  const reexcluded = await request(panelUrl, 'PUT', { revision: restored.body.revision, excludedAssetIds: [asset.id] })
+  assert.equal(reexcluded.status, 200)
+  // Re-sending the same reference IDs (even alongside another no-op field) does not bump revision.
+  const noopRefs = await request(panelUrl, 'PUT', { revision: reexcluded.body.revision, excludedAssetIds: [asset.id], removedAssetIds: [] })
+  assert.equal(noopRefs.status, 200)
+  assert.equal(noopRefs.body.revision, reexcluded.body.revision)
+
+  let revision = reexcluded.body.revision
   for (const [renderModel, renderDuration, resolution, generateAudio, allowed] of [
     ['gemini-omni-1.2-flash', 3, '4k', false, ['720p', '1080p', '4k']],
     ['wan-3', 30, '1080p', false, ['480p', '720p', '1080p']],

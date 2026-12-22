@@ -443,7 +443,7 @@ export default function AssetCenter() {
       </div>
       {dialog && (
         <Modal title={deleting ? 'Delete assets' : editing ? `Image Generation — ${asset.name}` : asset ? asset.name : 'Add asset'}
-          busy={busy} close={() => setDialog(null)} className={editing ? 'asset-dialog asset-generation-dialog' : deleting ? '' : 'asset-dialog'}>
+          busy={busy} close={() => setDialog(null)} className={editing ? 'asset-generation-dialog' : deleting ? '' : 'asset-dialog'}>
           {viewing ? (
             <dl className="asset-details">
               <div><dt>Type</dt><dd>{assetTypes.find(({ value }) => value === asset.type)?.name}</dd></div>
@@ -459,45 +459,50 @@ export default function AssetCenter() {
                   : `Permanently delete the ${dialog.selection.length} selected assets?`}</p>
               ) : (
                 <>
-                  <label>Name<input name="name" required maxLength={120} defaultValue={asset?.name} data-initial-focus /></label>
-                  <label>Description<textarea name="description" required rows={4} maxLength={4000} defaultValue={asset?.description} /></label>
                   {editing ? (
                     <div className="asset-edit-layout">
                       <div className="asset-edit-fields">
-                        <label>Prompt <span className="optional">(optional)</span><textarea name="prompt" rows={8} maxLength={8000} value={modalPrompt} onChange={(event) => setModalPrompt(event.target.value)} />
+                        <div className="asset-name-type-row">
+                          <label>Name<input name="name" required maxLength={120} defaultValue={asset?.name} data-initial-focus /></label>
+                          <label>Type<select name="type" required defaultValue={asset.type}>
+                            {assetTypes.map((item) => <option value={item.value} key={item.value}>{item.name}</option>)}
+                          </select></label>
+                        </div>
+                        <label>Description<textarea name="description" required rows={2} maxLength={4000} defaultValue={asset?.description} /></label>
+                        <label className="asset-prompt-label">Prompt <span className="optional">(optional)</span><textarea name="prompt" rows={6} maxLength={8000} value={modalPrompt} onChange={(event) => setModalPrompt(event.target.value)} />
                           {generatingPromptIds.has(asset.id) && <span className="asset-modal-generation-status" role="status"><LoaderCircle className="asset-spinner" size={14} /> Generating prompt in background…</span>}
                           {generatingAssetIds.has(asset.id) && <span className="asset-modal-generation-status" role="status"><LoaderCircle className="asset-spinner" size={14} /> Generating image in background…</span>}
                         </label>
                         <div className="asset-modal-generation-actions" aria-label="Prompt and image generation">
                           <button className="button button-outline" type="button" disabled={!asset.prompt || Boolean(modalAction) || startingGeneration || generatingPromptIds.has(asset.id)}
                             onClick={() => runModalGeneration('prompt', 'refine')}>
-                            {modalAction === 'refine' || generatingPromptIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Prompt refine
+                            {modalAction === 'refine' || generatingPromptIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />} Refine
                           </button>
                           <button className="button button-outline" type="button" disabled={Boolean(modalAction) || startingGeneration || generatingPromptIds.has(asset.id)}
                             onClick={() => runModalGeneration('prompt', 'regenerate')}>
-                            {modalAction === 'regenerate' || generatingPromptIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Prompt regenerate
+                            {modalAction === 'regenerate' || generatingPromptIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />} Regenerate
                           </button>
                           <button className="button button-primary" type="button" disabled={!asset.prompt || Boolean(modalAction) || startingGeneration || generatingAssetIds.has(asset.id)}
                             onClick={() => runModalGeneration('image')}>
-                            {modalAction === 'image' || generatingAssetIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} />} Image generate
+                            {modalAction === 'image' || generatingAssetIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={14} /> : <ImageIcon size={14} />} Generate image
                           </button>
                         </div>
                         <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={Boolean(modalAction) || startingGeneration} models={imageModels} />
-                        <label>Type<select name="type" required defaultValue={asset.type}>
-                          {assetTypes.map((item) => <option value={item.value} key={item.value}>{item.name}</option>)}
-                        </select></label>
                       </div>
                       <section className="asset-image-options" aria-labelledby="asset-image-options-title">
                         <div className="asset-image-options-heading">
-                          <div><h3 id="asset-image-options-title">Generated images</h3><p>Choose the image to use for this asset.</p></div>
+                          <div>
+                            <h3 id="asset-image-options-title">Generated images {asset.images?.length ? <span className="asset-studio-count">{asset.images.length}</span> : null}</h3>
+                            <p>Choose the image to use for this asset.</p>
+                          </div>
                           <label className={`asset-upload-tile${modalAction === 'upload' ? ' is-busy' : ''}`}>
                             <input type="file" accept="image/png,image/jpeg,image/webp" disabled={Boolean(modalAction)} onChange={uploadImage} />
-                            {modalAction === 'upload' ? <LoaderCircle className="asset-spinner" size={20} /> : <Plus size={22} />}
-                            <span>{modalAction === 'upload' ? 'Uploading…' : 'Upload image'}</span>
+                            {modalAction === 'upload' ? <LoaderCircle className="asset-spinner" size={14} /> : <Plus size={14} />}
+                            <span>{modalAction === 'upload' ? 'Uploading…' : 'Upload'}</span>
                           </label>
                         </div>
                         {asset.images?.length ? (
-                          <div className="asset-image-options-grid">
+                          <div className={`asset-image-options-grid${asset.images.length === 1 ? ' is-single' : ''}`}>
                             {asset.images.map((image) => <button key={image.id} type="button"
                               className={`asset-image-option${selectedImageId === image.id ? ' is-selected' : ''}`}
                               aria-pressed={selectedImageId === image.id} onClick={() => setSelectedImageId(image.id)}>
@@ -510,11 +515,15 @@ export default function AssetCenter() {
                     </div>
                   ) : (
                     <>
+                      <div className="asset-name-type-row">
+                        <label>Name<input name="name" required maxLength={120} defaultValue={asset?.name} data-initial-focus /></label>
+                        <label>Type<select name="type" required defaultValue={type}>
+                          <option value="" disabled>Choose a type</option>
+                          {assetTypes.map((item) => <option value={item.value} key={item.value}>{item.name}</option>)}
+                        </select></label>
+                      </div>
+                      <label>Description<textarea name="description" required rows={4} maxLength={4000} defaultValue={asset?.description} /></label>
                       <label>Prompt <span className="optional">(optional)</span><textarea name="prompt" rows={4} maxLength={8000} /></label>
-                      <label>Type<select name="type" required defaultValue={type}>
-                        <option value="" disabled>Choose a type</option>
-                        {assetTypes.map((item) => <option value={item.value} key={item.value}>{item.name}</option>)}
-                      </select></label>
                     </>
                   )}
                 </>

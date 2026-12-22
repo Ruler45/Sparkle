@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Check, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock, Download,
-  Eye, EyeOff, FileText, Film, Images, Layers, LoaderCircle, LockKeyhole,
-  Maximize2, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Play, Plus, RefreshCw, SlidersHorizontal, Sparkles, Volume2, VolumeX, X, Zap,
+  AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard,
+  Clock, Download, Eye, EyeOff, FileText, Film, Images, Layers, LoaderCircle,
+  LockKeyhole, Maximize2, Pause, Play, Plus, RefreshCw, SlidersHorizontal,
+  Smartphone, Sparkles, Volume2, VolumeX, X,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -12,6 +12,7 @@ import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
 import { VideoPromptInput } from './VideoPromptInput'
 import { useVideoPanelEdits } from './useVideoPanelEdits'
+import { derivePanelReferences } from './panelReferences'
 import { assetGenerationCompleteEvent, productionJobSettledEvent, trackProductionJob, trackVideoTakes, usePendingProductionJob, videoTakeUpdatedEvent } from './AssetExtractionMonitor'
 
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
@@ -22,6 +23,14 @@ const resolutionLabel = (value) => value.endsWith('k') ? value.toUpperCase() : v
 const pendingTake = ({ status }) => ['queued', 'submitting', 'running'].includes(status)
 const shotKey = (shot) => `${shot.id}:${shot.from}`
 
+function formatTimecode(totalSeconds) {
+  const safe = Math.max(0, Number.isFinite(totalSeconds) ? totalSeconds : 0)
+  const whole = Math.floor(safe)
+  const mins = Math.floor(whole / 60)
+  const secs = whole % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
 function cssAspectRatio(ratio) {
   if (!ratio || typeof ratio !== 'string') return '16 / 9'
   const match = /^(\d+(?:\.\d+)?)\s*[:/xX]\s*(\d+(?:\.\d+)?)$/.exec(ratio.trim())
@@ -29,441 +38,469 @@ function cssAspectRatio(ratio) {
   return `${match[1]} / ${match[2]}`
 }
 
-function PanelList({
-  panels, selected, choose, takesFor, checked, setChecked,
-  collapsed, setCollapsed, canEdit, canGeneratePrompt, canGenerateTake,
-  promptBusy, stitching, batchPanels, clips, allPlayableClips,
-  onBatchPrompts, onBatchTakes, onDownload, onPlaySequence,
+function TakeMonitor({
+  panel, takes, activeTakeIndex, setActiveTakeIndex, models, aspectRatio,
+  canEdit, selectingTakeId, onSelectTake, onFullscreen,
 }) {
-  const [menuOpen, setMenuOpen] = useState(false)
-  const menuRef = useRef(null)
-  const allChecked = panels.length > 0 && panels.every((p) => checked.includes(p.id))
-  const someChecked = panels.some((p) => checked.includes(p.id)) && !allChecked
-  const playClips = clips.length ? clips : allPlayableClips
+  const videoRef = useRef(null)
+  const [playing, setPlaying] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [videoDuration, setVideoDuration] = useState(0)
+
+  const currentTake = takes[activeTakeIndex] ?? null
+  const displayNumber = currentTake ? takes.length - activeTakeIndex : 0
+  const fallbackPoster = panel.references.find((ref) => ref.imageUrl)?.imageUrl ?? ''
+  const takeAspect = cssAspectRatio(currentTake?.aspectRatio || aspectRatio)
 
   useEffect(() => {
-    if (!menuOpen) return
-    function onPointerDown(event) {
-      if (!menuRef.current?.contains(event.target)) setMenuOpen(false)
+    setPlaying(false)
+    setCurrentTime(0)
+    setVideoDuration(currentTake?.duration ?? 0)
+    if (videoRef.current) {
+      videoRef.current.pause()
+      videoRef.current.currentTime = 0
     }
-    function onKeyDown(event) {
-      if (event.key === 'Escape') setMenuOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [menuOpen])
+  }, [currentTake?.id, currentTake?.videoUrl])
 
-  if (collapsed) {
-    return (
-      <aside className="vw-rail vw-rail-left is-collapsed" aria-label="Panels">
-        <button type="button" className="vw-icon-btn" onClick={() => setCollapsed(false)} aria-label="Expand panels sidebar" title="Expand panels">
-          <PanelLeftOpen size={15} />
-        </button>
-        <span className="vw-rail-vertical-label">Panels · {panels.length}</span>
-      </aside>
-    )
+  function togglePlay() {
+    const el = videoRef.current
+    if (!el) return
+    if (el.paused) el.play().catch(() => {})
+    else el.pause()
   }
 
+  function seek(event) {
+    const el = videoRef.current
+    const value = Number(event.target.value)
+    setCurrentTime(value)
+    if (el) el.currentTime = value
+  }
+
+  function toggleMute() {
+    const el = videoRef.current
+    if (!el) return
+    el.muted = !el.muted
+    setMuted(el.muted)
+  }
+
+  const maxTime = videoDuration || currentTake?.duration || 0
+  const progressPct = maxTime > 0 ? Math.min(100, (currentTime / maxTime) * 100) : 0
+
   return (
-    <aside className="vw-rail vw-rail-left" aria-label="Panels">
-      <header className="vw-rail-header">
-        <div className="vw-rail-title">
-          <h2>Panels</h2>
-          <span className="vw-count">{panels.length}</span>
+    <section className="vw-nle-monitor" aria-label="Take monitor">
+      <header className="vw-nle-pane-head">
+        <div className="vw-nle-monitor-title">
+          <h2>Panel {panel.number}{currentTake ? ` · Take ${displayNumber}` : ''}</h2>
         </div>
-        <button type="button" className="vw-icon-btn" onClick={() => setCollapsed(true)} aria-label="Collapse panels sidebar" title="Collapse panels">
-          <PanelLeftClose size={15} />
-        </button>
+        {takes.length > 0 && (
+          <div className="vw-nle-take-nav">
+            <button
+              type="button"
+              className="vw-nav-btn"
+              disabled={activeTakeIndex >= takes.length - 1}
+              aria-label="Older take"
+              title="Older take"
+              onClick={() => setActiveTakeIndex((idx) => Math.min(takes.length - 1, idx + 1))}
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span>Take {takes.length - activeTakeIndex} of {takes.length}</span>
+            <button
+              type="button"
+              className="vw-nav-btn"
+              disabled={activeTakeIndex <= 0}
+              aria-label="Newer take"
+              title="Newer take"
+              onClick={() => setActiveTakeIndex((idx) => Math.max(0, idx - 1))}
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        )}
       </header>
 
-      <div className="vw-panel-toolbar">
-        <div className="vw-toolbar-row">
-          <button
-            type="button"
-            className="vw-play-btn"
-            disabled={!playClips.length}
-            title={clips.length ? `Preview ${clips.length} selected clip${clips.length === 1 ? '' : 's'}` : playClips.length ? `Preview ${playClips.length} active clip${playClips.length === 1 ? '' : 's'}` : 'Select a completed take to preview'}
-            onClick={() => onPlaySequence(playClips)}
-          >
-            <Play size={12} fill="currentColor" aria-hidden="true" />
-            <span>Play</span>
-          </button>
-          <div className="vw-toolbar-icons" role="group" aria-label="Quick batch actions">
-            {canEdit && (
-              <>
-                <button
-                  type="button"
-                  className="vw-tool-btn"
-                  disabled={!batchPanels.length || promptBusy || !canGeneratePrompt}
-                  title={batchPanels.length ? `Generate prompts (${batchPanels.length})` : 'Check panels to generate prompts'}
-                  aria-label="Generate prompts for selected panels"
-                  onClick={onBatchPrompts}
-                >
-                  <Sparkles size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="vw-tool-btn"
-                  disabled={!batchPanels.length || promptBusy || !canGenerateTake}
-                  title={batchPanels.length ? `Generate takes (${batchPanels.length})` : 'Check panels to generate takes'}
-                  aria-label="Generate videos for selected panels"
-                  onClick={onBatchTakes}
-                >
-                  <Film size={14} />
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="vw-tool-btn"
-              disabled={!clips.length || stitching}
-              title={clips.length ? `Download active takes (${clips.length})` : 'Check panels with active takes to download'}
-              aria-label="Download selected takes"
-              onClick={() => onDownload(clips, false)}
-            >
-              <Download size={14} />
-            </button>
-          </div>
-        </div>
-
-        <div className="vw-toolbar-row vw-toolbar-row-sub">
-          <label className="vw-select-all">
-            <input
-              type="checkbox"
-              aria-label="Select all panels"
-              checked={allChecked}
-              ref={(node) => { if (node) node.indeterminate = someChecked }}
-              onChange={(event) => setChecked(event.target.checked ? panels.map((p) => p.id) : [])}
-            />
-            <span>Select all</span>
-          </label>
-
-          <div className="vw-batch-dropdown" ref={menuRef}>
-            <button
-              type="button"
-              className={`vw-batch-trigger${batchPanels.length ? ' has-selection' : ''}`}
-              aria-expanded={menuOpen}
-              aria-haspopup="menu"
-              onClick={() => setMenuOpen((open) => !open)}
-            >
-              <span>{batchPanels.length ? `Batch (${batchPanels.length})` : 'Batch actions'}</span>
-              <ChevronDown size={13} aria-hidden="true" />
-            </button>
-            {menuOpen && (
-              <div className="vw-batch-menu" role="menu">
-                {canEdit && (
-                  <>
-                    <button type="button" role="menuitem" disabled={!batchPanels.length || promptBusy || !canGeneratePrompt} onClick={() => { setMenuOpen(false); onBatchPrompts() }}>
-                      <Sparkles size={13} />
-                      <span>Generate prompts</span>
-                      <small>{batchPanels.length}</small>
-                    </button>
-                    <button type="button" role="menuitem" disabled={!batchPanels.length || promptBusy || !canGenerateTake} onClick={() => { setMenuOpen(false); onBatchTakes() }}>
-                      <Film size={13} />
-                      <span>Generate videos</span>
-                      <small>{batchPanels.length}</small>
-                    </button>
-                    <div className="vw-menu-divider" />
-                  </>
-                )}
-                <button type="button" role="menuitem" disabled={!clips.length || stitching} onClick={() => { setMenuOpen(false); onDownload(clips, false) }}>
-                  <Download size={13} />
-                  <span>Download takes (.zip)</span>
-                  <small>{clips.length}</small>
-                </button>
-                <button type="button" role="menuitem" disabled={!clips.length} onClick={() => { setMenuOpen(false); onPlaySequence(clips) }}>
-                  <Play size={13} />
-                  <span>Preview stitch</span>
-                  <small>{clips.length}</small>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="vw-panel-scroll">
-        {panels.map((panel) => {
-          const panelTakes = takesFor(panel)
-          const takeCount = panelTakes.filter(({ status }) => status === 'completed').length
-          const isRunning = panelTakes.some(pendingTake)
-          const hasSelected = panelTakes.some(({ status, isSelected }) => status === 'completed' && isSelected)
-          const isActive = selected === panel.id
-          const isChecked = checked.includes(panel.id)
-          const visibleShots = panel.shots.slice(0, 4)
-          const hiddenShotCount = Math.max(0, panel.shots.length - visibleShots.length)
-
-          return (
-            <div className={`vw-panel-card${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}`} key={panel.id}>
-              <div className="vw-panel-card-head">
-                <input
-                  type="checkbox"
-                  aria-label={`Select Panel ${panel.number} for batch actions`}
-                  checked={isChecked}
-                  onChange={(event) => setChecked(event.target.checked ? [...checked, panel.id] : checked.filter((id) => id !== panel.id))}
-                />
-                <button type="button" className="vw-panel-card-btn" aria-pressed={isActive} onClick={() => choose(panel.id)}>
-                  <span className="vw-panel-card-title">
-                    <strong>Panel {panel.number}</strong>
-                    <span className="vw-panel-duration">{shortTime(panel.duration)}</span>
-                  </span>
-                  <span className="vw-panel-meta">
-                    {isRunning && <span className="vw-dot is-running" title="Take generating" />}
-                    {!isRunning && takeCount > 0 && <span className={`vw-dot${hasSelected ? ' is-ready' : ''}`} />}
-                    <span>{takeCount} {takeCount === 1 ? 'take' : 'takes'}</span>
-                    {hasSelected && <Check size={11} className="vw-check-accent" aria-label="Active take selected" />}
-                  </span>
-                </button>
-              </div>
-              {visibleShots.length > 0 && (
-                <button type="button" className="vw-panel-shots" tabIndex={-1} onClick={() => choose(panel.id)}>
-                  {visibleShots.map((shot) => (
-                    <span className="vw-panel-shot-line" key={shotKey(shot)}>
-                      <span className="vw-shot-num">S{shot.shotNumber}</span>
-                      <span className="vw-shot-desc">{shot.description || shot.scene || 'Untitled shot'}</span>
-                      <span className="vw-shot-dur">{shortTime(shot.panelEnd - shot.panelStart)}</span>
-                    </span>
-                  ))}
-                  {hiddenShotCount > 0 && <span className="vw-panel-shot-more">+{hiddenShotCount} more shot{hiddenShotCount === 1 ? '' : 's'}</span>}
-                </button>
-              )}
+      <div className="vw-nle-stage">
+        {currentTake?.status === 'completed' ? (
+          <>
+            <div className="vw-nle-video-well" style={{ '--vw-take-aspect': takeAspect }}>
+              <video
+                ref={videoRef}
+                key={currentTake.id}
+                src={currentTake.videoUrl}
+                playsInline
+                preload="metadata"
+                muted={muted}
+                onClick={togglePlay}
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                onEnded={() => setPlaying(false)}
+                onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+                onLoadedMetadata={(event) => {
+                  const dur = event.currentTarget.duration
+                  if (Number.isFinite(dur) && dur > 0) setVideoDuration(dur)
+                }}
+              />
             </div>
-          )
-        })}
-      </div>
-    </aside>
-  )
-}
-
-function PanelAssets({
-  references, maxImages, referenceCount, shotCount, shotsOpen,
-  onToggleShots, excludedCount, onIncludeAll, canEdit, busy, add, toggle, remove,
-}) {
-  return (
-    <section className="vw-references" aria-label="Asset references">
-      <div className="vw-section-head">
-        <div className="vw-section-title">
-          <h3>References</h3>
-          {maxImages !== null && (
-            <span className={`vw-limit-pill${referenceCount > maxImages ? ' is-over' : ''}`}>
-              {referenceCount}/{maxImages} images
-            </span>
-          )}
-        </div>
-        {canEdit && excludedCount > 0 && (
-          <button type="button" className="vw-text-btn" disabled={busy} onClick={onIncludeAll}>
-            Include all ({excludedCount})
-          </button>
+            <div className="vw-nle-transport">
+              <button type="button" className="vw-transport-btn" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'}>
+                {playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
+              </button>
+              <span className="vw-transport-time">{formatTimecode(currentTime)} / {formatTimecode(maxTime)}</span>
+              <input
+                type="range"
+                className="vw-transport-scrubber"
+                min={0}
+                max={maxTime || 1}
+                step={0.05}
+                value={Math.min(currentTime, maxTime || 1)}
+                aria-label="Seek video"
+                style={{ '--vw-progress': `${progressPct}%` }}
+                onChange={seek}
+              />
+              <button type="button" className="vw-transport-btn" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'}>
+                {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              </button>
+              <button
+                type="button"
+                className="vw-transport-btn"
+                aria-label={`Full screen Take ${displayNumber}`}
+                title="Full screen"
+                onClick={() => onFullscreen({ ...currentTake, label: `Take ${displayNumber}` })}
+              >
+                <Maximize2 size={13} />
+              </button>
+            </div>
+          </>
+        ) : currentTake && pendingTake(currentTake) ? (
+          <div className="vw-nle-stage-state" role="status">
+            <LoaderCircle size={26} className="production-spin" aria-hidden="true" />
+            <strong>{currentTake.status === 'queued' ? 'Queued for generation' : 'Generating take'}{Number.isFinite(currentTake.progress) ? ` · ${currentTake.progress}%` : '…'}</strong>
+            {Number.isFinite(currentTake.progress) && <progress max="100" value={currentTake.progress} aria-label="Take progress" />}
+          </div>
+        ) : currentTake?.status === 'failed' ? (
+          <div className="vw-nle-stage-state is-error" role="alert">
+            <AlertTriangle size={24} aria-hidden="true" />
+            <strong>Take failed</strong>
+            <p>{currentTake.error || 'The take could not be generated.'}</p>
+          </div>
+        ) : (
+          <div className="vw-nle-stage-empty">
+            {fallbackPoster ? (
+              <div className="vw-nle-poster-preview">
+                <img src={fallbackPoster} alt="" />
+                <span>No takes yet</span>
+              </div>
+            ) : (
+              <div className="vw-nle-stage-state">
+                <Film size={28} aria-hidden="true" />
+                <strong>No takes yet</strong>
+                <p>Generate a take from the panel inspector to preview it here.</p>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
-      <div className="vw-ref-strip">
-        <div className="vw-ref-controls">
-          {canEdit && (
-            <button type="button" className="vw-ref-ctrl-btn" disabled={busy} onClick={add}>
-              <Plus size={13} aria-hidden="true" />
-              <span>Add</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={`vw-ref-ctrl-btn${shotsOpen ? ' is-active' : ''}`}
-            aria-expanded={shotsOpen}
-            onClick={onToggleShots}
-          >
-            <Layers size={13} aria-hidden="true" />
-            <span>Shots ({shotCount})</span>
-          </button>
+      <div className="vw-nle-takes-strip">
+        <div className="vw-nle-takes-head">
+          <span>Takes ({takes.length})</span>
         </div>
+        {takes.length > 0 ? (
+          <div className="vw-nle-takes-row">
+            {takes.map((take, index) => {
+              const label = `Take ${takes.length - index}`
+              const modelName = models.find(({ id }) => id === take.model)?.name ?? take.model
+              const isViewing = index === activeTakeIndex
+              const isCompleted = take.status === 'completed'
+              const isPending = pendingTake(take)
+              const busy = Boolean(selectingTakeId)
 
-        {references.map((asset) => {
-          const excluded = asset.canInclude && !asset.included
-          const hasImage = Boolean(asset.imageUrl)
-          return (
-            <div className={`vw-ref-tile${excluded ? ' is-excluded' : ''}${!hasImage ? ' is-text' : ''}`} key={asset.id}>
-              <div className="vw-ref-thumb">
-                {hasImage ? (
-                  <img src={asset.imageUrl} alt="" loading="lazy" />
-                ) : (
-                  <div className="vw-ref-placeholder">
-                    {asset.available ? <FileText size={16} aria-hidden="true" /> : <Images size={16} aria-hidden="true" />}
-                    <span>{asset.available ? 'Text' : 'N/A'}</span>
-                  </div>
-                )}
-                {asset.imageNumber && !excluded && <span className="vw-ref-badge">@{asset.imageNumber}</span>}
-                {(asset.canInclude || asset.added) && canEdit && (
-                  <div className="vw-ref-overlay-actions">
-                    {asset.canInclude && (
+              return (
+                <article
+                  key={take.id}
+                  className={`vw-nle-take-card${isViewing ? ' is-viewing' : ''}${take.isSelected ? ' is-selected' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="vw-nle-take-thumb"
+                    aria-label={`Preview ${label}`}
+                    onClick={() => setActiveTakeIndex(index)}
+                  >
+                    {isCompleted ? (
+                      <video src={take.videoUrl} muted playsInline preload="metadata" />
+                    ) : isPending ? (
+                      <LoaderCircle size={16} className="production-spin" />
+                    ) : (
+                      <AlertTriangle size={16} />
+                    )}
+                  </button>
+                  <div className="vw-nle-take-info">
+                    <button type="button" className="vw-nle-take-name" onClick={() => setActiveTakeIndex(index)}>
+                      <strong>{label}</strong>
+                      <span>{modelName} · {shortTime(take.duration)} · {resolutionLabel(take.resolution)}</span>
+                    </button>
+                    {isCompleted && canEdit && (
                       <button
                         type="button"
-                        className="vw-ref-mini-btn"
-                        disabled={busy}
-                        title={excluded ? `Include ${asset.name}` : `Exclude ${asset.name}`}
-                        aria-label={excluded ? `Include ${asset.name}` : `Exclude ${asset.name}`}
-                        onClick={() => toggle(asset)}
+                        className={`vw-nle-select-pill${take.isSelected ? ' is-active' : ''}`}
+                        disabled={busy || take.isSelected}
+                        onClick={() => { setActiveTakeIndex(index); onSelectTake(take.id) }}
                       >
-                        {excluded ? <EyeOff size={12} /> : <Eye size={12} />}
+                        <i aria-hidden="true" />
+                        <span>{take.isSelected ? 'Selected' : 'Select'}</span>
                       </button>
                     )}
-                    {asset.added && (
-                      <button
-                        type="button"
-                        className="vw-ref-mini-btn is-remove"
-                        disabled={busy}
-                        title={`Remove ${asset.name}`}
-                        aria-label={`Remove ${asset.name}`}
-                        onClick={() => remove(asset.id)}
-                      >
-                        <X size={12} />
-                      </button>
+                    {isPending && (
+                      <span className="vw-nle-take-pending-tag">
+                        {take.status === 'queued' ? 'Queued' : `${Number.isFinite(take.progress) ? `${take.progress}%` : 'Running'}`}
+                      </span>
                     )}
+                    {take.status === 'failed' && <span className="vw-nle-take-failed-tag">Failed</span>}
                   </div>
-                )}
-              </div>
-              <span className="vw-ref-name" title={asset.name}>{asset.name}</span>
-            </div>
-          )
-        })}
-
-        {!references.length && !canEdit && <p className="vw-muted">No asset references.</p>}
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="vw-nle-takes-empty">Generated takes will appear here for side-by-side comparison.</p>
+        )}
       </div>
     </section>
   )
 }
 
-function PanelShotsDrawer({ shots }) {
-  const [selected, setSelected] = useState(null)
-  const shot = shots.find((item) => shotKey(item) === selected) ?? shots[0]
-  return (
-    <div className="vw-shots-drawer">
-      <div className="vw-shot-chips">
-        {shots.map((item) => (
+function SequenceTimeline({
+  panels, selectedId, choose, takesFor, checked, setChecked,
+  collapsed, setCollapsed,
+  canEdit, canGeneratePrompt, canGenerateTake, promptBusy, stitching,
+  batchPanels, clips, allPlayableClips, onBatchPrompts, onBatchTakes, onDownload, onPlaySequence,
+}) {
+  const allChecked = panels.length > 0 && panels.every((p) => checked.includes(p.id))
+  const someChecked = panels.some((p) => checked.includes(p.id)) && !allChecked
+  const playClips = clips.length ? clips : allPlayableClips
+
+  const timelineItems = useMemo(() => {
+    let cursor = 0
+    return panels.map((panel) => {
+      const start = cursor
+      cursor += Math.max(0, panel.duration || 0)
+      return { panel, start, end: cursor }
+    })
+  }, [panels])
+  const totalDuration = timelineItems.at(-1)?.end ?? 0
+
+  const actionButtons = (
+    <div className="vw-tl-actions">
+      <button
+        type="button"
+        className="vw-tl-icon-btn is-play"
+        disabled={!playClips.length}
+        title={clips.length ? `Play ${clips.length} selected clip${clips.length === 1 ? '' : 's'}` : playClips.length ? `Play ${playClips.length} active clip${playClips.length === 1 ? '' : 's'}` : 'Select a completed take to preview'}
+        aria-label="Play sequence preview"
+        onClick={() => onPlaySequence(playClips)}
+      >
+        <Play size={12} fill="currentColor" />
+      </button>
+      {canEdit && (
+        <>
           <button
-            key={shotKey(item)}
             type="button"
-            aria-pressed={shotKey(item) === shotKey(shot)}
-            onClick={() => setSelected(shotKey(item))}
+            className="vw-tl-icon-btn"
+            disabled={!batchPanels.length || promptBusy || !canGeneratePrompt}
+            title={batchPanels.length ? `Generate prompts (${batchPanels.length})` : 'Check panels to batch generate prompts'}
+            aria-label="Batch generate prompts"
+            onClick={onBatchPrompts}
           >
-            <strong>S{item.shotNumber}</strong>
-            <span>{shortTime(item.panelEnd - item.panelStart)}</span>
+            <Sparkles size={13} />
           </button>
-        ))}
-      </div>
-      <div className="vw-shot-detail">
-        <span className="vw-shot-detail-meta">
-          {time(shot.panelStart)} – {time(shot.panelEnd)} · {shot.scene}
-          {(shot.from > 0 || shot.to < shot.duration) && ` · Source ${time(shot.from)} – ${time(shot.to)}`}
-        </span>
-        <p>{shot.description}</p>
-      </div>
+          <button
+            type="button"
+            className="vw-tl-icon-btn"
+            disabled={!batchPanels.length || promptBusy || !canGenerateTake}
+            title={batchPanels.length ? `Generate videos (${batchPanels.length})` : 'Check panels to batch generate videos'}
+            aria-label="Batch generate videos"
+            onClick={onBatchTakes}
+          >
+            <Film size={13} />
+          </button>
+        </>
+      )}
+      <button
+        type="button"
+        className="vw-tl-icon-btn"
+        disabled={!clips.length || stitching}
+        title={clips.length ? `Download active takes (${clips.length})` : 'Check panels with active takes to download'}
+        aria-label="Download selected takes"
+        onClick={() => onDownload(clips, false)}
+      >
+        <Download size={13} />
+      </button>
     </div>
   )
-}
 
-function Takes({ takes, models, aspectRatio, canEdit, busy, collapsed, setCollapsed, onSelect, onFullscreen }) {
-  const completedCount = takes.filter(({ status }) => status === 'completed').length
-  const takeAspect = cssAspectRatio(aspectRatio)
+  const batchControls = (
+    <div className="vw-tl-batch-row">
+      <label className="vw-tl-select-all" title="Select all panels for batch actions">
+        <input
+          type="checkbox"
+          checked={allChecked}
+          ref={(node) => { if (node) node.indeterminate = someChecked }}
+          onChange={(event) => setChecked(event.target.checked ? panels.map((p) => p.id) : [])}
+        />
+        <span>{batchPanels.length ? `${batchPanels.length} sel` : 'All'}</span>
+      </label>
+    </div>
+  )
 
   if (collapsed) {
     return (
-      <aside className="vw-rail vw-rail-right is-collapsed" aria-label="Generated takes">
-        <button type="button" className="vw-icon-btn" onClick={() => setCollapsed(false)} aria-label="Expand takes sidebar" title="Expand takes">
-          <PanelRightOpen size={15} />
-        </button>
-        <span className="vw-rail-vertical-label">Takes · {completedCount}</span>
-      </aside>
+      <footer className="vw-nle-timeline is-collapsed" aria-label="Sequence timeline">
+        <div className="vw-tl-mini-sidebar">
+          <span className="vw-tl-mini-time" title={`Total sequence duration: ${formatTimecode(totalDuration)}`}>{formatTimecode(totalDuration)}</span>
+          <button
+            type="button"
+            className="vw-tl-collapse-btn"
+            aria-expanded={false}
+            aria-label="Expand sequence timeline"
+            title="Expand timeline"
+            onClick={() => setCollapsed(false)}
+          >
+            <ChevronUp size={14} />
+          </button>
+        </div>
+
+        <div className="vw-tl-mini-scroll">
+          <div className="vw-tl-mini-track">
+            {timelineItems.map(({ panel }) => {
+              const panelTakes = takesFor(panel)
+              const completedTakes = panelTakes.filter(({ status }) => status === 'completed')
+              const isRunning = panelTakes.some(pendingTake)
+              const hasActiveTake = panelTakes.some((t) => t.status === 'completed' && t.isSelected)
+              const isActive = panel.id === selectedId
+              const isChecked = checked.includes(panel.id)
+              const firstShot = panel.shots[0]?.shotNumber
+              const lastShot = panel.shots.at(-1)?.shotNumber
+              const shotsText = firstShot !== undefined ? (firstShot === lastShot ? `Shot ${firstShot}` : `Shots ${firstShot}–${lastShot}`) : ''
+              const tip = `Panel ${panel.number} · ${shortTime(panel.duration)}${shotsText ? ` · ${shotsText}` : ''} · ${completedTakes.length} ${completedTakes.length === 1 ? 'take' : 'takes'}`
+
+              return (
+                <button
+                  key={panel.id}
+                  type="button"
+                  className={`vw-tl-tile${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}`}
+                  aria-pressed={isActive}
+                  title={tip}
+                  onClick={() => choose(panel.id)}
+                >
+                  <span className="vw-tl-tile-label">P{panel.number}</span>
+                  <span className="vw-tl-tile-dur">{shortTime(panel.duration)}</span>
+                  {isRunning && <i className="vw-dot is-running" aria-label="Generating" />}
+                  {!isRunning && hasActiveTake && <i className="vw-dot is-ready" aria-label="Active take selected" />}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="vw-tl-mini-end">
+          {actionButtons}
+          {batchControls}
+        </div>
+      </footer>
     )
   }
 
   return (
-    <aside className="vw-rail vw-rail-right" aria-label="Generated takes" style={{ '--vw-take-aspect': takeAspect }}>
-      <header className="vw-rail-header">
-        <div className="vw-rail-title">
-          <h2>Takes</h2>
-          <span className="vw-count">{completedCount}</span>
-        </div>
-        <button type="button" className="vw-icon-btn" onClick={() => setCollapsed(true)} aria-label="Collapse takes sidebar" title="Collapse takes">
-          <PanelRightClose size={15} />
-        </button>
-      </header>
-
-      <div className="vw-takes-scroll">
-        {!takes.length && (
-          <div className="vw-takes-empty">
-            <Film size={22} aria-hidden="true" />
-            <p>Generated takes will appear here.</p>
+    <footer className="vw-nle-timeline" aria-label="Sequence timeline">
+      <div className="vw-tl-sidebar">
+        <div className="vw-tl-head-row">
+          <div className="vw-tl-summary">
+            <strong>Sequence</strong>
+            <span>{formatTimecode(totalDuration)} total</span>
           </div>
-        )}
-        {takes.map((take, index) => {
-          const label = `Take ${takes.length - index}`
-          const modelName = models.find(({ id }) => id === take.model)?.name ?? take.model
-          const isPending = pendingTake(take)
-          const isCompleted = take.status === 'completed'
-
-          return (
-            <article className={`vw-take-card${take.isSelected ? ' is-selected' : ''}${take.status === 'failed' ? ' is-failed' : ''}`} key={take.id}>
-              {isCompleted && (
-                <div className="vw-take-media">
-                  <video src={take.videoUrl} controls playsInline preload="metadata" aria-label={label} />
-                  <div className="vw-take-overlay">
-                    <button
-                      type="button"
-                      className="vw-take-icon-btn"
-                      aria-label={`Full screen ${label}`}
-                      title="Full screen"
-                      onClick={() => onFullscreen({ ...take, label })}
-                    >
-                      <Maximize2 size={13} />
-                    </button>
-                    {canEdit && (
-                      <button
-                        type="button"
-                        className={`vw-take-icon-btn${take.isSelected ? ' is-active' : ''}`}
-                        disabled={busy || take.isSelected}
-                        aria-label={take.isSelected ? `${label} is active` : `Select ${label} as active`}
-                        title={take.isSelected ? 'Active take' : 'Set as active take'}
-                        onClick={() => onSelect(take.id)}
-                      >
-                        <Check size={13} strokeWidth={2.5} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {isPending && (
-                <div className="vw-take-pending" role="status">
-                  <LoaderCircle size={20} className="production-spin" aria-hidden="true" />
-                  <span>{take.status === 'queued' ? 'Queued' : 'Generating'}{Number.isFinite(take.progress) ? ` · ${take.progress}%` : '…'}</span>
-                  {Number.isFinite(take.progress) && <progress max="100" value={take.progress} aria-label="Take progress" />}
-                </div>
-              )}
-
-              {take.status === 'failed' && (
-                <div className="vw-take-error">
-                  <p>{take.error || 'The take could not be generated.'}</p>
-                </div>
-              )}
-
-              <div className="vw-take-caption">
-                <div className="vw-take-caption-top">
-                  <strong>{label}</strong>
-                  {take.isSelected && <span className="vw-active-badge">Active</span>}
-                </div>
-                <span className="vw-take-meta">
-                  {resolutionLabel(take.resolution)} · {shortTime(take.duration)} · {take.generateAudio ? 'Audio' : 'Silent'}
-                </span>
-                <span className="vw-take-model" title={modelName}>{modelName}</span>
-              </div>
-            </article>
-          )
-        })}
+          <button
+            type="button"
+            className="vw-tl-collapse-btn"
+            aria-expanded={true}
+            aria-label="Collapse sequence timeline"
+            title="Collapse to compact tiles"
+            onClick={() => setCollapsed(true)}
+          >
+            <ChevronDown size={14} />
+          </button>
+        </div>
       </div>
-    </aside>
+
+      <div className="vw-tl-scroll">
+        <div className="vw-tl-track">
+          {timelineItems.map(({ panel, start }) => {
+            const panelTakes = takesFor(panel)
+            const completedTakes = panelTakes.filter(({ status }) => status === 'completed')
+            const selectedTake = completedTakes.find(({ isSelected }) => isSelected) ?? completedTakes[0]
+            const isRunning = panelTakes.some(pendingTake)
+            const isActive = panel.id === selectedId
+            const isChecked = checked.includes(panel.id)
+            const firstShot = panel.shots[0]?.shotNumber
+            const lastShot = panel.shots.at(-1)?.shotNumber
+            const shotsText = firstShot !== undefined ? (firstShot === lastShot ? `Shot ${firstShot}` : `Shots ${firstShot}–${lastShot}`) : ''
+            const posterImg = panel.references.find((ref) => ref.imageUrl)?.imageUrl ?? ''
+            const growWeight = Math.max(1, Math.min(4, (panel.duration || 6) / 6))
+
+            return (
+              <div
+                key={panel.id}
+                className={`vw-tl-slot${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}`}
+                style={{ '--vw-slot-grow': growWeight }}
+              >
+                <div className="vw-tl-ruler">
+                  <span className="vw-tl-time">{formatTimecode(start)}</span>
+                  {isActive && <i className="vw-tl-playhead" aria-hidden="true" />}
+                </div>
+                <div className="vw-tl-clip">
+                  <button
+                    type="button"
+                    className="vw-tl-clip-btn"
+                    aria-pressed={isActive}
+                    onClick={() => choose(panel.id)}
+                  >
+                    <span className="vw-tl-clip-thumb">
+                      {selectedTake?.videoUrl ? (
+                        <video src={selectedTake.videoUrl} muted playsInline preload="metadata" />
+                      ) : posterImg ? (
+                        <img src={posterImg} alt="" loading="lazy" />
+                      ) : (
+                        <Film size={15} aria-hidden="true" />
+                      )}
+                    </span>
+                    <span className="vw-tl-clip-body">
+                      <strong>
+                        <span>Panel {panel.number}</span>
+                        {isRunning && <i className="vw-dot is-running" title="Generating" />}
+                        {!isRunning && panelTakes.some((t) => t.status === 'completed' && t.isSelected) && <i className="vw-dot is-ready" title="Active take selected" />}
+                      </strong>
+                      <small>{shortTime(panel.duration)}{shotsText ? ` · ${shotsText}` : ''} · {completedTakes.length} {completedTakes.length === 1 ? 'take' : 'takes'}</small>
+                    </span>
+                  </button>
+                  <input
+                    type="checkbox"
+                    className="vw-tl-clip-check"
+                    aria-label={`Select Panel ${panel.number} for batch actions`}
+                    checked={isChecked}
+                    onChange={(event) => setChecked(event.target.checked ? [...checked, panel.id] : checked.filter((id) => id !== panel.id))}
+                  />
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="vw-tl-end">
+        {actionButtons}
+        {batchControls}
+      </div>
+    </footer>
   )
 }
 
@@ -539,7 +576,10 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const resource = useResource(user, route)
   const { data, reload } = resource
   const loadedPanel = data?.panels.find(({ id }) => id === params.get('panel')) ?? data?.panels[0]
-  const { updates, drafts, editPrompt, flushPrompt, savePanel, currentRevision } = useVideoPanelEdits(user, route)
+  const {
+    updates, drafts, refDrafts, editPrompt, editReferences,
+    flushPanel, discardDraft, discardRefDraft, restoreDrafts, savePanel, currentRevision,
+  } = useVideoPanelEdits(user, route)
   const [takeUpdates, setTakeUpdates] = useState({})
   const [promptFailures, setPromptFailures] = useState({})
   const [busy, setBusy] = useState(false)
@@ -552,24 +592,51 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const [stitching, setStitching] = useState(false)
   const [playlist, setPlaylist] = useState(null)
   const [checked, setChecked] = useState([])
-  const [leftCollapsed, setLeftCollapsed] = useState(false)
-  const [rightCollapsed, setRightCollapsed] = useState(false)
   const [shotsOpen, setShotsOpen] = useState(false)
+  const [timelineCollapsed, setTimelineCollapsed] = useState(() => {
+    try { return localStorage.getItem('kronicle.video.timelineCollapsed') === 'true' } catch { return false }
+  })
+  const [activeTakeIndex, setActiveTakeIndex] = useState(0)
+  const [dismissedRefNotice, setDismissedRefNotice] = useState(() => new Set())
+
+  useEffect(() => {
+    try { localStorage.setItem('kronicle.video.timelineCollapsed', String(timelineCollapsed)) } catch { /* Optional */ }
+  }, [timelineCollapsed])
 
   useEffect(() => { setChecked([]); setPlaylist(null) }, [route])
-  useEffect(() => { setShotsOpen(false) }, [loadedPanel?.id])
+  useEffect(() => { setActiveTakeIndex(0); setShotsOpen(false) }, [loadedPanel?.id])
 
   const update = loadedPanel && updates[loadedPanel.id]
-  const panel = update && update.revision > loadedPanel.revision ? { ...loadedPanel, ...update } : loadedPanel
+  const basePanel = update && update.revision > loadedPanel.revision ? { ...loadedPanel, ...update } : loadedPanel
+  const refDraft = basePanel && refDrafts[basePanel.id]
+  const effectiveRefs = refDraft ? {
+    addedAssetIds: refDraft.addedAssetIds,
+    excludedAssetIds: refDraft.excludedAssetIds,
+    removedAssetIds: refDraft.removedAssetIds,
+  } : {
+    addedAssetIds: basePanel?.addedAssetIds ?? [],
+    excludedAssetIds: basePanel?.excludedAssetIds ?? [],
+    removedAssetIds: basePanel?.removedAssetIds ?? [],
+  }
+  const derivedRefs = basePanel && refDraft && data?.assets ? derivePanelReferences(basePanel, effectiveRefs, data.assets) : null
+  const panel = basePanel && derivedRefs
+    ? {
+        ...basePanel,
+        ...effectiveRefs,
+        references: derivedRefs.references,
+        referencesChanged: Boolean((drafts[basePanel.id]?.text ?? basePanel.prompt).trim()) && basePanel.promptSignature !== derivedRefs.signature,
+      }
+    : basePanel
   const pendingPrompt = usePendingProductionJob(user.uid, project.id, scriptId)
   const panelRoute = panel ? `${route}/panels/${panel.id}` : null
   const canEdit = project.canEdit
 
   useEffect(() => {
     if (!data) return
+    restoreDrafts(data.panels)
     const pending = data.panels.flatMap(({ takes }) => takes).filter(pendingTake)
     trackVideoTakes(user.uid, project.id, scriptName, pending)
-  }, [data, user.uid, project.id, scriptName])
+  }, [data, restoreDrafts, user.uid, project.id, scriptName])
 
   useEffect(() => {
     function takeUpdated({ detail }) {
@@ -596,6 +663,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   }, [project.id, scriptId, reload])
 
   function choosePanel(id) {
+    if (panel && panel.id !== id) void flushPanel(panel.id).catch(() => {})
     setError('')
     const next = new URLSearchParams(params)
     next.set('panel', id)
@@ -612,7 +680,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
     setBusy(true)
     setError('')
     try {
-      await flushPrompt(panel.id)
+      await flushPanel(panel.id)
       const result = await request(currentRevision(panel))
       onSaved?.(result)
     } catch (err) {
@@ -681,7 +749,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
       if (prompts) {
         const panels = []
         for (const item of items) {
-          await flushPrompt(item.id)
+          await flushPanel(item.id)
           panels.push({ id: item.id, revision: currentRevision(item) })
         }
         const { job } = await api(user, `${route}/batch-prompts`, { method: 'POST', body: { panels } })
@@ -690,7 +758,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
       } else {
         for (const item of items) {
           try {
-            await flushPrompt(item.id)
+            await flushPanel(item.id)
             const { take } = await api(user, `${route}/panels/${item.id}/takes`, { method: 'POST', body: { revision: currentRevision(item) } })
             setTakeUpdates((current) => ({ ...current, [take.id]: take }))
             trackVideoTakes(user.uid, project.id, scriptName, [take])
@@ -706,6 +774,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   function startTake() {
     return run((revision) => api(user, `${panelRoute}/takes`, { method: 'POST', body: { revision } }), ({ take }) => {
       setTakeUpdates((current) => ({ ...current, [take.id]: take }))
+      setActiveTakeIndex(0)
       trackVideoTakes(user.uid, project.id, scriptName, [take])
     })
   }
@@ -727,6 +796,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const prompt = edit?.text ?? panel.prompt
   const hasPrompt = Boolean(prompt.trim())
   const takes = takesFor(panel)
+  const clampedTakeIndex = Math.min(activeTakeIndex, Math.max(0, takes.length - 1))
   const hasActiveTake = takes.some(pendingTake)
   const renderModel = data.renderModels.find(({ id }) => id === panel.renderModel)
   const referenceCount = new Set(panel.references.map(({ imageNumber }) => imageNumber).filter(Boolean)).size
@@ -735,11 +805,6 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const promptBusy = !!pendingPrompt || busy
   const canStartTake = canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences
   const durations = Array.from({ length: renderModel.maxSeconds - renderModel.minSeconds + 1 }, (_, index) => renderModel.minSeconds + index)
-  const nextTakeNumber = takes.length + 1
-
-  const panelIndex = data.panels.findIndex(({ id }) => id === panel.id)
-  const prevPanel = panelIndex > 0 ? data.panels[panelIndex - 1] : null
-  const nextPanel = panelIndex < data.panels.length - 1 ? data.panels[panelIndex + 1] : null
   const firstShot = panel.shots[0]?.shotNumber
   const lastShot = panel.shots.at(-1)?.shotNumber
   const shotsRange = firstShot !== undefined ? (firstShot === lastShot ? `Shot ${firstShot}` : `Shots ${firstShot}–${lastShot}`) : ''
@@ -751,27 +816,413 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const clips = toClips(batchPanels)
   const allPlayableClips = toClips(data.panels)
 
-  const autosaveStatus = edit?.status === 'failed'
-    ? { cls: 'is-error', text: 'Autosave failed' }
-    : edit
-      ? { cls: 'is-saving', text: 'Saving…' }
-      : hasPrompt
-        ? { cls: 'is-saved', text: 'Saved' }
-        : { cls: '', text: 'Draft' }
+  const showRefChanged = panel.referencesChanged && !dismissedRefNotice.has(`${panel.id}:${panel.revision}`)
 
-  const workspaceClass = `video-workspace vw-shell${leftCollapsed ? ' is-left-collapsed' : ''}${rightCollapsed ? ' is-right-collapsed' : ''}`
+  const isDirty = Boolean(edit && edit.status !== 'saving')
+  const autosaveStatus = edit?.status === 'failed'
+    ? { cls: 'is-error', text: 'Save failed' }
+    : edit?.status === 'saving'
+      ? { cls: 'is-saving', text: 'Saving…' }
+      : edit?.status === 'restored'
+        ? { cls: 'is-warn', text: 'Restored unsaved draft' }
+        : edit
+          ? { cls: 'is-warn', text: 'Unsaved changes' }
+          : hasPrompt
+            ? { cls: 'is-saved', text: 'Saved' }
+            : { cls: '', text: 'Draft' }
+
+  const refDirty = Boolean(refDraft && refDraft.status !== 'saving')
+  const refAutosaveStatus = refDraft?.status === 'failed'
+    ? { cls: 'is-error', text: 'Save failed' }
+    : refDraft?.status === 'saving'
+      ? { cls: 'is-saving', text: 'Saving…' }
+      : refDraft
+        ? { cls: 'is-warn', text: 'Unsaved' }
+        : null
+
+  function handlePromptKeyDown(event) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault()
+      if (canEdit && !busy) void flushPanel(panel.id).catch(() => {})
+    }
+  }
 
   return (
-    <section className={workspaceClass} aria-label="Video Workspace">
-      <PanelList
+    <section className={`vw-nle${timelineCollapsed ? ' is-timeline-collapsed' : ''}`} aria-label="Video Workspace">
+      <div className="vw-nle-main">
+        <TakeMonitor
+          panel={panel}
+          takes={takes}
+          activeTakeIndex={clampedTakeIndex}
+          setActiveTakeIndex={setActiveTakeIndex}
+          models={data.renderModels}
+          aspectRatio={data.aspectRatio}
+          canEdit={canEdit}
+          selectingTakeId={selectingTakeId}
+          onSelectTake={selectTake}
+          onFullscreen={setFullscreenTake}
+        />
+
+        <main className="vw-nle-inspector" aria-label="Panel editor">
+          <header className="vw-nle-pane-head vw-nle-inspector-head">
+            <div className="vw-nle-panel-title">
+              <h1>Panel {panel.number}</h1>
+              <div className="vw-nle-badges">
+                {shotsRange && <span>{shotsRange}</span>}
+                <span>{shortTime(panel.duration)}</span>
+                <span>Rev {data.tableRevision}</span>
+                <span className="vw-nle-base-lock" title="Project base video model"><LockKeyhole size={10} /> {data.model.name}</span>
+              </div>
+            </div>
+            <div className="vw-nle-head-actions">
+              {canEdit && (
+                <>
+                  {hasPrompt ? (
+                    <button
+                      type="button"
+                      className="vw-nle-refine-btn"
+                      disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
+                      onClick={() => { setError(''); setRefinePanel(panel.id) }}
+                    >
+                      <Sparkles size={13} />
+                      <span>AI refine</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="vw-nle-refine-btn"
+                      disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
+                      onClick={() => startPrompt()}
+                    >
+                      <Sparkles size={13} />
+                      <span>Generate prompt</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="vw-pill-btn"
+                    disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
+                    onClick={() => startPrompt()}
+                  >
+                    <RefreshCw size={12} />
+                    <span>Regenerate</span>
+                  </button>
+                </>
+              )}
+              <button type="button" className="vw-nav-btn" onClick={reload} aria-label="Refresh workspace" title="Refresh workspace">
+                <RefreshCw size={13} />
+              </button>
+            </div>
+          </header>
+
+          <div className="vw-nle-inspector-body vw-nle-stacked-body">
+            <section className="vw-nle-refs-section" aria-label="Asset references">
+              <div className="vw-section-head">
+                <div className="vw-section-title">
+                  <h3>References</h3>
+                  {renderModel.maxImages !== null && (
+                    <span className={`vw-limit-pill${tooManyReferences ? ' is-over' : ''}`}>
+                      {referenceCount}/{renderModel.maxImages} images
+                    </span>
+                  )}
+                  {refAutosaveStatus && (
+                    <span className={`vw-save-pill ${refAutosaveStatus.cls}`} aria-live="polite" title={refDraft?.error || undefined}>
+                      <i aria-hidden="true" />
+                      {refAutosaveStatus.text}
+                    </span>
+                  )}
+                  {canEdit && refDirty && (
+                    <button
+                      type="button"
+                      className="vw-save-action-btn"
+                      disabled={busy}
+                      title="Save reference changes now"
+                      onClick={() => { void flushPanel(panel.id).catch(() => {}) }}
+                    >
+                      {refDraft?.status === 'failed' ? 'Retry' : 'Save'}
+                    </button>
+                  )}
+                  {canEdit && refDraft?.status === 'failed' && (
+                    <button
+                      type="button"
+                      className="vw-save-action-btn is-muted"
+                      disabled={busy}
+                      onClick={() => discardRefDraft(basePanel)}
+                    >
+                      Discard
+                    </button>
+                  )}
+                </div>
+                {canEdit && excludedCount > 0 && (
+                  <button
+                    type="button"
+                    className="vw-text-btn"
+                    disabled={busy}
+                    onClick={() => editReferences(basePanel, { ...effectiveRefs, excludedAssetIds: [] })}
+                  >
+                    Include all ({excludedCount})
+                  </button>
+                )}
+              </div>
+
+              <div className="vw-nle-refs-row">
+                <div className="vw-nle-refs-scroll">
+                  {panel.references.map((asset) => {
+                    const excluded = asset.canInclude && !asset.included
+                    return (
+                      <div className={`vw-ref-tile${excluded ? ' is-excluded' : ''}`} key={asset.id}>
+                        <div className="vw-ref-thumb">
+                          {asset.imageUrl ? (
+                            <img src={asset.imageUrl} alt="" loading="lazy" />
+                          ) : (
+                            <div className="vw-ref-placeholder">
+                              {asset.available ? <FileText size={16} /> : <Images size={16} />}
+                              <span>{asset.available ? 'Text' : 'N/A'}</span>
+                            </div>
+                          )}
+                          {asset.imageNumber && !excluded && <span className="vw-ref-badge">@{asset.imageNumber}</span>}
+                          {canEdit && (
+                            <div className="vw-ref-overlay-actions">
+                              {asset.canInclude && (
+                                <button
+                                  type="button"
+                                  className="vw-ref-mini-btn"
+                                  disabled={busy}
+                                  title={excluded ? `Include ${asset.name}` : `Disable ${asset.name} for use`}
+                                  aria-label={excluded ? `Include ${asset.name}` : `Disable ${asset.name} for use`}
+                                  onClick={() => editReferences(basePanel, {
+                                    ...effectiveRefs,
+                                    excludedAssetIds: asset.included
+                                      ? [...effectiveRefs.excludedAssetIds, asset.id]
+                                      : effectiveRefs.excludedAssetIds.filter((id) => id !== asset.id),
+                                  })}
+                                >
+                                  {excluded ? <EyeOff size={12} /> : <Eye size={12} />}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="vw-ref-mini-btn is-remove"
+                                disabled={busy}
+                                title={`Remove ${asset.name}`}
+                                aria-label={`Remove ${asset.name}`}
+                                onClick={() => {
+                                  const nextExcluded = effectiveRefs.excludedAssetIds.filter((item) => item !== asset.id)
+                                  if (asset.added) {
+                                    editReferences(basePanel, {
+                                      ...effectiveRefs,
+                                      addedAssetIds: effectiveRefs.addedAssetIds.filter((item) => item !== asset.id),
+                                      excludedAssetIds: nextExcluded,
+                                    })
+                                  } else {
+                                    editReferences(basePanel, {
+                                      ...effectiveRefs,
+                                      removedAssetIds: effectiveRefs.removedAssetIds.includes(asset.id)
+                                        ? effectiveRefs.removedAssetIds
+                                        : [...effectiveRefs.removedAssetIds, asset.id],
+                                      excludedAssetIds: nextExcluded,
+                                    })
+                                  }
+                                }}
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <span className="vw-ref-name" title={asset.name}>{asset.name}</span>
+                      </div>
+                    )
+                  })}
+                  {!panel.references.length && <p className="vw-muted vw-nle-refs-empty">No asset references yet.</p>}
+                </div>
+
+                <div className="vw-nle-refs-fixed">
+                  {canEdit && (
+                    <button type="button" className="vw-ref-ctrl-btn" disabled={busy} onClick={() => { setError(''); setPickerPanel(panel.id) }}>
+                      <Plus size={13} aria-hidden="true" />
+                      <span>Add</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`vw-ref-ctrl-btn${shotsOpen ? ' is-active' : ''}`}
+                    aria-expanded={shotsOpen}
+                    onClick={() => setShotsOpen((open) => !open)}
+                  >
+                    <Layers size={13} aria-hidden="true" />
+                    <span>Shots ({panel.shots.length})</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {shotsOpen && (
+              <div className="vw-nle-shots-drawer">
+                {panel.shots.map((shot) => (
+                  <article className="vw-nle-shot-item" key={shotKey(shot)}>
+                    <header>
+                      <span className="sb-shot-index">S{shot.shotNumber}</span>
+                      <strong>{shot.scene}</strong>
+                      <span className="vw-nle-shot-time">{shortTime(shot.panelStart)} – {shortTime(shot.panelEnd)} · {shortTime(shot.panelEnd - shot.panelStart)}</span>
+                    </header>
+                    <p>{shot.description}</p>
+                    {(shot.from > 0 || shot.to < shot.duration) && (
+                      <small>Source segment {time(shot.from)} – {time(shot.to)}</small>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+
+            <section className="vw-nle-prompt-section" aria-label="Video prompt" onKeyDownCapture={handlePromptKeyDown}>
+              <div className="vw-nle-prompt-head">
+                <div className="vw-section-title">
+                  <h3>Prompt</h3>
+                  <span className={`vw-save-pill ${autosaveStatus.cls}`} aria-live="polite">
+                    <i aria-hidden="true" />
+                    {autosaveStatus.text}
+                  </span>
+                  {canEdit && isDirty && (
+                    <button
+                      type="button"
+                      className="vw-save-action-btn"
+                      disabled={busy}
+                      title="Save prompt now (Ctrl+S)"
+                      onClick={() => { void flushPanel(panel.id).catch(() => {}) }}
+                    >
+                      {edit?.status === 'failed' ? 'Retry' : 'Save'}
+                    </button>
+                  )}
+                  {canEdit && edit?.status === 'restored' && (
+                    <button
+                      type="button"
+                      className="vw-save-action-btn is-muted"
+                      disabled={busy}
+                      onClick={() => discardDraft(panel)}
+                    >
+                      Discard
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="vw-nav-btn vw-nle-expand-head-btn"
+                  aria-label="Expand prompt editor"
+                  title="Expand prompt editor"
+                  onClick={() => setExpandPrompt(true)}
+                >
+                  <Maximize2 size={12} />
+                </button>
+              </div>
+
+              <div className="vw-nle-prompt-box">
+                <VideoPromptInput
+                  key={panel.id}
+                  value={prompt}
+                  references={panel.references}
+                  readOnly={!canEdit || busy}
+                  onChange={(text) => { setPromptFailures((current) => ({ ...current, [panel.id]: '' })); editPrompt(panel, text) }}
+                  onBlur={() => { void flushPanel(panel.id).catch(() => {}) }}
+                />
+              </div>
+
+              <div className="vw-notices">
+                {pendingPrompt && <p className="vw-notice" role="status"><LoaderCircle size={13} className="production-spin" /> The production agent is updating this panel in the background.</p>}
+                {showRefChanged && (
+                  <p className="vw-notice is-warn vw-notice-dismiss" role="status">
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <span>References changed — review any @Image tags in the prompt.</span>
+                    <button type="button" aria-label="Dismiss notice" onClick={() => setDismissedRefNotice((prev) => new Set(prev).add(`${panel.id}:${panel.revision}`))}>
+                      <X size={13} />
+                    </button>
+                  </p>
+                )}
+                {tooManyReferences && <p className="vw-notice is-error" role="status">This panel uses {referenceCount} images. Exclude references to stay within {renderModel.name}’s {renderModel.maxImages}-image limit.</p>}
+                {canEdit && !data.canGenerateTake && <p className="vw-notice">Configure ArgoLink on the backend to generate takes.</p>}
+                {refDraft?.error && <p className="vw-notice is-error" role="alert">{refDraft.error}</p>}
+                {edit?.error && <p className="vw-notice is-error" role="alert">{edit.error}</p>}
+                {promptFailures[panel.id] && <p className="vw-notice is-error" role="alert">{promptFailures[panel.id]}</p>}
+                {error && !pickerPanel && !refinePanel && <p className="vw-notice is-error" role="alert">{error}</p>}
+              </div>
+            </section>
+          </div>
+
+          <footer className="vw-nle-gen-bar">
+            <div className="vw-nle-gen-controls">
+              <div className="vw-nle-field">
+                <span>Model</span>
+                <label className="vw-control-pill vw-model-pill">
+                  <select value={panel.renderModel} disabled={!canEdit || promptBusy} aria-label="Render model" onChange={(event) => updatePanel({ renderModel: event.target.value })}>
+                    {data.renderModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                  </select>
+                  <ChevronDown size={12} className="vw-select-chevron" aria-hidden="true" />
+                </label>
+              </div>
+              <div className="vw-nle-field">
+                <span>Resolution</span>
+                <label className="vw-control-pill vw-model-pill">
+                  <SlidersHorizontal size={12} aria-hidden="true" />
+                  <select value={panel.resolution} disabled={!canEdit || promptBusy} aria-label="Resolution" onChange={(event) => updatePanel({ resolution: event.target.value })}>
+                    {panel.resolutions.map((resolution) => <option key={resolution} value={resolution}>{resolutionLabel(resolution)}</option>)}
+                  </select>
+                  <ChevronDown size={12} className="vw-select-chevron" aria-hidden="true" />
+                </label>
+              </div>
+              <div className="vw-nle-field">
+                <span>Duration</span>
+                <label className="vw-control-pill vw-model-pill">
+                  <Clock size={12} aria-hidden="true" />
+                  <select value={panel.renderDuration ?? ''} disabled={!canEdit || promptBusy} aria-label="Duration" onChange={(event) => updatePanel({ renderDuration: event.target.value ? Number(event.target.value) : null })}>
+                    <option value="">Auto · {shortTime(panel.autoRenderSeconds)}</option>
+                    {durations.map((duration) => <option key={duration} value={duration}>{shortTime(duration)}</option>)}
+                  </select>
+                  <ChevronDown size={12} className="vw-select-chevron" aria-hidden="true" />
+                </label>
+              </div>
+              <div className="vw-nle-field">
+                <span>Aspect</span>
+                <span className="vw-control-pill vw-nle-aspect-pill" title="Project aspect ratio">
+                  <Smartphone size={12} aria-hidden="true" />
+                  <span>{data.aspectRatio}</span>
+                </span>
+              </div>
+              <div className="vw-nle-field vw-nle-field-audio">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={panel.generateAudio}
+                  className={`vw-nle-audio-toggle${panel.generateAudio ? ' is-on' : ''}`}
+                  disabled={!canEdit || promptBusy || renderModel.audioRequired}
+                  title={renderModel.audioRequired ? 'Audio is required for this model' : panel.generateAudio ? 'Audio enabled — click to mute' : 'Silent — click to enable audio'}
+                  onClick={() => updatePanel({ generateAudio: !panel.generateAudio })}
+                >
+                  {panel.generateAudio ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                  <span>Audio</span>
+                  <i className="vw-switch-track" aria-hidden="true"><b /></i>
+                </button>
+              </div>
+            </div>
+
+            {canEdit && (
+              <button type="button" className="vw-generate-btn vw-nle-gen-cta" disabled={!canStartTake} onClick={startTake}>
+                {hasActiveTake ? <LoaderCircle size={15} className="production-spin" /> : <Clapperboard size={15} aria-hidden="true" />}
+                <span>{hasActiveTake ? 'Generating…' : 'Generate take'}</span>
+              </button>
+            )}
+          </footer>
+        </main>
+      </div>
+
+      <SequenceTimeline
         panels={data.panels}
-        selected={panel.id}
+        selectedId={panel.id}
         choose={choosePanel}
         takesFor={takesFor}
         checked={checked}
         setChecked={setChecked}
-        collapsed={leftCollapsed}
-        setCollapsed={setLeftCollapsed}
+        collapsed={timelineCollapsed}
+        setCollapsed={setTimelineCollapsed}
         canEdit={canEdit}
         canGeneratePrompt={data.canGeneratePrompt}
         canGenerateTake={data.canGenerateTake}
@@ -786,187 +1237,6 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         onPlaySequence={setPlaylist}
       />
 
-      <main className="vw-center" aria-label="Panel editor">
-        <header className="vw-center-header">
-          <div className="vw-center-title">
-            <h1>Panel {panel.number}</h1>
-            <div className="vw-center-meta">
-              {shotsRange && <span className="vw-meta-caps">{shotsRange}</span>}
-              {shotsRange && <i aria-hidden="true">·</i>}
-              <span>{shortTime(panel.duration)}</span>
-              <i aria-hidden="true">·</i>
-              <span>{resolutionLabel(panel.resolution)}</span>
-              <i aria-hidden="true">·</i>
-              <span>Rev {data.tableRevision}</span>
-            </div>
-          </div>
-          <div className="vw-center-actions">
-            <span className="vw-base-model" title="Project base video model">
-              <LockKeyhole size={12} aria-hidden="true" />
-              <span>{data.model.name}</span>
-            </span>
-            <button type="button" className="vw-nav-btn" onClick={reload} aria-label="Refresh workspace" title="Refresh workspace">
-              <RefreshCw size={14} />
-            </button>
-            <div className="vw-nav-pair" role="group" aria-label="Navigate panels">
-              <button type="button" className="vw-nav-btn" disabled={!prevPanel} onClick={() => prevPanel && choosePanel(prevPanel.id)} aria-label="Previous panel" title={prevPanel ? `Panel ${prevPanel.number}` : 'No previous panel'}>
-                <ChevronLeft size={15} />
-              </button>
-              <button type="button" className="vw-nav-btn" disabled={!nextPanel} onClick={() => nextPanel && choosePanel(nextPanel.id)} aria-label="Next panel" title={nextPanel ? `Panel ${nextPanel.number}` : 'No next panel'}>
-                <ChevronRight size={15} />
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <div className="vw-center-body">
-          <PanelAssets
-            references={panel.references}
-            maxImages={renderModel.maxImages}
-            referenceCount={referenceCount}
-            shotCount={panel.shots.length}
-            shotsOpen={shotsOpen}
-            onToggleShots={() => setShotsOpen((open) => !open)}
-            excludedCount={excludedCount}
-            onIncludeAll={() => updatePanel({ excludedAssetIds: [] })}
-            canEdit={canEdit}
-            busy={busy}
-            add={() => { setError(''); setPickerPanel(panel.id) }}
-            remove={(id) => updatePanel({ addedAssetIds: panel.addedAssetIds.filter((item) => item !== id) })}
-            toggle={(asset) => updatePanel({ excludedAssetIds: asset.included ? [...panel.excludedAssetIds, asset.id] : panel.excludedAssetIds.filter((id) => id !== asset.id) })}
-          />
-
-          {shotsOpen && <PanelShotsDrawer key={panel.id} shots={panel.shots} />}
-
-          <section className="vw-prompt-section" aria-label="Video prompt">
-            <div className="vw-prompt-head">
-              <div className="vw-section-title">
-                <h3>Prompt</h3>
-                <span className={`vw-save-pill ${autosaveStatus.cls}`} aria-live="polite">
-                  <i aria-hidden="true" />
-                  {autosaveStatus.text}
-                </span>
-              </div>
-              <div className="vw-prompt-actions">
-                {canEdit && (
-                  <>
-                    <button
-                      type="button"
-                      className="vw-pill-btn"
-                      disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
-                      onClick={() => startPrompt()}
-                    >
-                      {hasPrompt ? <RefreshCw size={13} /> : <Sparkles size={13} />}
-                      <span>{hasPrompt ? 'Regenerate' : 'Generate prompt'}</span>
-                    </button>
-                    {hasPrompt && (
-                      <button
-                        type="button"
-                        className="vw-pill-btn is-accent-tint"
-                        disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
-                        onClick={() => { setError(''); setRefinePanel(panel.id) }}
-                      >
-                        <Sparkles size={13} />
-                        <span>AI refine</span>
-                      </button>
-                    )}
-                  </>
-                )}
-                <button
-                  type="button"
-                  className="vw-nav-btn"
-                  aria-label="Expand prompt editor"
-                  title="Expand prompt editor"
-                  onClick={() => setExpandPrompt(true)}
-                >
-                  <Maximize2 size={13} />
-                </button>
-              </div>
-            </div>
-
-            <div className="vw-prompt-frame">
-              <VideoPromptInput
-                key={panel.id}
-                value={prompt}
-                references={panel.references}
-                readOnly={!canEdit || busy}
-                onChange={(text) => { setPromptFailures((current) => ({ ...current, [panel.id]: '' })); editPrompt(panel, text) }}
-                onBlur={() => { void flushPrompt(panel.id).catch(() => {}) }}
-              />
-            </div>
-
-            <div className="vw-notices">
-              {pendingPrompt && <p className="vw-notice" role="status"><LoaderCircle size={13} className="production-spin" /> The production agent is updating this panel in the background.</p>}
-              {panel.referencesChanged && <p className="vw-notice is-warn" role="status">Asset references changed — review any @Image tags in your prompt.</p>}
-              {tooManyReferences && <p className="vw-notice is-error" role="status">This panel uses {referenceCount} images. Exclude references to stay within {renderModel.name}’s {renderModel.maxImages}-image limit.</p>}
-              {canEdit && !data.canGenerateTake && <p className="vw-notice">Configure ArgoLink on the backend to generate takes.</p>}
-              {edit?.error && <p className="vw-notice is-error" role="alert">{edit.error}</p>}
-              {promptFailures[panel.id] && <p className="vw-notice is-error" role="alert">{promptFailures[panel.id]}</p>}
-              {error && !pickerPanel && !refinePanel && <p className="vw-notice is-error" role="alert">{error}</p>}
-            </div>
-          </section>
-        </div>
-
-        <footer className="vw-footer">
-          <div className="vw-controls">
-            <label className="vw-control-pill vw-model-pill" title="Render model">
-              <select value={panel.renderModel} disabled={!canEdit || promptBusy} aria-label="Render model" onChange={(event) => updatePanel({ renderModel: event.target.value })}>
-                {data.renderModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-              </select>
-              <ChevronDown size={13} className="vw-select-chevron" aria-hidden="true" />
-            </label>
-
-            <label className="vw-control-pill" title="Resolution">
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              <select value={panel.resolution} disabled={!canEdit || promptBusy} aria-label="Resolution" onChange={(event) => updatePanel({ resolution: event.target.value })}>
-                {panel.resolutions.map((resolution) => <option key={resolution} value={resolution}>{resolutionLabel(resolution)}</option>)}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              className={`vw-control-pill vw-audio-btn${panel.generateAudio ? ' is-on' : ''}`}
-              disabled={!canEdit || promptBusy || renderModel.audioRequired}
-              aria-pressed={panel.generateAudio}
-              title={renderModel.audioRequired ? 'Audio is required for this model' : panel.generateAudio ? 'Audio enabled — click to mute' : 'Silent — click to enable audio'}
-              onClick={() => updatePanel({ generateAudio: !panel.generateAudio })}
-            >
-              {panel.generateAudio ? <Volume2 size={14} aria-hidden="true" /> : <VolumeX size={14} aria-hidden="true" />}
-              <span>{panel.generateAudio ? 'Audio' : 'Silent'}</span>
-            </button>
-
-            <label className="vw-control-pill" title="Duration">
-              <Clock size={13} aria-hidden="true" />
-              <select value={panel.renderDuration ?? ''} disabled={!canEdit || promptBusy} aria-label="Duration" onChange={(event) => updatePanel({ renderDuration: event.target.value ? Number(event.target.value) : null })}>
-                <option value="">Auto · {shortTime(panel.autoRenderSeconds)}</option>
-                {durations.map((duration) => <option key={duration} value={duration}>{shortTime(duration)}</option>)}
-              </select>
-            </label>
-
-            <span className="vw-ratio-chip" title="Project aspect ratio">{data.aspectRatio}</span>
-          </div>
-
-          {canEdit && (
-            <button type="button" className="vw-generate-btn" disabled={!canStartTake} onClick={startTake}>
-              {hasActiveTake ? <LoaderCircle size={15} className="production-spin" /> : <Zap size={15} aria-hidden="true" />}
-              <span>{hasActiveTake ? 'Generating…' : `Generate take ${nextTakeNumber}`}</span>
-            </button>
-          )}
-        </footer>
-      </main>
-
-      <Takes
-        takes={takes}
-        models={data.renderModels}
-        aspectRatio={data.aspectRatio}
-        canEdit={canEdit}
-        busy={Boolean(selectingTakeId)}
-        collapsed={rightCollapsed}
-        setCollapsed={setRightCollapsed}
-        onSelect={selectTake}
-        onFullscreen={setFullscreenTake}
-      />
-
       {fullscreenTake && (
         <Modal title={fullscreenTake.label} close={() => setFullscreenTake(null)} className="asset-image-dialog">
           <video className="video-take-fullscreen" src={fullscreenTake.videoUrl} controls autoPlay playsInline />
@@ -974,19 +1244,24 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
       )}
       {expandPrompt && (
         <Modal title={`Panel ${panel.number} — Prompt editor`} close={() => setExpandPrompt(false)} className="vw-expand-prompt-dialog">
-          <div className="vw-expanded-prompt">
+          <div className="vw-expanded-prompt" onKeyDownCapture={handlePromptKeyDown}>
             <VideoPromptInput
               key={`${panel.id}-expanded`}
               value={prompt}
               references={panel.references}
               readOnly={!canEdit || busy}
               onChange={(text) => { setPromptFailures((current) => ({ ...current, [panel.id]: '' })); editPrompt(panel, text) }}
-              onBlur={() => { void flushPrompt(panel.id).catch(() => {}) }}
+              onBlur={() => { void flushPanel(panel.id).catch(() => {}) }}
             />
             <div className="vw-expanded-footer">
               <span className={`vw-save-pill ${autosaveStatus.cls}`}><i aria-hidden="true" />{autosaveStatus.text}</span>
+              {canEdit && isDirty && (
+                <button type="button" className="vw-save-action-btn" disabled={busy} onClick={() => { void flushPanel(panel.id).catch(() => {}) }}>
+                  {edit?.status === 'failed' ? 'Retry' : 'Save'}
+                </button>
+              )}
               <span className="vw-char-count">{prompt.length.toLocaleString()} / 12,000</span>
-              <button type="button" className="button button-primary compact" onClick={() => setExpandPrompt(false)}>Done</button>
+              <button type="button" className="button button-primary compact" onClick={() => { void flushPanel(panel.id).catch(() => {}); setExpandPrompt(false) }}>Done</button>
             </div>
           </div>
         </Modal>
@@ -999,7 +1274,20 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
           busy={busy}
           error={error}
           onClose={() => { setPickerPanel(null); setError('') }}
-          onChoose={(id) => updatePanel({ addedAssetIds: [...panel.addedAssetIds, id] }, () => setPickerPanel(null))}
+          onChoose={(id) => {
+            if (effectiveRefs.removedAssetIds.includes(id)) {
+              editReferences(basePanel, {
+                ...effectiveRefs,
+                removedAssetIds: effectiveRefs.removedAssetIds.filter((item) => item !== id),
+              })
+            } else {
+              editReferences(basePanel, {
+                ...effectiveRefs,
+                addedAssetIds: [...effectiveRefs.addedAssetIds, id],
+              })
+            }
+            setPickerPanel(null)
+          }}
         />
       )}
       {refinePanel === panel.id && (

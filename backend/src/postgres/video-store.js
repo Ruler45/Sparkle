@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 const emptyVideoPanel = {
-  prompt: '', addedAssetIds: [], excludedAssetIds: [], promptSignature: '', renderModel: null,
+  prompt: '', addedAssetIds: [], excludedAssetIds: [], removedAssetIds: [], promptSignature: '', renderModel: null,
   renderDuration: null, resolution: '720p', generateAudio: true, revision: 0,
 }
 
 const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_asset_ids AS "excludedAssetIds",
-  prompt_signature AS "promptSignature", render_model AS "renderModel", render_duration AS "renderDuration",
-  render_resolution AS resolution, render_audio AS "generateAudio", revision`
+  removed_asset_ids AS "removedAssetIds", prompt_signature AS "promptSignature", render_model AS "renderModel",
+  render_duration AS "renderDuration", render_resolution AS resolution, render_audio AS "generateAudio", revision`
 const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
   video_url AS "videoUrl", progress, error, (is_selected = 1) AS "isSelected", created_at AS "createdAt",
   COALESCE(settings::jsonb->>'resolution', '720p') AS resolution,
@@ -14,7 +14,13 @@ const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, d
   COALESCE((settings::jsonb->>'generateAudio')::boolean, true) AS "generateAudio"`
 
 function panel(row) {
-  return row ? { ...row, addedAssetIds: JSON.parse(row.addedAssetIds), excludedAssetIds: JSON.parse(row.excludedAssetIds), generateAudio: !!row.generateAudio } : emptyVideoPanel
+  return row ? {
+    ...row,
+    addedAssetIds: JSON.parse(row.addedAssetIds),
+    excludedAssetIds: JSON.parse(row.excludedAssetIds),
+    removedAssetIds: JSON.parse(row.removedAssetIds ?? '[]'),
+    generateAudio: !!row.generateAudio,
+  } : emptyVideoPanel
 }
 
 export function createPostgresVideoStore(pool) {
@@ -25,14 +31,14 @@ export function createPostgresVideoStore(pool) {
     getVideoPanel: async (scriptId, model, id) => panel(await one(`SELECT ${panelFields} FROM production_video_panels WHERE script_id=$1 AND model=$2 AND id=$3`, [scriptId, model, id])),
     async saveVideoPanel(scriptId, model, id, value, revision) {
       const args = [id, scriptId, model, value.prompt, JSON.stringify(value.addedAssetIds), JSON.stringify(value.excludedAssetIds),
-        value.promptSignature, value.renderModel, value.renderDuration, value.resolution, Number(value.generateAudio)]
+        JSON.stringify(value.removedAssetIds ?? []), value.promptSignature, value.renderModel, value.renderDuration, value.resolution, Number(value.generateAudio)]
       const sql = revision
-        ? `UPDATE production_video_panels SET prompt=$4, added_asset_ids=$5, excluded_asset_ids=$6, prompt_signature=$7,
-          render_model=$8, render_duration=$9, render_resolution=$10, render_audio=$11, revision=revision+1
-          WHERE id=$1 AND script_id=$2 AND model=$3 AND revision=$12 RETURNING ${panelFields}`
-        : `INSERT INTO production_video_panels (id, script_id, model, prompt, added_asset_ids, excluded_asset_ids, prompt_signature,
+        ? `UPDATE production_video_panels SET prompt=$4, added_asset_ids=$5, excluded_asset_ids=$6, removed_asset_ids=$7, prompt_signature=$8,
+          render_model=$9, render_duration=$10, render_resolution=$11, render_audio=$12, revision=revision+1
+          WHERE id=$1 AND script_id=$2 AND model=$3 AND revision=$13 RETURNING ${panelFields}`
+        : `INSERT INTO production_video_panels (id, script_id, model, prompt, added_asset_ids, excluded_asset_ids, removed_asset_ids, prompt_signature,
           render_model, render_duration, render_resolution, render_audio, revision)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1) ON CONFLICT (id) DO NOTHING RETURNING ${panelFields}`
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1) ON CONFLICT (id) DO NOTHING RETURNING ${panelFields}`
       const result = await one(sql, revision ? [...args, revision] : args)
       return result ? panel(result) : null
     },

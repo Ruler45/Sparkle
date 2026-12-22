@@ -88,7 +88,7 @@ function panelDraftData(model, panel, draft, assets) {
     renderModel: renderModel.id, renderDuration: draft.renderDuration, renderSeconds, autoRenderSeconds,
     resolutions, resolution: resolutions.includes(draft.resolution) ? draft.resolution : resolutions.includes('720p') ? '720p' : resolutions[0],
     generateAudio: renderModel.audioRequired || draft.generateAudio,
-    addedAssetIds: draft.addedAssetIds, excludedAssetIds: draft.excludedAssetIds,
+    addedAssetIds: draft.addedAssetIds, excludedAssetIds: draft.excludedAssetIds, removedAssetIds: draft.removedAssetIds ?? [],
     referencesChanged: !!draft.prompt.trim() && draft.promptSignature !== signature,
   }
 }
@@ -447,9 +447,13 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const { script, model, panel, draft, assets } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
     assertRevision(draft, body.revision)
     const assetIds = new Set([...assets.map(({ id }) => id), ...draft.addedAssetIds])
+    const currentRemoved = draft.removedAssetIds ?? []
     const addedAssetIds = body.addedAssetIds === undefined ? draft.addedAssetIds : readIds(body.addedAssetIds, assetIds).filter((id) => !panel.assetIds.includes(id))
-    const excludedAssetIds = body.excludedAssetIds === undefined ? draft.excludedAssetIds : readIds(body.excludedAssetIds, new Set([...panel.assetIds, ...addedAssetIds]))
-    const values = { ...draft, addedAssetIds, excludedAssetIds: excludedAssetIds.filter((id) => panel.assetIds.includes(id) || addedAssetIds.includes(id)) }
+    const removedAssetIds = body.removedAssetIds === undefined ? currentRemoved : readIds(body.removedAssetIds, new Set(panel.assetIds))
+    const activeAssetSet = new Set([...panel.assetIds.filter((id) => !removedAssetIds.includes(id)), ...addedAssetIds])
+    const allowedExcludedSet = new Set([...panel.assetIds, ...draft.addedAssetIds, ...addedAssetIds, ...draft.excludedAssetIds])
+    const excludedAssetIds = body.excludedAssetIds === undefined ? draft.excludedAssetIds : readIds(body.excludedAssetIds, allowedExcludedSet)
+    const values = { ...draft, addedAssetIds, removedAssetIds, excludedAssetIds: excludedAssetIds.filter((id) => activeAssetSet.has(id)) }
     if (body.renderModel !== undefined) values.renderModel = readModel(body.renderModel).id
     const { renderModel } = renderSettings(model, panel, values)
     if (body.prompt !== undefined) {
@@ -479,6 +483,18 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       values.generateAudio = body.generateAudio
     }
     if (renderModel.audioRequired) values.generateAudio = true
+    const sameIdSet = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())
+    const unchanged = draft.revision > 0 &&
+      values.prompt === draft.prompt &&
+      values.promptSignature === draft.promptSignature &&
+      values.renderModel === draft.renderModel &&
+      values.renderDuration === draft.renderDuration &&
+      values.resolution === draft.resolution &&
+      values.generateAudio === draft.generateAudio &&
+      sameIdSet(values.addedAssetIds, draft.addedAssetIds) &&
+      sameIdSet(values.excludedAssetIds, draft.excludedAssetIds) &&
+      sameIdSet(values.removedAssetIds, currentRemoved)
+    if (unchanged) return res.json(panelDraftData(model, panel, draft, assets))
     const saved = await store.saveVideoPanel(script.id, model.id, panel.id, values, draft.revision)
     if (!saved) throw panelChanged()
     res.json(panelDraftData(model, panel, saved, assets))
