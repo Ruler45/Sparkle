@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from 'react'
-import { BookOpen, ChevronLeft, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronsUpDown, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
@@ -22,13 +22,26 @@ function Avatar({ name }) {
 
 function SidebarAccount({ user, profile, leave }) {
   if (!user) return null
-  return <details className="sidebar-account">
-    <summary title="Account"><Avatar name={user.displayName || user.email} /><span className="project-sidebar-label">{user.displayName || user.email}</span></summary>
-    <div className="sidebar-account-menu">
-      <strong>{user.displayName || user.email}</strong><span>{profile?.role}</span>
-      <button type="button" onClick={leave}><LogOut size={16} /> Sign out</button>
-    </div>
-  </details>
+  const label = user.displayName || user.email
+  return (
+    <details className="sidebar-account">
+      <summary title={label}>
+        <Avatar name={label} />
+        <span className="sidebar-account-text project-sidebar-label">
+          <span className="sidebar-account-name">{label}</span>
+          {profile?.role && <span className="sidebar-account-role">{profile.role}</span>}
+        </span>
+        <ChevronsUpDown size={13} className="sidebar-account-caret project-sidebar-label" aria-hidden="true" />
+      </summary>
+      <div className="sidebar-account-menu">
+        <div className="sidebar-account-meta">
+          <strong>{label}</strong>
+          {profile?.role && <span>{profile.role}</span>}
+        </div>
+        <button type="button" onClick={leave}><LogOut size={13} /> Sign out</button>
+      </div>
+    </details>
+  )
 }
 
 export function Workspace() {
@@ -64,16 +77,23 @@ export function Workspace() {
   if (accessDenied) return null
   return (
     <div className="workspace">
-      {!projectView && <nav className="workspace-sidebar" aria-label="Workspace">
-          <Brand to="/app" />
-            <NavLink to="/app" end><LayoutGrid size={17} /> Projects</NavLink>
-            <NavLink to="/app/independent-videos"><Film size={17} /> Independent videos</NavLink>
-            {profile.data?.role === 'admin' && <>
-              <NavLink to="/app/team"><Shield size={17} /> Team</NavLink>
-              <NavLink to="/app/handbooks"><BookOpen size={17} /> Handbooks</NavLink>
-            </>}
+      {!projectView && (
+        <nav className="workspace-sidebar" aria-label="Workspace">
+          <div className="sidebar-brand-row"><Brand to="/app" /></div>
+          <div className="sidebar-nav-group">
+            <NavLink to="/app" end><LayoutGrid size={15} /><span>Projects</span></NavLink>
+            <NavLink to="/app/independent-videos"><Film size={15} /><span>Independent videos</span></NavLink>
+          </div>
+          {profile.data?.role === 'admin' && (
+            <div className="sidebar-nav-group">
+              <span className="sidebar-section-label">Admin</span>
+              <NavLink to="/app/team"><Shield size={15} /><span>Team</span></NavLink>
+              <NavLink to="/app/handbooks"><BookOpen size={15} /><span>Handbooks</span></NavLink>
+            </div>
+          )}
           <SidebarAccount user={user} profile={profile.data} leave={leave} />
-      </nav>}
+        </nav>
+      )}
       <main className={`app-main page-width${projectView ? '' : ' has-workspace-sidebar'}`}>
         {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
         {profile.data ? <Outlet context={{ user, profile: profile.data, leave }} /> : <Feedback resource={profile} loading="Opening your workspace…" />}
@@ -223,15 +243,18 @@ function ProjectDialog({ user, project, close, save, initialType }) {
 
 function ProjectCard({ project }) {
   return (
-    <Link className="project-card" to={projectUrl(project)}>
-      <div className={`card-cover cover-${formats.indexOf(project.format)}`}>
-        <Clapperboard size={36} strokeWidth={1.35} />
-        <span className="badge cover-label">{project.access === 'owned' ? 'Owned by you' : 'Shared with you'}</span>
+    <Link className="pl-card" to={projectUrl(project)}>
+      <div className={`pl-cover cover-${formats.indexOf(project.format)}`}>
+        <Clapperboard size={26} strokeWidth={1.4} aria-hidden="true" />
+        <span className="pl-cover-badge">{project.access === 'owned' ? 'Owned' : 'Shared'}</span>
       </div>
-      <div className="card-content">
+      <div className="pl-card-body">
         <h2>{project.title}</h2>
         <p>{project.format} <span aria-hidden="true">·</span> {projectTypes[project.type] ?? projectTypes['video-production']}</p>
-        <div className="card-meta"><span>{project.access === 'owned' ? 'You' : project.ownerName}</span><span>{date.format(new Date(project.updatedAt))}</span></div>
+        <div className="pl-card-meta">
+          <span>{project.access === 'owned' ? 'You' : project.ownerName}</span>
+          <span>{date.format(new Date(project.updatedAt))}</span>
+        </div>
       </div>
     </Link>
   )
@@ -257,31 +280,52 @@ export function Projects({ independent = false }) {
   }
 
   return (
-    <>
-      <div className="app-title">
-        <div><h1>{independent ? 'Independent videos' : 'Projects'}</h1></div>
-        <button className="button button-primary" type="button" onClick={() => setCreating(true)}><Plus size={18} /> New project</button>
-      </div>
-      <div className="project-toolbar">
-        <div className="filter-list" role="group" aria-label="Filter by project access">
-          {[['all', 'All projects'], ['owned', 'Owned by me'], ['shared', 'Shared with me']].map(([value, label]) => (
-            <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
-          ))}
+    <section className="pl-page" aria-labelledby="pl-title">
+      <header className="asset-studio-topbar">
+        <div className="asset-studio-row-main">
+          <div className="asset-studio-title">
+            <h1 id="pl-title">{independent ? 'Independent videos' : 'Projects'}</h1>
+            {resource.data && <span className="asset-studio-count">{visible.length}</span>}
+          </div>
+          <div className="asset-studio-actions">
+            <label className="asset-studio-search">
+              <Search size={14} aria-hidden="true" />
+              <input aria-label="Search projects" placeholder="Search projects…" value={query} onChange={(event) => setQuery(event.target.value)} />
+            </label>
+            <button className="vw-generate-btn asset-primary-btn" type="button" onClick={() => setCreating(true)}>
+              <Plus size={14} aria-hidden="true" />
+              <span>New project</span>
+            </button>
+          </div>
         </div>
-        <label className="search"><Search size={17} aria-hidden="true" /><input aria-label="Search projects" placeholder="Search projects" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-      </div>
-      {!resource.data ? <Feedback resource={resource} loading="Loading projects…" /> : visible.length ? (
-        <div className="project-grid">{visible.map((project) => <ProjectCard project={project} key={project.id} />)}</div>
-      ) : (
-        <div className="empty">
-          <span className="empty-icon"><FolderOpen size={29} strokeWidth={1.5} /></span>
-          <h2>{search ? 'No matching projects' : filter === 'shared' ? 'No shared projects yet' : 'No projects yet'}</h2>
-          <p>{search ? 'Try a different project name.' : filter === 'shared' ? 'Projects will appear here when someone shares them with you.' : 'Create a project to start organizing your production.'}</p>
-          {!search && filter !== 'shared' && <button className="button button-outline" type="button" onClick={() => setCreating(true)}><Plus size={17} /> Create a project</button>}
+        <div className="asset-studio-row-sub">
+          <div className="asset-studio-tabs" role="group" aria-label="Filter by project access">
+            {[['all', 'All projects'], ['owned', 'Owned by me'], ['shared', 'Shared with me']].map(([value, label]) => (
+              <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
+            ))}
+          </div>
         </div>
-      )}
+      </header>
+
+      <div className="pl-scroll">
+        {!resource.data ? <Feedback resource={resource} loading="Loading projects…" /> : visible.length ? (
+          <div className="pl-grid">{visible.map((project) => <ProjectCard project={project} key={project.id} />)}</div>
+        ) : (
+          <div className="empty section-empty asset-empty">
+            <span className="empty-icon"><FolderOpen size={24} strokeWidth={1.4} /></span>
+            <h2>{search ? 'No matching projects' : filter === 'shared' ? 'No shared projects yet' : 'No projects yet'}</h2>
+            <p>{search ? 'Try a different project name.' : filter === 'shared' ? 'Projects will appear here when someone shares them with you.' : 'Create a project to start organizing your production.'}</p>
+            {!search && filter !== 'shared' && (
+              <button className="vw-pill-btn is-accent-tint" type="button" onClick={() => setCreating(true)}>
+                <Plus size={14} /> Create a project
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       {creating && <ProjectDialog initialType={independent ? 'independent' : 'video-production'} user={user} close={() => setCreating(false)} save={create} />}
-    </>
+    </section>
   )
 }
 
@@ -317,24 +361,27 @@ function Sharing({ user, project }) {
   }
 
   return (
-    <section className="surface" aria-labelledby="share-heading">
-      <h2 id="share-heading"><Users size={19} /> Project access</h2>
-      <p>Share with collaborators who have signed in to Sparkle using their Google account.</p>
-      <form className="share-form" onSubmit={(event) => { event.preventDefault(); void change('POST') }}>
+    <section className="po-card" aria-labelledby="share-heading">
+      <header className="po-card-head">
+        <h2 id="share-heading"><Users size={15} aria-hidden="true" /> Project access</h2>
+        {members.data && <span className="asset-studio-count">{members.data.length}</span>}
+      </header>
+      <p className="po-card-desc">Share with collaborators who have signed in with Google.</p>
+      <form className="po-share-form" onSubmit={(event) => { event.preventDefault(); void change('POST') }}>
         <label className="visually-hidden" htmlFor="share-email">Collaborator’s Google email</label>
-        <input id="share-email" type="email" placeholder="Email address" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
-        <button className="button button-primary" type="submit" disabled={busy}><Plus size={17} /> Share</button>
+        <input id="share-email" type="email" placeholder="collaborator@email.com" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
+        <button className="vw-generate-btn asset-primary-btn" type="submit" disabled={busy}><Plus size={14} /> Share</button>
       </form>
       {error && <p className="form-error" role="alert">{error}</p>}
       {!members.data ? <Feedback resource={members} loading="Loading collaborators…" /> : members.data.length ? (
-        <ul className="person-list">
+        <ul className="po-member-list">
           {members.data.map((member) => <li key={member.id}>
             <Avatar name={member.name} />
             <span className="person"><strong>{member.name}</strong><span>{member.email}</span></span>
-            <button className="button button-outline compact" type="button" aria-label={`Remove ${member.name}`} disabled={busy} onClick={() => change('DELETE', member)}>Remove</button>
+            <button className="vw-pill-btn asset-delete-pill" type="button" aria-label={`Remove ${member.name}`} disabled={busy} onClick={() => change('DELETE', member)}>Remove</button>
           </li>)}
         </ul>
-      ) : <p className="subtle">Only you have access right now.</p>}
+      ) : <p className="po-empty-note">Only you have access right now.</p>}
     </section>
   )
 }
@@ -365,21 +412,31 @@ function ProjectView({ projectId }) {
   return (
     <div className={`project-layout${sidebarExpanded ? '' : ' is-sidebar-collapsed'}`}>
       <nav className={`project-sidebar${sidebarExpanded ? '' : ' is-collapsed'}`} aria-label="Project pages">
-        <div className="sidebar-brand"><Brand to="/app" /></div>
-        <button className="project-sidebar-toggle" type="button" aria-label={sidebarExpanded ? 'Collapse project sidebar' : 'Expand project sidebar'} aria-expanded={sidebarExpanded} title={sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'} onClick={() => setSidebarExpanded((expanded) => !expanded)}>
-          {sidebarExpanded ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
-        </button>
-        <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={18} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
-        <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={18} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
-        {project.type === 'independent' && <NavLink to={`${projectPath}/independent-videos${projectQuery}`} title="Independent videos"><Film size={18} /><span className="project-sidebar-label">Independent videos</span></NavLink>}
-        {project.type === 'complete' && <NavLink to={`${projectPath}/script-assistant${projectQuery}`} title="Script assistant"><Clapperboard size={18} /><span className="project-sidebar-label">Script assistant</span></NavLink>}
-        {project.type !== 'independent' && projectPages.map(({ path, title, Icon }) => (
-          <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={18} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
-        ))}
-        {profile.role === 'admin' && <>
-          <NavLink to="/app/team" title="Team"><Shield size={18} aria-hidden="true" /><span className="project-sidebar-label">Team</span></NavLink>
-          <NavLink to="/app/handbooks" title="Handbooks"><BookOpen size={18} aria-hidden="true" /><span className="project-sidebar-label">Handbooks</span></NavLink>
-        </>}
+        <div className="sidebar-brand-row">
+          <Brand to="/app" />
+          <button className="project-sidebar-toggle" type="button" aria-label={sidebarExpanded ? 'Collapse project sidebar' : 'Expand project sidebar'} aria-expanded={sidebarExpanded} title={sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'} onClick={() => setSidebarExpanded((expanded) => !expanded)}>
+            {sidebarExpanded ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
+          </button>
+        </div>
+        <div className="sidebar-nav-group">
+          <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={14} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
+        </div>
+        <div className="sidebar-nav-group">
+          <span className="sidebar-section-label project-sidebar-label">Project</span>
+          <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={15} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
+          {project.type === 'independent' && <NavLink to={`${projectPath}/independent-videos${projectQuery}`} title="Independent videos"><Film size={15} /><span className="project-sidebar-label">Independent videos</span></NavLink>}
+          {project.type === 'complete' && <NavLink to={`${projectPath}/script-assistant${projectQuery}`} title="Script assistant"><Clapperboard size={15} /><span className="project-sidebar-label">Script assistant</span></NavLink>}
+          {project.type !== 'independent' && projectPages.map(({ path, title, Icon }) => (
+            <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={15} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
+          ))}
+        </div>
+        {profile.role === 'admin' && (
+          <div className="sidebar-nav-group">
+            <span className="sidebar-section-label project-sidebar-label">Admin</span>
+            <NavLink to="/app/team" title="Team"><Shield size={15} aria-hidden="true" /><span className="project-sidebar-label">Team</span></NavLink>
+            <NavLink to="/app/handbooks" title="Handbooks"><BookOpen size={15} aria-hidden="true" /><span className="project-sidebar-label">Handbooks</span></NavLink>
+          </div>
+        )}
         <SidebarAccount user={user} profile={profile} leave={leave} />
       </nav>
       <div className="project-page">
@@ -410,33 +467,52 @@ export function ProjectOverview() {
   }
 
   return (
-    <>
-      <div className="app-title project-title">
-        <div>
-          <div className="detail-format"><Film size={16} aria-hidden="true" /> {project.format}</div>
-          <h1>{project.title}</h1>
-          <p>{project.access === 'owned' ? 'Owned by you' : `Shared by ${project.ownerName}`}</p>
+    <section className="po-page" aria-labelledby="po-title">
+      <header className="asset-studio-topbar">
+        <div className="asset-studio-row-main">
+          <div className="po-title-group">
+            <span className="po-format-badge"><Film size={12} aria-hidden="true" /> {project.format}</span>
+            <h1 id="po-title">{project.title}</h1>
+            <span className="asset-studio-count">{project.access === 'owned' ? 'Owned by you' : `Shared by ${project.ownerName}`}</span>
+          </div>
+          {project.canEdit && (
+            <button className="vw-pill-btn" type="button" onClick={() => setEditing(true)}>Edit project</button>
+          )}
         </div>
-        {project.canEdit && <button className="button button-outline" type="button" onClick={() => setEditing(true)}>Edit project</button>}
+      </header>
+
+      <div className="po-scroll">
+        <div className={`po-grid${project.canShare ? '' : ' is-single'}`}>
+          <div className="po-main-col">
+            <section className="po-card" aria-labelledby="po-desc-heading">
+              <header className="po-card-head">
+                <h2 id="po-desc-heading">Overview</h2>
+              </header>
+              <p className="po-description">{project.description || 'No description yet.'}</p>
+            </section>
+
+            <section className="po-card" aria-labelledby="po-config-heading">
+              <header className="po-card-head">
+                <h2 id="po-config-heading">Configuration</h2>
+                <span className="po-updated">Updated {date.format(new Date(project.updatedAt))}</span>
+              </header>
+              <dl className="po-facts">
+                <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
+                <div><dt>Video aspect ratio</dt><dd><span className="po-value-pill">{project.videoAspectRatio}</span></dd></div>
+                <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
+                <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
+                <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
+                <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
+              </dl>
+            </section>
+          </div>
+
+          {project.canShare && <Sharing user={user} project={project} />}
+        </div>
       </div>
-      <div className="detail-grid">
-        <section className="surface">
-          <h2>Overview</h2>
-          <p className="description">{project.description || 'No description yet.'}</p>
-          <dl className="project-facts">
-            <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
-            <div><dt>Video aspect ratio</dt><dd>{project.videoAspectRatio}</dd></div>
-            <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
-            <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
-            <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook ? ' (customized)' : ''}</dd></div>
-            <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook ? ' (customized)' : ''}</dd></div>
-            <div><dt>Last updated</dt><dd>{date.format(new Date(project.updatedAt))}</dd></div>
-          </dl>
-        </section>
-        {project.canShare && <Sharing user={user} project={project} />}
-      </div>
+
       {editing && <ProjectDialog user={user} project={project} close={() => setEditing(false)} save={save} />}
-    </>
+    </section>
   )
 }
 

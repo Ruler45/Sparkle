@@ -334,37 +334,68 @@ export default function AssetVariants() {
   })
 
   return (
-    <section className="project-section asset-variants-page" aria-labelledby="section-title">
-      <header className="section-toolbar">
-        <h1 id="section-title">Asset Variants</h1>
-        <div className="section-tools">
-          <form className="section-search search" role="search" aria-label="Search asset variants" onSubmit={(event) => { event.preventDefault(); setQuery(searchText.trim().toLowerCase()) }}>
-            <input type="search" aria-label="Search asset names" placeholder="Search asset names…" maxLength={200} value={searchText} onChange={(event) => setSearchText(event.target.value)} />
-            {query && <button className="icon-button" type="button" aria-label="Clear search" onClick={() => { setSearchText(''); setQuery('') }}><X size={16} /></button>}
-            <button className="icon-button" type="submit" aria-label="Search" title="Search"><Search size={18} /></button>
-          </form>
-          {project.canEdit && <>
-            <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} models={imageModels} />
-            <button className="button button-outline" type="button" disabled={!selectedVariants.length || startingGeneration} onClick={() => generate(selectedVariants)}>
-              {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />} Batch generate
-            </button>
-            <button className="button button-outline" type="button" disabled={!selectedVariants.length} onClick={() => open({ mode: 'delete' })}>
-              <Trash2 size={16} /> Batch delete{selectedVariants.length ? ` (${selectedVariants.length})` : ''}
-            </button>
-          </>}
+    <section className="asset-studio-page asset-variants-page" aria-labelledby="section-title">
+      <header className="asset-studio-topbar">
+        <div className="asset-studio-row-main">
+          <div className="asset-studio-title">
+            <h1 id="section-title">Asset Variants</h1>
+            {resource.data && (
+              <span className="asset-studio-count">
+                {visible.length} base{visible.length === 1 ? '' : 's'} · {allVisibleVariants.length} variant{allVisibleVariants.length === 1 ? '' : 's'}
+              </span>
+            )}
+          </div>
+          <div className="asset-studio-actions">
+            <form className="asset-studio-search" role="search" aria-label="Search asset variants" onSubmit={(event) => { event.preventDefault(); setQuery(searchText.trim().toLowerCase()) }}>
+              <Search size={14} aria-hidden="true" />
+              <input type="search" aria-label="Search asset names" placeholder="Search assets & variants…" maxLength={200}
+                value={searchText} onChange={(event) => { setSearchText(event.target.value); if (!event.target.value) setQuery('') }} />
+              {query && <button className="asset-search-clear" type="button" aria-label="Clear search" onClick={() => { setSearchText(''); setQuery('') }}><X size={13} /></button>}
+            </form>
+            {project.canEdit && (
+              <>
+                <button className="vw-pill-btn asset-delete-pill" type="button" disabled={!selectedVariants.length} onClick={() => open({ mode: 'delete' })}>
+                  <Trash2 size={13} />
+                  <span>Delete{selectedVariants.length ? ` (${selectedVariants.length})` : ''}</span>
+                </button>
+                <button className="vw-generate-btn asset-primary-btn" type="button" disabled={!selectedVariants.length || startingGeneration} onClick={() => generate(selectedVariants)}>
+                  {startingGeneration ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />}
+                  <span>Batch generate{selectedVariants.length ? ` (${selectedVariants.length})` : ''}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="asset-studio-row-sub">
+          <div className="asset-studio-tabs" role="group" aria-label="Filter asset type">
+            {types.map((item) => (
+              <button key={item.value} type="button" aria-pressed={type === item.value} onClick={() => setType(item.value)}>{item.label}</button>
+            ))}
+          </div>
+          <div className="asset-studio-subtools">
+            {project.canEdit && (
+              <div className="asset-gen-bar">
+                <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} models={imageModels} />
+              </div>
+            )}
+            {project.canEdit && allVisibleVariants.length > 0 && (
+              <button className="vw-pill-btn" type="button" onClick={() => setSelectedIds(allVariantsSelected ? new Set() : new Set(allVisibleVariants.map(({ id }) => id)))}>
+                {allVariantsSelected ? 'Clear variants' : 'Select variants'}
+              </button>
+            )}
+          </div>
         </div>
       </header>
-      <div className="asset-variant-type-filter" role="group" aria-label="Filter asset type">
-        {types.map((item) => <button key={item.value} type="button" aria-pressed={type === item.value} onClick={() => setType(item.value)}>{item.label}</button>)}
-      </div>
-      <div className="surface asset-variant-board">
+
+      <div className="asset-variant-studio-board">
         {!resource.data ? <Feedback resource={resource} loading="Loading asset variants…" /> : visible.length ? (
           <div className="asset-variant-table-scroll">
             <table className="asset-variant-table">
               <thead><tr>
                 <th scope="col" className="variant-expand-head"></th>
                 <th scope="col" className="variant-preview-head">Preview</th>
-                <th scope="col">Name</th><th scope="col">Prompt</th><th scope="col">Description</th><th scope="col">Remarks</th><th scope="col">Created</th><th scope="col">Operation</th>
+                <th scope="col">Name</th><th scope="col">Prompt</th><th scope="col">Description</th><th scope="col">Remarks</th><th scope="col">Created</th><th scope="col">Actions</th>
               </tr></thead>
               <tbody>{rows.map(({ item, base, level }) => {
                 const isVariant = Boolean(item.baseAssetId)
@@ -372,10 +403,10 @@ export default function AssetVariants() {
                 const imageBusy = generatingImages.has(item.id)
                 return <tr className={level ? 'is-variant' : 'is-base'} key={item.id}>
                   <td className="variant-expand-cell">{!level && <button className="variant-expand" type="button" aria-label={`${expanded.has(base.id) ? 'Collapse' : 'Expand'} ${base.name} variants`} aria-expanded={expanded.has(base.id)} onClick={() => toggleExpanded(base.id)}>
-                    {expanded.has(base.id) ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    {expanded.has(base.id) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                   </button>}{level && project.canEdit && <input type="checkbox" aria-label={`Select ${item.name}`} checked={selectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} />}</td>
                   <td><Preview asset={item} onOpen={setImagePreview} /></td>
-                  <td><div className="variant-name-cell">{level > 0 && <span className="variant-branch" aria-hidden="true">↳</span>}<strong>{item.name}</strong>{!level && <span className="variant-count">{base.variants.length} variant{base.variants.length === 1 ? '' : 's'}</span>}</div></td>
+                  <td><div className="variant-name-cell">{level > 0 && <span className="variant-branch" aria-hidden="true">↳</span>}<strong>{item.name}</strong>{!level && <span className="variant-count-pill">{base.variants.length}</span>}</div></td>
                   <td className="variant-truncate" title={item.prompt || 'No prompt'}>{item.prompt || <span className="variant-muted">No prompt</span>}</td>
                   <td className="variant-truncate" title={item.description}>{item.description}</td>
                   <td className="variant-truncate" title={item.remarks || ''}>{item.remarks || <span className="variant-muted">—</span>}</td>
@@ -383,10 +414,10 @@ export default function AssetVariants() {
                   <td><div className="variant-operations">
                     {project.canEdit && <>
                       <button type="button" title={promptBusy ? 'Generating prompt' : imageBusy ? 'Generating image' : 'Open the image generation editor'} disabled={startingGeneration || promptBusy || imageBusy}
-                        onClick={() => openGenerate(base, item)}>{promptBusy || imageBusy ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} />}<span>Generate</span></button>
-                      {!isVariant && <button type="button" title="Create and generate a derived variant" onClick={() => openGenerate(base)}><Plus size={15} /><span>Variant</span></button>}
-                      <button type="button" title="Edit asset" onClick={() => open({ mode: 'edit', asset: item })}><Pencil size={15} /><span>Edit</span></button>
-                      {isVariant && <button className="variant-delete-action" type="button" title="Delete variant" onClick={() => { setSelectedIds(new Set([item.id])); open({ mode: 'delete' }) }}><Trash2 size={15} /><span>Delete</span></button>}
+                        onClick={() => openGenerate(base, item)}>{promptBusy || imageBusy ? <LoaderCircle className="asset-spinner" size={13} /> : <Sparkles size={13} />}<span>Generate</span></button>
+                      {!isVariant && <button type="button" title="Create and generate a derived variant" onClick={() => openGenerate(base)}><Plus size={13} /><span>Variant</span></button>}
+                      <button type="button" className="variant-icon-op" title="Edit asset" aria-label={`Edit ${item.name}`} onClick={() => open({ mode: 'edit', asset: item })}><Pencil size={13} /></button>
+                      {isVariant && <button className="variant-icon-op variant-delete-action" type="button" title="Delete variant" aria-label={`Delete ${item.name}`} onClick={() => { setSelectedIds(new Set([item.id])); open({ mode: 'delete' }) }}><Trash2 size={13} /></button>}
                     </>}
                   </div></td>
                 </tr>
@@ -394,12 +425,8 @@ export default function AssetVariants() {
             </table>
           </div>
         ) : (
-          <div className="empty section-empty asset-empty"><span className="empty-icon"><ImageIcon size={25} /></span><h3>{bases.length ? 'No matching assets' : 'No assets yet'}</h3><p>{bases.length ? 'Try another type or search.' : 'Add assets in Asset Center to organize their variants here.'}</p></div>
+          <div className="empty section-empty asset-empty"><span className="empty-icon"><ImageIcon size={24} /></span><h3>{bases.length ? 'No matching assets' : 'No assets yet'}</h3><p>{bases.length ? 'Try another type or search.' : 'Add assets in Asset Center to organize their variants here.'}</p></div>
         )}
-        {resource.data && allVisibleVariants.length > 0 && <div className="asset-variant-table-actions">
-          {project.canEdit && <button className="button button-outline compact" type="button" onClick={() => setSelectedIds(allVariantsSelected ? new Set() : new Set(allVisibleVariants.map(({ id }) => id)))}>{allVariantsSelected ? 'Deselect all variants' : 'Select all variants'}</button>}
-          <span>{visible.length} base asset{visible.length === 1 ? '' : 's'} · {allVisibleVariants.length} variant{allVisibleVariants.length === 1 ? '' : 's'}</span>
-        </div>}
       </div>
       {dialog && <Modal title={deleting ? 'Delete variants' : adding ? `Add variant — ${dialog.base.name}` : `Edit — ${dialog.asset.name}`} busy={busy} close={() => setDialog(null)} className="asset-variant-dialog">
         <form className="project-form" onSubmit={submit}>

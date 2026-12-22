@@ -34,20 +34,26 @@ export function ScriptAssets({ user, project, script, scriptRoute, assets }) {
   }
 
   return (
-    <section className="script-assets-panel" aria-labelledby="script-assets-title">
-      <header className="script-assets-header">
-        <div>
-          <h3 id="script-assets-title">Script assets <span>{entries.length}</span></h3>
-          <p>Characters, props, and scenes linked to this script.</p>
+    <section className="sm-assets-bar" aria-labelledby="script-assets-title">
+      <header className="sm-assets-header">
+        <div className="sm-assets-title">
+          <h3 id="script-assets-title">Linked assets</h3>
+          <span className="asset-studio-count">{entries.length}</span>
+          {entries.length > 0 && (
+            <Link className="sm-assets-link" to={`/app/project/asset-center?projectId=${encodeURIComponent(project.id)}`}>
+              Open in Asset Center →
+            </Link>
+          )}
         </div>
         {project.canEdit && (
-          <button className="button button-outline" type="button" onClick={() => { setError(''); setOpen(true) }}>
-            <Plus size={16} aria-hidden="true" /> Add asset
+          <button className="vw-pill-btn" type="button" onClick={() => { setError(''); setOpen(true) }}>
+            <Plus size={13} aria-hidden="true" />
+            <span>Add asset</span>
           </button>
         )}
       </header>
       {!assets.data ? <Feedback resource={assets} loading="Loading script assets…" /> : entries.length ? (
-        <ul className="script-assets-list">
+        <ul className="sm-assets-list">
           {entries.map((asset) => (
             <li key={asset.id}>
               <strong>{asset.name}</strong>
@@ -56,9 +62,8 @@ export function ScriptAssets({ user, project, script, scriptRoute, assets }) {
           ))}
         </ul>
       ) : (
-        <p className="script-assets-empty">No assets are linked yet. Extract them from this script or add one manually.</p>
+        <p className="sm-assets-empty">No linked assets yet — extract them from this script or add one manually.</p>
       )}
-      {entries.length > 0 && <Link className="script-assets-link" to={`/app/project/asset-center?projectId=${encodeURIComponent(project.id)}`}>View in Asset Center</Link>}
       {open && (
         <Modal title={`Add asset to ${script.name}`} busy={busy} close={() => setOpen(false)} className="asset-dialog">
           <form className="project-form" onSubmit={addAsset}>

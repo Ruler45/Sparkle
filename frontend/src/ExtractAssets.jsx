@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
@@ -22,9 +22,10 @@ export function ExtractAssets({ user, script, scriptRoute, projectId }) {
   }
 
   return (
-    <button className="button button-outline script-extract-button" type="button"
+    <button className="vw-pill-btn is-accent-tint script-extract-button" type="button"
       disabled={!script.content.trim() || starting} onClick={extract}>
-      <Sparkles size={16} aria-hidden="true" /> {starting ? 'Starting…' : 'Extract assets'}
+      <Sparkles size={13} aria-hidden="true" />
+      <span>{starting ? 'Starting…' : 'Extract assets'}</span>
     </button>
   )
 }

@@ -306,94 +306,136 @@ export default function AssetCenter() {
   }
 
   return (
-    <section className="project-section" aria-labelledby="section-title">
-      <header className="section-toolbar">
-        <h1 id="section-title">Asset Center</h1>
-        <div className="section-tools">
-          <form className="section-search search" role="search" aria-label="Assets" onSubmit={submitSearch}>
-            <input type="search" aria-label="Search assets" placeholder="Search assets" maxLength={200}
-              value={searchText} onChange={(event) => setSearchText(event.target.value)} />
-            {query && <button className="icon-button" type="button" aria-label="Clear search" onClick={() => { setSearchText(''); setQuery('') }}><X size={16} /></button>}
-            <button className="icon-button" type="submit" aria-label="Search" title="Search"><Search size={18} /></button>
-          </form>
-          {project.canEdit && (
-            <>
-              <button className="button button-outline" type="button" disabled={!results.length}
-                onClick={() => setSelectedIds(allSelected ? new Set() : new Set(results.map(({ id }) => id)))}>
-                {allSelected ? 'Deselect all' : 'Select all'}
-              </button>
-              <button className="button button-outline" type="button" disabled={!selected.length}
-                onClick={() => openDialog({ type: 'delete', selection: selected })}>
-                <Trash2 size={17} aria-hidden="true" /> {selected.length ? `Delete (${selected.length})` : 'Delete'}
-              </button>
-              <button className="button button-primary" type="button" onClick={() => openDialog({ type: 'add' })}>
-                <Plus size={17} aria-hidden="true" /> Add asset
-              </button>
-            </>
-          )}
+    <section className="asset-studio-page" aria-labelledby="section-title">
+      <header className="asset-studio-topbar">
+        <div className="asset-studio-row-main">
+          <div className="asset-studio-title">
+            <h1 id="section-title">Asset Center</h1>
+            {assets.data && <span className="asset-studio-count">{results.length}{results.length !== assets.data.length ? ` / ${assets.data.length}` : ''}</span>}
+          </div>
+          <div className="asset-studio-actions">
+            <form className="asset-studio-search" role="search" aria-label="Assets" onSubmit={submitSearch}>
+              <Search size={14} aria-hidden="true" />
+              <input type="search" aria-label="Search assets" placeholder="Search assets…" maxLength={200}
+                value={searchText} onChange={(event) => { setSearchText(event.target.value); if (!event.target.value) setQuery('') }} />
+              {query && <button className="asset-search-clear" type="button" aria-label="Clear search" onClick={() => { setSearchText(''); setQuery('') }}><X size={13} /></button>}
+            </form>
+            {project.canEdit && (
+              <>
+                <button className="vw-pill-btn" type="button" disabled={!results.length}
+                  onClick={() => setSelectedIds(allSelected ? new Set() : new Set(results.map(({ id }) => id)))}>
+                  {allSelected ? 'Clear selection' : 'Select all'}
+                </button>
+                <button className="vw-pill-btn asset-delete-pill" type="button" disabled={!selected.length}
+                  onClick={() => openDialog({ type: 'delete', selection: selected })}>
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{selected.length ? `Delete (${selected.length})` : 'Delete'}</span>
+                </button>
+                <button className="vw-generate-btn asset-primary-btn" type="button" onClick={() => openDialog({ type: 'add' })}>
+                  <Plus size={14} aria-hidden="true" />
+                  <span>Add asset</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      </header>
-      <div className="surface asset-board">
-        <div className="asset-board-tools">
-          <div className="asset-filters">
-            <label className="asset-filter">Type
-              <select aria-label="Filter by type" value={type} onChange={(event) => setType(event.target.value)}>
-                <option value="">All types</option>
-                {assetTypes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-              </select>
-            </label>
-            <label className="asset-filter">Status
+
+        <div className="asset-studio-row-sub">
+          <div className="asset-studio-tabs" role="group" aria-label="Filter by type">
+            <button type="button" aria-pressed={type === ''} onClick={() => setType('')}>All</button>
+            {assetTypes.map((item) => (
+              <button key={item.value} type="button" aria-pressed={type === item.value} onClick={() => setType(item.value)}>{item.label}</button>
+            ))}
+          </div>
+
+          <div className="asset-studio-subtools">
+            <label className="asset-status-pill">
+              <span>Status</span>
               <select aria-label="Filter by asset status" value={status} onChange={(event) => setStatus(event.target.value)}>
-                <option value="">All assets</option>
+                <option value="">All</option>
                 <option value="need-prompt">Need prompt</option>
                 <option value="need-image">Need image</option>
               </select>
             </label>
-          </div>
-          {project.canEdit && (
-            <div className="asset-generation">
-              <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} models={imageModels} />
-              <button className="button button-outline" type="button" disabled={!promptEligible.length || startingGeneration}
-                title="Generate or replace prompts for selected assets" onClick={() => generate('prompt')}>
-                {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <Sparkles size={15} aria-hidden="true" />} {selected.some((record) => record.prompt) ? 'Regenerate prompt' : 'Generate prompt'}
-              </button>
-              <button className="button button-outline" type="button" disabled={!imageEligible.length || startingGeneration}
-                title="Uses each selected asset's saved prompt as-is to generate its 16:9 image" onClick={() => generate('image')}>
-                {startingGeneration ? <LoaderCircle className="asset-spinner" size={15} /> : <ImageIcon size={15} aria-hidden="true" />} Generate image
-              </button>
-            </div>
-          )}
-        </div>
-        {!assets.data ? <Feedback resource={assets} loading="Loading assets..." /> : results.length ? (
-          <ul className="asset-cards" aria-label="Project assets">
-            {results.map((record) => (
-              <li key={record.id} className={`asset-card${selectedIds.has(record.id) ? ' is-selected' : ''}`}>
-                <button className="asset-card-open" type="button" onClick={() => openDialog({ type: project.canEdit ? 'edit' : 'details', asset: record })}>
-                  <AssetImage asset={record} key={record.imageUrl} />
-                  <span className="asset-card-name">{record.name}</span>
+            {project.canEdit && (
+              <>
+                <div className="asset-gen-bar">
+                  <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={startingGeneration} models={imageModels} />
+                </div>
+                <button className="vw-pill-btn" type="button" disabled={!promptEligible.length || startingGeneration}
+                  title="Generate or replace prompts for selected assets" onClick={() => generate('prompt')}>
+                  {startingGeneration ? <LoaderCircle className="asset-spinner" size={13} /> : <Sparkles size={13} aria-hidden="true" />}
+                  <span>{selected.some((record) => record.prompt) ? 'Regen prompt' : 'Gen prompt'}{promptEligible.length ? ` (${promptEligible.length})` : ''}</span>
                 </button>
-                {generatingAssetIds.has(record.id) && <span className="asset-generation-loader" role="status" aria-label={`Generating image for ${record.name}`}><LoaderCircle className="asset-spinner" size={24} /><span>Generating image</span></span>}
-                {project.canEdit && <span className={`asset-card-status${generatingPromptIds.has(record.id) ? ' is-busy' : ''}`}>
-                  {generatingPromptIds.has(record.id)
-                    ? <><LoaderCircle className="asset-spinner" size={12} /> Generating prompt</>
-                    : !record.prompt ? 'No prompt' : !getCardImageUrl(record) ? 'No image' : 'Image ready'}
-                </span>}
-                {getCardImageUrl(record) && <div className="asset-card-actions">
-                  <button className="asset-card-action" type="button" aria-label={`Open ${record.name} image`} title="Open image"
-                    onClick={() => openImagePreview(record)}><ExternalLink size={15} aria-hidden="true" /></button>
-                  <button className="asset-card-action" type="button" aria-label={`Download ${record.name} image`} title="Download image"
-                    disabled={downloadingAssetId === record.id} onClick={() => downloadImage(record)}>
-                    {downloadingAssetId === record.id ? <LoaderCircle className="asset-spinner" size={15} /> : <Download size={15} aria-hidden="true" />}
+                <button className="vw-pill-btn is-accent-tint" type="button" disabled={!imageEligible.length || startingGeneration}
+                  title="Uses each selected asset's saved prompt as-is to generate its 16:9 image" onClick={() => generate('image')}>
+                  {startingGeneration ? <LoaderCircle className="asset-spinner" size={13} /> : <ImageIcon size={13} aria-hidden="true" />}
+                  <span>Gen image{imageEligible.length ? ` (${imageEligible.length})` : ''}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="asset-studio-scroll">
+        {!assets.data ? <Feedback resource={assets} loading="Loading assets…" /> : results.length ? (
+          <ul className="asset-studio-grid" aria-label="Project assets">
+            {results.map((record) => {
+              const hasImage = Boolean(getCardImageUrl(record))
+              const promptBusy = generatingPromptIds.has(record.id)
+              const imageBusy = generatingAssetIds.has(record.id)
+              const isSelected = selectedIds.has(record.id)
+              const statusClass = promptBusy || imageBusy ? 'is-busy' : hasImage ? 'is-ready' : record.prompt ? 'is-warn' : 'is-empty'
+              const statusLabel = promptBusy ? 'Generating prompt' : imageBusy ? 'Generating image' : !record.prompt ? 'No prompt' : !hasImage ? 'No image' : 'Ready'
+              const typeLabel = assetTypes.find(({ value }) => value === record.type)?.name ?? record.type
+
+              return (
+                <li key={record.id} className={`ac-card${isSelected ? ' is-selected' : ''}`}>
+                  <div className="ac-card-media">
+                    <button className="ac-card-open" type="button" onClick={() => openDialog({ type: project.canEdit ? 'edit' : 'details', asset: record })}>
+                      <AssetImage asset={record} key={record.imageUrl} />
+                    </button>
+                    {imageBusy && (
+                      <span className="asset-generation-loader" role="status" aria-label={`Generating image for ${record.name}`}>
+                        <LoaderCircle className="asset-spinner" size={20} />
+                        <span>Generating…</span>
+                      </span>
+                    )}
+                    {project.canEdit && (
+                      <input className="ac-card-check" type="checkbox" aria-label={`Select ${record.name}`}
+                        checked={isSelected} onChange={() => toggleAsset(record.id)} />
+                    )}
+                    {hasImage && (
+                      <div className="ac-card-actions">
+                        <button className="ac-card-action" type="button" aria-label={`Open ${record.name} image`} title="Open image"
+                          onClick={() => openImagePreview(record)}><ExternalLink size={13} aria-hidden="true" /></button>
+                        <button className="ac-card-action" type="button" aria-label={`Download ${record.name} image`} title="Download image"
+                          disabled={downloadingAssetId === record.id} onClick={() => downloadImage(record)}>
+                          {downloadingAssetId === record.id ? <LoaderCircle className="asset-spinner" size={13} /> : <Download size={13} aria-hidden="true" />}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button className="ac-card-body" type="button" onClick={() => openDialog({ type: project.canEdit ? 'edit' : 'details', asset: record })}>
+                    <span className="ac-card-name" title={record.name}>{record.name}</span>
+                    <span className="ac-card-meta">
+                      <span className="ac-card-type">{typeLabel}</span>
+                      {project.canEdit && (
+                        <span className={`ac-card-status ${statusClass}`}>
+                          {promptBusy ? <LoaderCircle className="asset-spinner" size={10} /> : <i aria-hidden="true" />}
+                          {statusLabel}
+                        </span>
+                      )}
+                    </span>
                   </button>
-                </div>}
-                {project.canEdit && <input className="asset-card-check" type="checkbox" aria-label={`Select ${record.name}`}
-                  checked={selectedIds.has(record.id)} onChange={() => toggleAsset(record.id)} />}
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         ) : (
           <div className="empty section-empty asset-empty">
-            <span className="empty-icon"><ImageIcon size={25} strokeWidth={1.4} aria-hidden="true" /></span>
+            <span className="empty-icon"><ImageIcon size={24} strokeWidth={1.4} aria-hidden="true" /></span>
             <h3>{assets.data.length ? 'No matching assets' : 'No assets yet'}</h3>
             <p>{assets.data.length ? 'Try a different filter or search.' : 'Add a character, prop, or scene to start your asset library.'}</p>
           </div>

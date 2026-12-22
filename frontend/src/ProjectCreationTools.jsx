@@ -626,7 +626,12 @@ function IndependentVideoStudio() {
   const effectiveLinkType = availableLinkTypes.some(([type]) => type === linkType) ? linkType : (availableLinkTypes[0]?.[0] ?? 'image')
 
   return <div className="creation-studio independent-studio">
-    <div className="app-title"><div><h1>Independent studio</h1><p>{project.title}</p></div></div>
+    <header className="independent-topbar">
+      <div className="asset-studio-title">
+        <h1>Independent studio</h1>
+        <span className="asset-studio-count">{project.title}</span>
+      </div>
+    </header>
     {promptExpanded && <ExpandedPrompt value={prompt} onChange={setPrompt} tags={tags}
       maxLength={model.maxPromptLength ?? 12000} close={closeExpandedPrompt} />}
     {refineOpen && <RefinePromptModal

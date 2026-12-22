@@ -144,85 +144,103 @@ export function ScriptManagement() {
   }
 
   return (
-    <section className="project-section" aria-labelledby="section-title">
-      <header className="section-toolbar">
-        <h1 id="section-title">Script Management</h1>
-        <div className="section-tools">
-          <form className="section-search search" role="search" aria-label="Scripts" onSubmit={search}>
-            <input type="search" aria-label="Search scripts" placeholder="Search scripts" value={searchText} onChange={(event) => setSearchText(event.target.value)} maxLength={200} />
-            {query && <button className="icon-button" type="button" aria-label="Clear search" title="Clear search" onClick={clearSearch}><X size={16} /></button>}
-            <button className="icon-button" type="submit" aria-label="Search" title="Search"><Search size={18} /></button>
-          </form>
-          {project.canEdit && (
-            <>
-              {selecting && checked.length > 0 && (
-                <button className="button button-outline" type="button" disabled={startingExtractions} onClick={extractSelected}>
-                  <Sparkles size={17} aria-hidden="true" /> {startingExtractions ? 'Starting…' : `Extract assets (${checked.length})`}
+    <section className="sm-page" aria-labelledby="section-title">
+      <header className="asset-studio-topbar">
+        <div className="asset-studio-row-main">
+          <div className="asset-studio-title">
+            <h1 id="section-title">Script Management</h1>
+            {scripts.data && <span className="asset-studio-count">{results.length} {results.length === 1 ? 'script' : 'scripts'}</span>}
+          </div>
+          <div className="asset-studio-actions">
+            <form className="asset-studio-search" role="search" aria-label="Scripts" onSubmit={search}>
+              <Search size={14} aria-hidden="true" />
+              <input type="search" aria-label="Search scripts" placeholder="Search scripts…" value={searchText} onChange={(event) => { setSearchText(event.target.value); if (!event.target.value && query) clearSearch() }} maxLength={200} />
+              {query && <button className="asset-search-clear" type="button" aria-label="Clear search" title="Clear search" onClick={clearSearch}><X size={13} /></button>}
+            </form>
+            {project.canEdit && (
+              <>
+                {selecting && checked.length > 0 && (
+                  <button className="vw-pill-btn is-accent-tint" type="button" disabled={startingExtractions} onClick={extractSelected}>
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{startingExtractions ? 'Starting…' : `Extract assets (${checked.length})`}</span>
+                  </button>
+                )}
+                <button className="vw-pill-btn asset-delete-pill" type="button" disabled={!targets.length} onClick={() => openDialog('delete')}>
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{targets.length > 1 ? `Delete (${targets.length})` : 'Delete'}</span>
                 </button>
-              )}
-              <button className="button button-outline" type="button" disabled={!targets.length} onClick={() => openDialog('delete')}>
-                <Trash2 size={17} aria-hidden="true" /> {targets.length > 1 ? `Delete (${targets.length})` : 'Delete'}
-              </button>
-              <button className="button button-primary" type="button" onClick={() => openDialog('add')}><Plus size={17} aria-hidden="true" /> Add script</button>
-            </>
-          )}
+                <button className="vw-generate-btn asset-primary-btn" type="button" onClick={() => openDialog('add')}>
+                  <Plus size={14} aria-hidden="true" />
+                  <span>Add script</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </header>
-      <div className="script-layout">
-        <aside className="surface script-index" aria-label="Scripts">
+
+      <div className="sm-layout">
+        <aside className="sm-rail" aria-label="Scripts">
           {project.canEdit && (
-            <div className="script-selection">
-              <button className="button button-outline" type="button" aria-pressed={selecting} disabled={!results.length} onClick={toggleSelectionMode}>Select</button>
-              <button className="button button-outline script-select-all" type="button" disabled={!results.length} onClick={toggleAll}>{allChecked ? 'Deselect all' : 'Select all'}</button>
-              {selecting && <span className="script-selection-count" role="status">{checked.length} selected</span>}
+            <div className="sm-rail-bar">
+              <button className={`vw-pill-btn sm-mode-btn${selecting ? ' is-accent-tint' : ''}`} type="button" aria-pressed={selecting} disabled={!results.length} onClick={toggleSelectionMode}>
+                {selecting ? 'Done' : 'Select'}
+              </button>
+              <button className="vw-text-btn" type="button" disabled={!results.length} onClick={toggleAll}>
+                {allChecked ? 'Clear all' : 'Select all'}
+              </button>
+              {selecting && <span className="sm-sel-count" role="status">{checked.length}</span>}
             </div>
           )}
-          {!scripts.data ? <Feedback resource={scripts} /> : results.length ? (
-            <ul className="script-grid" aria-label="Script numbers">
+          {!scripts.data ? <div className="sm-rail-pad"><Feedback resource={scripts} /></div> : results.length ? (
+            <ul className="sm-list" aria-label="Script list">
               {results.map((script) => {
                 const active = script.id === viewed?.id
+                const isChecked = checkedIds.has(script.id)
                 return (
                   <li key={script.id}>
-                    <button className={`script-number${active ? ' is-viewed' : ''}`} type="button"
+                    <button
+                      className={`sm-item${active ? ' is-viewed' : ''}${selecting && isChecked ? ' is-checked' : ''}`}
+                      type="button"
                       aria-label={`Script ${script.scriptNumber} ${script.name}`}
-                      aria-pressed={selecting ? checkedIds.has(script.id) : active}
-                      title={`${script.scriptNumber} · ${script.name}`} onClick={() => chooseScript(script.id)}>
-                      <span>{script.scriptNumber}</span>
+                      aria-pressed={selecting ? isChecked : active}
+                      title={`${script.scriptNumber} · ${script.name}`}
+                      onClick={() => chooseScript(script.id)}
+                    >
+                      {selecting && <input type="checkbox" checked={isChecked} readOnly tabIndex={-1} aria-hidden="true" />}
+                      <span className="sm-ep-badge">EP {script.scriptNumber}</span>
+                      <span className="sm-item-name">{script.name}</span>
                     </button>
                   </li>
                 )
               })}
             </ul>
-          ) : <p className="script-index-empty">{query ? 'No matching scripts' : 'No scripts yet'}</p>}
+          ) : <p className="sm-rail-empty">{query ? 'No matching scripts' : 'No scripts yet'}</p>}
         </aside>
-        <section className="surface script-reader" aria-label="Script reader">
-          <div className="script-reader-header">
-            <div className="script-reader-field">
-              <span>Script name</span>
-              <h2>{viewed?.name ?? '—'}</h2>
-            </div>
-            <div className="script-reader-field">
-              <span>Script no.</span>
-              <strong>{viewed?.scriptNumber ?? '—'}</strong>
+
+        <section className="sm-reader" aria-label="Script reader">
+          <div className="sm-reader-header">
+            <div className="production-stage-title">
+              {viewed && <span className="production-ep-badge">EP {viewed.scriptNumber}</span>}
+              <h2>{viewed?.name ?? 'Select a script'}</h2>
             </div>
             {project.canEdit && viewed && detail.data && (
-              <div className="script-reader-actions">
-                <button className="button button-outline script-edit-button" type="button"
-                  aria-label="Edit script" title="Edit script" onClick={() => openDialog('edit')}>
-                  <Pencil size={16} aria-hidden="true" />
+              <div className="production-stage-actions">
+                <button className="vw-pill-btn" type="button" aria-label="Edit script" title="Edit script" onClick={() => openDialog('edit')}>
+                  <Pencil size={13} aria-hidden="true" />
                   <span>Edit</span>
                 </button>
                 <ExtractAssets user={user} script={detail.data} scriptRoute={scriptRoute} projectId={project.id} />
               </div>
             )}
           </div>
-          <div className="script-reader-body">
+          <div className="sm-reader-body">
             {viewed ? (
               !detail.data ? <Feedback resource={detail} loading="Loading script…" /> : detail.data.content ? (
-                <pre className="script-content">{detail.data.content}</pre>
-              ) : <p>No script content.</p>
+                <pre className="sm-content">{detail.data.content}</pre>
+              ) : <p className="vw-muted">No script content.</p>
             ) : (
-              <div className="script-reader-empty"><FileText size={26} aria-hidden="true" /><p>{query ? 'Try a different search.' : 'Scripts appear here when added.'}</p></div>
+              <div className="script-reader-empty"><FileText size={24} aria-hidden="true" /><p>{query ? 'Try a different search.' : 'Scripts appear here when added.'}</p></div>
             )}
           </div>
           {viewed && detail.data && <ScriptAssets user={user} project={project} script={detail.data}
