@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ClipboardCheck, LoaderCircle, MessageSquare, Sparkles } from 'lucide-react'
+import { ChevronDown, ClipboardCheck, LoaderCircle, MessageSquare, Sparkles } from 'lucide-react'
 import { api } from './auth'
 import { assetGenerationCompleteEvent, productionJobSettledEvent, trackProductionJob, usePendingProductionJob } from './AssetExtractionMonitor'
 import { MarkdownContent } from './MarkdownContent'
 import { Feedback } from './Resource'
 
-const columns = [
+const allColumns = [
   ['shot', 'Shot'],
-  ['description', 'Shot Description'],
+  ['description', 'Description'],
   ['scene', 'Scene'],
-  ['associatedAssets', 'Associated Assets'],
-  ['duration', 'Duration'],
+  ['associatedAssets', 'Assets'],
+  ['duration', 'Dur'],
   ['shotSize', 'Shot Size'],
   ['cameraMovement', 'Camera Movement'],
   ['characterAction', 'Character Action'],
@@ -19,19 +19,48 @@ const columns = [
   ['emotion', 'Emotion'],
   ['lines', 'Lines'],
   ['soundEffects', 'Sound Effects'],
-  ['assetIds', 'Associated Asset IDs'],
-  ['pictures', 'Asset pictures'],
+  ['assetIds', 'Asset IDs'],
+  ['pictures', 'Pictures'],
+]
+
+const coreColumns = [
+  ['shot', 'Shot'],
+  ['description', 'Description'],
+  ['associatedAssets', 'Assets'],
+  ['duration', 'Dur'],
+  ['camera', 'Framing & Camera'],
+  ['characterAction', 'Action'],
 ]
 
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
-function ShotRow({ shot, number, assets }) {
+function ShotRow({ shot, number, assets, visibleColumns }) {
   const references = shot.assetIds.map((id) => assets.get(id) ?? { id, name: 'Unavailable asset' })
-  const associatedAssets = new Set(references.map((asset) => assets.get(asset.baseAssetId)?.name ?? asset.name))
+  const linkedNames = [...new Set(references.map((asset) => assets.get(asset.baseAssetId)?.name ?? asset.name))]
+  const assetTags = (linkedNames.length || shot.unlinkedAssets.length) ? (
+    <div className="sb-asset-chips">
+      {linkedNames.map((name) => <span className="sb-asset-chip" key={name}>{name}</span>)}
+      {shot.unlinkedAssets.map((name) => <span className="sb-asset-chip is-unlinked" key={`u-${name}`} title="Unlinked asset">{name}</span>)}
+    </div>
+  ) : '—'
+
   const cells = {
     ...shot,
-    duration: `${seconds.format(shot.duration)} s`,
-    associatedAssets: [...associatedAssets, ...shot.unlinkedAssets.map((name) => `${name} (unlinked)`)].join(', '),
+    description: (
+      <div className="sb-desc-cell">
+        {shot.scene && <span className="sb-scene-label">{shot.scene}</span>}
+        <p>{shot.description || '—'}</p>
+      </div>
+    ),
+    duration: <span className="sb-dur-pill">{seconds.format(shot.duration)}s</span>,
+    associatedAssets: assetTags,
+    camera: (
+      <div className="sb-camera-cell">
+        {shot.shotSize && <span className="sb-size-pill">{shot.shotSize}</span>}
+        {shot.cameraMovement && <p>{shot.cameraMovement}</p>}
+        {!shot.shotSize && !shot.cameraMovement && '—'}
+      </div>
+    ),
     assetIds: references.length ? <ul className="storyboard-asset-list">
       {references.map(({ id, name }) => <li key={id}>{name}<small>{id}</small></li>)}
     </ul> : null,
@@ -42,10 +71,18 @@ function ShotRow({ shot, number, assets }) {
     </ul> : null,
   }
 
-  return <tr>
-    <th scope="row">{number}</th>
-    {columns.slice(1).map(([key]) => <td key={key} className={`storyboard-cell-${key}`}>{cells[key] || '—'}</td>)}
-  </tr>
+  return (
+    <tr>
+      <th scope="row">
+        <span className="sb-shot-index">{String(number).padStart(2, '0')}</span>
+      </th>
+      {visibleColumns.slice(1).map(([key]) => (
+        <td key={key} className={`storyboard-cell-${key}`}>
+          {cells[key] || '—'}
+        </td>
+      ))}
+    </tr>
+  )
 }
 
 export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data, resource, busy, chatReady, onDraft, onRefine }) {
@@ -54,6 +91,7 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
   const assets = useMemo(() => new Map(data?.assets.map((asset) => [asset.id, asset])), [data])
   const [startingAudit, setStartingAudit] = useState(false)
   const [auditError, setAuditError] = useState('')
+  const [viewMode, setViewMode] = useState('core')
   const pendingJob = usePendingProductionJob(user?.uid, project.id, scriptId)
   const auditing = startingAudit || (pendingJob?.stage === 'storyboard-table')
 
@@ -96,37 +134,94 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
 
   const duration = table?.shots.reduce((total, shot) => total + shot.duration, 0)
   const stale = table && (table.scriptUpdatedAt < data.scriptUpdatedAt || table.scriptUpdatedAt < scriptUpdatedAt)
-  return <section className="storyboard-stage" aria-labelledby="storyboard-table-heading">
-    <header className="creative-plan-header">
-      <div>
-        <span className="production-eyebrow">PHASE 4</span>
-        <h1 id="storyboard-table-heading">Storyboard Table</h1>
-        {table && <p>Revision {table.revision} · {table.shots.length} {table.shots.length === 1 ? 'shot' : 'shots'} · {seconds.format(duration)} s estimated</p>}
-      </div>
-      {project.canEdit && (table
-        ? <div className="storyboard-header-actions">
-            <button className="button button-outline" type="button" disabled={!chatReady} onClick={onRefine}><MessageSquare size={16} /> Refine with agent</button>
-            <button className="button button-outline" type="button" disabled={!chatReady || auditing || data?.canAudit === false}
-              title="Run an audit once you consider this storyboard table usable" onClick={runAudit}>
-              {auditing ? <LoaderCircle size={16} className="production-spin" /> : <ClipboardCheck size={16} />}
-              {auditing ? 'Auditing…' : table.audit ? 'Re-audit table' : 'Audit table'}
+  const visibleColumns = viewMode === 'all' ? allColumns : coreColumns
+
+  return (
+    <section className="storyboard-stage" aria-labelledby="storyboard-table-heading">
+      <header className="production-stage-header">
+        <div className="production-stage-title">
+          <h1 id="storyboard-table-heading">Storyboard Table</h1>
+          {table && (
+            <div className="production-stage-meta">
+              <span>Rev {table.revision}</span>
+              <i aria-hidden="true">·</i>
+              <span>{table.shots.length} {table.shots.length === 1 ? 'shot' : 'shots'}</span>
+              <i aria-hidden="true">·</i>
+              <span>{seconds.format(duration)}s</span>
+            </div>
+          )}
+        </div>
+
+        <div className="production-stage-actions">
+          {table && (
+            <div className="sb-view-toggle" role="group" aria-label="Visible table columns">
+              <button type="button" aria-pressed={viewMode === 'core'} onClick={() => setViewMode('core')}>Core</button>
+              <button type="button" aria-pressed={viewMode === 'all'} onClick={() => setViewMode('all')}>All 15</button>
+            </div>
+          )}
+          {project.canEdit && (table ? (
+            <>
+              <button className="vw-pill-btn" type="button" disabled={!chatReady} onClick={onRefine}>
+                <MessageSquare size={13} />
+                <span>Refine</span>
+              </button>
+              <button
+                className="vw-pill-btn is-accent-tint"
+                type="button"
+                disabled={!chatReady || auditing || data?.canAudit === false}
+                title="Run an audit once you consider this storyboard table usable"
+                onClick={runAudit}
+              >
+                {auditing ? <LoaderCircle size={13} className="production-spin" /> : <ClipboardCheck size={13} />}
+                <span>{auditing ? 'Auditing…' : table.audit ? 'Re-audit' : 'Audit'}</span>
+              </button>
+            </>
+          ) : (
+            <button className="vw-generate-btn" type="button" disabled={!chatReady} onClick={onDraft}>
+              {busy ? <LoaderCircle size={14} className="production-spin" /> : <Sparkles size={14} />}
+              <span>Draft table</span>
             </button>
-          </div>
-        : <button className="button button-primary" type="button" disabled={!chatReady} onClick={onDraft}>{busy ? <LoaderCircle size={16} className="production-spin" /> : <Sparkles size={16} />} Draft storyboard table</button>)}
-    </header>
-    {auditError && <p className="creative-plan-error" role="alert">{auditError}</p>}
-    {table?.audit && (
-      <details open className="storyboard-audit surface">
-        <summary>Storyboard Table Audit (Revision {table.revision})</summary>
-        <div className="storyboard-audit-body"><MarkdownContent>{table.audit}</MarkdownContent></div>
-      </details>
-    )}
-    {stale && <p className="creative-plan-error" role="status">The script has changed since this revision. Ask the agent to update the storyboard table.</p>}
-    {table ? <div className="storyboard-scroll" tabIndex={0} role="region" aria-label="Storyboard shots">
-      <table className="storyboard-table">
-        <thead><tr>{columns.map(([key, label]) => <th key={key} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{table.shots.map((shot, index) => <ShotRow key={index} shot={shot} number={index + 1} assets={assets} />)}</tbody>
-      </table>
-    </div> : <p className="production-assets-empty">{project.canEdit ? 'The agent drafts a shot list from the selected script. Review it here and request changes in chat.' : 'A project editor can ask the agent to draft the storyboard table.'}</p>}
-  </section>
+          ))}
+        </div>
+      </header>
+
+      <div className="sb-notices">
+        {auditError && <p className="vw-notice is-error" role="alert">{auditError}</p>}
+        {stale && <p className="vw-notice is-warn" role="status">The script has changed since this revision. Ask the agent to update the table.</p>}
+        {table?.audit && (
+          <details className="storyboard-audit">
+            <summary>
+              <ClipboardCheck size={13} aria-hidden="true" />
+              <span>Audit report · Revision {table.revision}</span>
+              <ChevronDown size={13} className="sb-audit-caret" aria-hidden="true" />
+            </summary>
+            <div className="storyboard-audit-body"><MarkdownContent>{table.audit}</MarkdownContent></div>
+          </details>
+        )}
+      </div>
+
+      {table ? (
+        <div className={`storyboard-scroll${viewMode === 'core' ? ' is-core-view' : ''}`} tabIndex={0} role="region" aria-label="Storyboard shots">
+          <table className="storyboard-table">
+            <thead>
+              <tr>
+                {visibleColumns.map(([key, label]) => (
+                  <th key={key} scope="col" className={`storyboard-col-${key}`}>{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {table.shots.map((shot, index) => (
+                <ShotRow key={index} shot={shot} number={index + 1} assets={assets} visibleColumns={visibleColumns} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="production-assets-empty">
+          {project.canEdit ? 'The agent drafts a shot list from the selected script. Review it here and request changes in chat.' : 'A project editor can ask the agent to draft the storyboard table.'}
+        </p>
+      )}
+    </section>
+  )
 }

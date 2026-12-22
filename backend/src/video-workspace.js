@@ -1,3 +1,6 @@
+import archiver from 'archiver'
+import { once } from 'node:events'
+import { Readable } from 'node:stream'
 import express from 'express'
 import { randomUUID } from 'node:crypto'
 import { startVideoTakeWorker, VideoGenerationError } from './video-generation.js'
@@ -481,15 +484,14 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     res.json(panelDraftData(model, panel, saved, assets))
   })
 
-  app.post(`${route}/panels/:panelId/prompt`, requireEditor, agentJson, async (req, res) => {
+  async function preparePrompt(req, panelId, body) {
     if (!videoPromptPlanner) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to generate video prompts.')
-    const body = req.body ?? {}
     const instructions = readText(body.instructions ?? '', 'Refinement instructions', 4_000).trim()
-    const { script, model, panel, draft, references, signature, imageUrls, renderModel, renderSeconds, aspectRatio } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    const { script, model, panel, draft, references, signature, imageUrls, renderModel, renderSeconds, aspectRatio } = await panelContext(req.project, req.params.scriptId, panelId)
     assertRevision(draft, body.revision)
     if (renderModel.maxImages !== null && imageUrls.length > renderModel.maxImages) throw new VideoWorkspaceError(409, `Select up to ${renderModel.maxImages} reference images for ${renderModel.name}.`)
     const context = { project: req.project, user: req.user, script, stage: 'video-workspace', panelId: panel.id }
-    res.status(202).json({ job: enqueueProductionJob(context, async (current) => {
+    async function generate(current) {
       const manual = await store.getCreativePlan(current.project.id, script.id)
       const catalog = store.listHandbooks ? mergeHandbooks(await store.listHandbooks()) : null
       const prompt = await videoPromptPlanner({
@@ -522,7 +524,33 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       const saved = await store.saveVideoPanel(script.id, model.id, panel.id, { ...draft, prompt, promptSignature: signature }, draft.revision)
       if (!saved) throw panelChanged()
       return { action: 'show_video_workspace', videoPromptPanelId: panel.id, reply: `Prompt saved for Panel ${panel.number}.` }
-    }) })
+    }
+    return { context, generate, number: panel.number }
+  }
+
+  app.post(`${route}/panels/:panelId/prompt`, requireEditor, agentJson, async (req, res) => {
+    const { context, generate } = await preparePrompt(req, req.params.panelId, req.body ?? {})
+    res.status(202).json({ job: enqueueProductionJob(context, generate) })
+  })
+
+  app.post(`${route}/batch-prompts`, requireEditor, agentJson, async (req, res) => {
+    const items = req.body?.panels
+    if (!Array.isArray(items) || !items.length || items.some(item => typeof item?.id !== 'string') || new Set(items.map(item => item.id)).size !== items.length) {
+      throw new VideoWorkspaceError(400, 'Select distinct panels to generate prompts.')
+    }
+    const plans = []
+    for (const item of items) plans.push(await preparePrompt(req, item.id, { revision: item.revision }))
+    const job = enqueueProductionJob(plans[0].context, async (current) => {
+      const failures = []
+      for (const plan of plans) {
+        await readProductionAccess(current.project, current.user.id)
+        try { await plan.generate(current) }
+        catch (error) { failures.push(`Panel ${plan.number}: ${error.status ? error.message : 'Could not save the prompt.'}`) }
+      }
+      if (failures.length) throw new VideoWorkspaceError(409, failures.join(' ? '))
+      return { action: 'show_video_workspace', reply: `Saved prompts for ${plans.length} panels.` }
+    })
+    res.status(202).json({ job })
   })
 
   app.post(`${route}/panels/:panelId/takes`, requireEditor, agentJson, async (req, res) => {
@@ -555,21 +583,50 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     res.json({ take })
   })
 
-  app.post(`${route}/stitch`, async (req, res) => {
+  async function exportSelection(req) {
     const { script, panels } = await workspace(req.project, req.params.scriptId)
     const takes = await store.listVideoTakes(req.project.id, script.id)
-    const selectedByPanel = new Map()
-    for (const take of takes) {
-      if (take.status === 'completed' && take.isSelected && take.videoUrl && !selectedByPanel.has(take.panelId)) {
-        selectedByPanel.set(take.panelId, take)
+    const ids = req.body?.takeIds
+    if (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length)) {
+      throw new VideoWorkspaceError(400, 'Choose distinct completed takes.')
+    }
+    const requested = ids && new Set(ids)
+    const selected = new Map(takes.filter(take => take.status === 'completed' && take.videoUrl && (requested ? requested.has(take.id) : take.isSelected)).map(take => [take.panelId, take]))
+    const clips = panels.filter(panel => selected.has(panel.id)).map(panel => ({ number: panel.number, take: selected.get(panel.id) }))
+    if (!clips.length || (requested && requested.size !== clips.length)) throw new VideoWorkspaceError(409, 'A selected take is unavailable. Refresh the workspace.')
+    return { clips, script }
+  }
+
+  app.post(`${route}/download-takes`, agentJson, async (req, res) => {
+    const { clips } = await exportSelection(req)
+    const archive = archiver('zip', { store: true })
+    const controller = new AbortController()
+    res.once('close', () => { controller.abort(); archive.abort() })
+    archive.on('error', error => res.destroy(error))
+    res.attachment('selected-takes.zip')
+    archive.pipe(res)
+    try {
+      for (const { number, take } of clips) {
+        const response = await fetch(take.videoUrl, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) })
+        if (!response.ok || !response.body) throw new Error('Video download failed.')
+        const source = Readable.fromWeb(response.body)
+        source.on('error', error => archive.destroy(error))
+        const written = once(archive, 'entry', { signal: controller.signal })
+        archive.append(source, { name: `panel-${String(number).padStart(3, '0')}.mp4` })
+        await written
       }
+      await archive.finalize()
+    } catch {
+      archive.unpipe(res)
+      archive.abort()
+      if (res.headersSent) res.destroy()
+      else throw new VideoWorkspaceError(502, 'Could not download the selected videos.')
     }
-    const orderedUrls = panels
-      .map((panel) => selectedByPanel.get(panel.id)?.videoUrl)
-      .filter(Boolean)
-    if (!orderedUrls.length) {
-      throw new VideoWorkspaceError(409, 'Select at least one completed take before stitching.')
-    }
+  })
+
+  app.post(`${route}/stitch`, agentJson, async (req, res) => {
+    const { clips, script } = await exportSelection(req)
+    const orderedUrls = clips.map(({ take }) => take.videoUrl)
     try {
       const videoBuffer = await stitchVideos(orderedUrls)
       const safeName = (script.name || 'stitched-video').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'stitched-video'
