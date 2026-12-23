@@ -14,6 +14,7 @@ import { Modal } from './Modal'
 import { VideoPromptInput } from './VideoPromptInput'
 import { useVideoPanelEdits } from './useVideoPanelEdits'
 import { derivePanelReferences } from './panelReferences'
+import { optimizedVideoUrl, useStableVideoSrc, videoPosterUrl } from './cloudinaryMedia'
 import { assetGenerationCompleteEvent, productionJobSettledEvent, trackProductionJob, trackVideoTakes, usePendingProductionJob, videoTakeUpdatedEvent } from './AssetExtractionMonitor'
 
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
@@ -53,16 +54,21 @@ function TakeMonitor({
   const displayNumber = currentTake ? takes.length - activeTakeIndex : 0
   const fallbackPoster = panel.references.find((ref) => ref.imageUrl)?.imageUrl ?? ''
   const takeAspect = cssAspectRatio(currentTake?.aspectRatio || aspectRatio)
+  const { videoRef: stableVideoRef, src: stableVideoSrc, poster: stableVideoPoster } = useStableVideoSrc(currentTake?.videoUrl)
+
+  useEffect(() => {
+    videoRef.current = stableVideoRef.current
+  })
 
   useEffect(() => {
     setPlaying(false)
     setCurrentTime(0)
     setVideoDuration(currentTake?.duration ?? 0)
-    if (videoRef.current) {
-      videoRef.current.pause()
-      videoRef.current.currentTime = 0
+    if (stableVideoRef.current) {
+      stableVideoRef.current.pause()
+      stableVideoRef.current.currentTime = 0
     }
-  }, [currentTake?.id, currentTake?.videoUrl])
+  }, [currentTake?.id, stableVideoRef])
 
   function togglePlay() {
     const el = videoRef.current
@@ -126,9 +132,10 @@ function TakeMonitor({
           <>
             <div className="vw-nle-video-well" style={{ '--vw-take-aspect': takeAspect }}>
               <video
-                ref={videoRef}
+                ref={stableVideoRef}
                 key={currentTake.id}
-                src={currentTake.videoUrl}
+                src={stableVideoSrc}
+                poster={stableVideoPoster || fallbackPoster || undefined}
                 playsInline
                 preload="metadata"
                 muted={muted}
@@ -229,7 +236,7 @@ function TakeMonitor({
                     onClick={() => setActiveTakeIndex(index)}
                   >
                     {isCompleted ? (
-                      <video src={take.videoUrl} muted playsInline preload="metadata" />
+                      <video src={optimizedVideoUrl(take.videoUrl)} poster={videoPosterUrl(take.videoUrl)} muted playsInline preload="metadata" />
                     ) : isPending ? (
                       <LoaderCircle size={16} className="production-spin" />
                     ) : (
@@ -467,7 +474,7 @@ function SequenceTimeline({
                   >
                     <span className="vw-tl-clip-thumb">
                       {selectedTake?.videoUrl ? (
-                        <video src={selectedTake.videoUrl} muted playsInline preload="metadata" />
+                        <video src={optimizedVideoUrl(selectedTake.videoUrl)} poster={videoPosterUrl(selectedTake.videoUrl)} muted playsInline preload="metadata" />
                       ) : posterImg ? (
                         <img src={posterImg} alt="" loading="lazy" />
                       ) : (
@@ -1286,7 +1293,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
 
       {fullscreenTake && (
         <Modal title={fullscreenTake.label} close={() => setFullscreenTake(null)} className="asset-image-dialog">
-          <video className="video-take-fullscreen" src={fullscreenTake.videoUrl} controls autoPlay playsInline />
+          <video className="video-take-fullscreen" src={optimizedVideoUrl(fullscreenTake.videoUrl)} poster={videoPosterUrl(fullscreenTake.videoUrl)} controls autoPlay playsInline />
         </Modal>
       )}
       {expandPrompt && (

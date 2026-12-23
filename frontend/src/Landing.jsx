@@ -17,6 +17,8 @@ import {
 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from './auth'
+import { optimizedVideoUrl, videoPosterUrl } from './cloudinaryMedia'
+import siteVideos from './site-videos.json'
 
 export function Brand({ to = '/' }) {
   return (
@@ -39,17 +41,12 @@ function GoogleMark() {
 }
 
 const SPARKLE_AD = {
-  src: '/videos/sparkle-ad.mp4',
+  src: siteVideos.sparkleAd,
   title: 'Sparkle Official Film',
   subtitle: 'AI cinema, directed by you.',
 }
 
-const SAMPLE_VIDEOS = [
-  { id: 'sample-1', src: '/videos/sample-1.mp4', label: 'Sample 01', tag: 'Generated in Sparkle', tone: 'amber' },
-  { id: 'sample-2', src: '/videos/sample-2.mp4', label: 'Sample 02', tag: 'Generated in Sparkle', tone: 'violet' },
-  { id: 'sample-3', src: '/videos/sample-3.mp4', label: 'Sample 03', tag: 'Generated in Sparkle', tone: 'rose' },
-  { id: 'sample-4', src: '/videos/sample-4.mp4', label: 'Sample 04', tag: 'Generated in Sparkle', tone: 'cyan' },
-]
+const SAMPLE_VIDEOS = siteVideos.samples
 
 const HAPPYWAN_TIERS = [
   { res: '480p', creditsPerSec: 76, note: 'Fast drafts & social cuts' },
@@ -109,7 +106,8 @@ function SparkleFilmPlayer({ onExpand }) {
         <div className="lp-film-stage">
           <video
             ref={videoRef}
-            src={SPARKLE_AD.src}
+            src={optimizedVideoUrl(SPARKLE_AD.src)}
+            poster={videoPosterUrl(SPARKLE_AD.src)}
             autoPlay
             muted={muted}
             loop
@@ -158,7 +156,8 @@ function SampleCard({ sample, onSelect }) {
     >
       <div className="lp-sample-media">
         <video
-          src={sample.src}
+          src={optimizedVideoUrl(sample.src)}
+          poster={videoPosterUrl(sample.src)}
           autoPlay
           muted
           loop
@@ -205,7 +204,7 @@ function VideoLightbox({ media, onClose }) {
             <X size={16} />
           </button>
         </div>
-        <video src={media.src} controls autoPlay playsInline className="lp-lightbox-video" />
+        <video src={optimizedVideoUrl(media.src)} poster={videoPosterUrl(media.src)} controls autoPlay playsInline className="lp-lightbox-video" />
       </div>
     </div>
   )

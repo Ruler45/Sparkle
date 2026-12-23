@@ -1,0 +1,33 @@
+{
+  "sparkleAd": "https://res.cloudinary.com/str7lkg7/video/upload/v1798021862/sparkle/site/sparkle-ad.mp4",
+  "samples": [
+    {
+      "id": "sample-1",
+      "src": "https://res.cloudinary.com/str7lkg7/video/upload/v1798021865/sparkle/site/sample-1.mp4",
+      "label": "Sample 01",
+      "tag": "Generated in Sparkle",
+      "tone": "amber"
+    },
+    {
+      "id": "sample-2",
+      "src": "https://res.cloudinary.com/str7lkg7/video/upload/v1798021885/sparkle/site/sample-2.mp4",
+      "label": "Sample 02",
+      "tag": "Generated in Sparkle",
+      "tone": "violet"
+    },
+    {
+      "id": "sample-3",
+      "src": "https://res.cloudinary.com/str7lkg7/video/upload/v1798021891/sparkle/site/sample-3.mp4",
+      "label": "Sample 03",
+      "tag": "Generated in Sparkle",
+      "tone": "rose"
+    },
+    {
+      "id": "sample-4",
+      "src": "https://res.cloudinary.com/str7lkg7/video/upload/v1798021894/sparkle/site/sample-4.mp4",
+      "label": "Sample 04",
+      "tag": "Generated in Sparkle",
+      "tone": "cyan"
+    }
+  ]
+}

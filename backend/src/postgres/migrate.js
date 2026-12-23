@@ -18,6 +18,7 @@ const migrations = [
   { version: 11, file: new URL('./migrations/011_billing_system.sql', import.meta.url) },
   { version: 12, file: new URL('./migrations/012_argolink_exact_rates.sql', import.meta.url) },
   { version: 13, file: new URL('./migrations/013_text_token_pricing.sql', import.meta.url) },
+  { version: 14, file: new URL('./migrations/014_video_cloudinary_storage.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

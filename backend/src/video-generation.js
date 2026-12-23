@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { callArgoLinkText, completionEndpoint, defaultTextModel } from './argolink-client.js'
 import { BillingError } from './billing/errors.js'
+import { isCloudinaryVideoUrl } from './cloudinary-video.js'
 import { ProductionAgentError, providerError } from './production-agent.js'
 import { maxVideoPrompt } from './video-panels.js'
 
@@ -117,10 +118,95 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
   }
 }
 
-export function startVideoTakeWorker(store, provider, billing = null) {
+export function startVideoTakeWorker(store, provider, billing = null, videoUploader = null) {
   if (!provider) return null
   const active = new Set()
+  const persisting = new Set()
+  const maxConcurrentPersists = 2
+  const retryDelaysMs = [30_000, 120_000, 600_000, 1_800_000, 7_200_000, 21_600_000]
   const pollInterval = provider.pollIntervalMs ?? 12_000
+
+  async function persistTakeVideo(take) {
+    if (!videoUploader || !store.claimVideoStorage || !store.markVideoStored || !store.markVideoStorageRetry) return
+    if (persisting.has(take.id) || persisting.size >= maxConcurrentPersists) return
+    const initialSource = take.sourceVideoUrl || take.videoUrl
+    if (!initialSource || isCloudinaryVideoUrl(initialSource)) return
+    if (!await store.claimVideoStorage(take.id)) return
+    persisting.add(take.id)
+    try {
+      const publicId = `sparkle/${take.projectId}/videos/${take.id}`
+      let sourceUrl = initialSource
+      let uploaded
+      try {
+        uploaded = await videoUploader.uploadFromUrl({ sourceUrl, publicId })
+      } catch (err) {
+        if (err?.code === 'SOURCE_EXPIRED' && take.requestId && provider?.poll) {
+          const refreshed = await provider.poll(take.requestId).catch(() => null)
+          if (refreshed?.status === 'completed' && refreshed.videoUrl && refreshed.videoUrl !== sourceUrl) {
+            sourceUrl = refreshed.videoUrl
+            uploaded = await videoUploader.uploadFromUrl({ sourceUrl, publicId })
+          } else {
+            throw err
+          }
+        } else {
+          throw err
+        }
+      }
+      await store.markVideoStored(take.id, {
+        videoUrl: uploaded.url,
+        videoStorageKey: uploaded.storageKey,
+      })
+    } catch (error) {
+      const attempts = (Number(take.attempts) || 0) + 1
+      const permanent = error?.transient === false || attempts >= retryDelaysMs.length
+      if (permanent) {
+        console.warn(`Could not persist video take ${take.id} to Cloudinary:`, error?.message || error)
+        await store.markVideoStorageRetry(take.id, {
+          attempts,
+          nextRetryAt: null,
+          error: error?.message || 'Cloudinary storage failed.',
+          status: 'failed',
+        }).catch(() => {})
+      } else {
+        const delayMs = retryDelaysMs[Math.min(attempts - 1, retryDelaysMs.length - 1)]
+        await store.markVideoStorageRetry(take.id, {
+          attempts,
+          nextRetryAt: new Date(Date.now() + delayMs).toISOString(),
+          error: error?.message || 'Temporary Cloudinary error.',
+          status: 'pending',
+        }).catch(() => {})
+      }
+    } finally {
+      persisting.delete(take.id)
+    }
+  }
+
+  async function persistReferenceVideo(item) {
+    if (!videoUploader || !store.claimReferenceVideoStorage || !store.markReferenceVideoStored || !store.markReferenceVideoStorageRetry) return
+    if (persisting.has(`ref:${item.id}`) || persisting.size >= maxConcurrentPersists) return
+    if (!item.sourceUrl || isCloudinaryVideoUrl(item.sourceUrl)) return
+    if (!await store.claimReferenceVideoStorage(item.id)) return
+    persisting.add(`ref:${item.id}`)
+    try {
+      const publicId = `sparkle/${item.projectId}/references/${item.id}`
+      const uploaded = await videoUploader.uploadFromUrl({ sourceUrl: item.sourceUrl, publicId })
+      await store.markReferenceVideoStored(item.id, {
+        url: uploaded.url,
+        storageKey: uploaded.storageKey,
+      })
+    } catch (error) {
+      const attempts = (Number(item.attempts) || 0) + 1
+      const permanent = error?.transient === false || attempts >= retryDelaysMs.length
+      await store.markReferenceVideoStorageRetry(item.id, {
+        attempts,
+        nextRetryAt: permanent ? null : new Date(Date.now() + retryDelaysMs[Math.min(attempts - 1, retryDelaysMs.length - 1)]).toISOString(),
+        error: error?.message || 'Cloudinary storage failed.',
+        status: permanent ? 'failed' : 'pending',
+      }).catch(() => {})
+    } finally {
+      persisting.delete(`ref:${item.id}`)
+    }
+  }
 
   async function settleTakeSuccess(take, result) {
     if (billing && take.generationJobId) {
@@ -219,8 +305,19 @@ export function startVideoTakeWorker(store, provider, billing = null) {
       } else {
         const result = await provider.poll(take.requestId)
         if (result.status === 'completed') {
-          await store.updateVideoTake(take.id, result)
+          const shouldPersist = Boolean(videoUploader && result.videoUrl && !isCloudinaryVideoUrl(result.videoUrl))
+          await store.updateVideoTake(take.id, { ...result, queueStorage: shouldPersist })
           await settleTakeSuccess(take, result)
+          if (shouldPersist) {
+            // Serve-first: mark completed + settle credits immediately, then copy to Cloudinary in background.
+            void persistTakeVideo({
+              id: take.id,
+              projectId: take.projectId,
+              requestId: take.requestId,
+              sourceVideoUrl: result.videoUrl,
+              attempts: 0,
+            })
+          }
         } else if (result.status === 'failed') {
           const publicMsg = await settleTakeFailure(take, result.error || 'Generation failed.')
           await store.updateVideoTake(take.id, { ...result, error: publicMsg })
@@ -274,6 +371,25 @@ export function startVideoTakeWorker(store, provider, billing = null) {
       const pending = await store.pendingVideoTakes(new Date(now - pollInterval).toISOString())
       for (const take of pending.filter(({ id }) => !active.has(id)).slice(0, Math.max(0, 12 - active.size))) {
         void advance(take).catch((error) => console.error('Could not update video take:', error))
+      }
+      if (videoUploader && persisting.size < maxConcurrentPersists) {
+        const room = maxConcurrentPersists - persisting.size
+        if (store.pendingVideoStorages) {
+          const toPersist = await store.pendingVideoStorages(room)
+          for (const item of toPersist) {
+            if (!persisting.has(item.id) && persisting.size < maxConcurrentPersists) {
+              void persistTakeVideo(item).catch((error) => console.error('Could not persist video take:', error))
+            }
+          }
+        }
+        if (persisting.size < maxConcurrentPersists && store.pendingReferenceVideoStorages) {
+          const refs = await store.pendingReferenceVideoStorages(maxConcurrentPersists - persisting.size)
+          for (const ref of refs) {
+            if (!persisting.has(`ref:${ref.id}`) && persisting.size < maxConcurrentPersists) {
+              void persistReferenceVideo(ref).catch((error) => console.error('Could not persist reference video:', error))
+            }
+          }
+        }
       }
     } catch (error) {
       if (!retried && transientDbCodes.has(error?.code)) {

@@ -1,5 +1,8 @@
 import archiver from 'archiver'
 import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import express from 'express'
 import { randomUUID } from 'node:crypto'
@@ -94,15 +97,15 @@ function panelDraftData(model, panel, draft, assets) {
   }
 }
 
-export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, billing = null }) {
+export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo = null, billing = null }) {
   const route = '/api/projects/:projectId/production-agent/scripts/:scriptId/video-workspace'
-  const worker = startVideoTakeWorker(store, videoProvider, billing)
+  const worker = startVideoTakeWorker(store, videoProvider, billing, uploadVideo)
 
   const independentRoute = '/api/projects/:projectId/independent-videos'
   const aspectRatios = ['16:9', '9:16', '1:1']
   const uploadTypes = {
     image: { types: ['image/jpeg', 'image/png'], maxBytes: 20 * 1024 ** 2 },
-    video: { types: ['video/mp4', 'video/quicktime'], maxBytes: 100 * 1024 ** 2 },
+    video: { types: ['video/mp4', 'video/quicktime'], maxBytes: 250 * 1024 ** 2 },
     audio: { types: ['audio/mpeg', 'audio/wav', 'audio/x-wav'], maxBytes: 15_000_000 },
   }
   function requireIndependent(req, _res, next) {
@@ -340,12 +343,33 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       const contentType = req.get('Content-Type').replace('audio/x-wav', 'audio/wav')
       const name = typeof req.query.name === 'string' ? req.query.name.replaceAll('\0', '').trim().slice(0, 255) : ''
       const description = typeof req.query.description === 'string' ? req.query.description.replaceAll('\0', '').trim().slice(0, 2000) : ''
+      const uploadId = randomUUID()
+      if (type === 'video' && uploadVideo) {
+        const workDir = await mkdtemp(join(tmpdir(), 'sparkle-ref-upload-'))
+        try {
+          const ext = contentType === 'video/quicktime' ? 'mov' : 'mp4'
+          const filePath = join(workDir, `ref.${ext}`)
+          await writeFile(filePath, req.body)
+          const saved = await uploadVideo.uploadFromFile({
+            filePath,
+            publicId: `sparkle/${req.project.id}/references/${uploadId}`,
+          })
+          await store.saveIndependentUpload({
+            id: uploadId, projectId: req.project.id, type, name: name || type, description,
+            url: saved.url, createdAt: new Date().toISOString(),
+            storageProvider: 'cloudinary', storageKey: saved.storageKey, storageStatus: 'stored',
+          })
+          return res.status(201).json({ url: saved.url, name: name || type, description })
+        } finally {
+          await rm(workDir, { recursive: true, force: true }).catch(() => {})
+        }
+      }
       const url = await videoProvider.uploadReference({ model: model.id, type, contentType, bytes: req.body })
-      await store.saveIndependentUpload({ id: randomUUID(), projectId: req.project.id, type, name: name || type, description, url, createdAt: new Date().toISOString() })
+      await store.saveIndependentUpload({ id: uploadId, projectId: req.project.id, type, name: name || type, description, url, createdAt: new Date().toISOString() })
       res.status(201).json({ url, name: name || type, description })
     } catch (error) {
-      if (!(error instanceof VideoGenerationError)) throw error
-      throw new VideoWorkspaceError(502, error.message)
+      if (error instanceof VideoGenerationError) throw new VideoWorkspaceError(502, error.message)
+      throw new VideoWorkspaceError(502, error?.message || 'Could not upload the reference file.')
     }
   })
 

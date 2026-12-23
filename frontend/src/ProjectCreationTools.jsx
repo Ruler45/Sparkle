@@ -9,6 +9,12 @@ import { api } from './auth'
 import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useBilling, useCreditEstimate, VideoModelSelect } from './billing'
 import { Feedback, useResource } from './Resource'
 import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
+import { useStableVideoSrc } from './cloudinaryMedia'
+
+function StudioVideo({ videoUrl }) {
+  const { videoRef, src, poster } = useStableVideoSrc(videoUrl)
+  return <video ref={videoRef} src={src} poster={poster} controls playsInline preload="metadata" />
+}
 
 const projectRoute = (project) => `/projects/${encodeURIComponent(project.id)}`
 const projectPage = (project, page = '') => `/app/project${page}?projectId=${encodeURIComponent(project.id)}`
@@ -1204,7 +1210,7 @@ const StudioGallery = memo(function StudioGallery({ images, takes, models, error
           {item.imageUrl && <button type="button" className="studio-image" onClick={() => setDetail(item)} aria-label="View image">
             <img src={item.imageUrl} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt="" />
           </button>}
-          {item.videoUrl && <video src={item.videoUrl} controls playsInline preload="metadata" />}
+          {item.videoUrl && <StudioVideo videoUrl={item.videoUrl} />}
           {!item.imageUrl && !item.videoUrl && <div className={`studio-progress${item.error ? ' is-error' : ''}`} role="status">
             {active ? <LoaderCircle className="asset-spinner" size={22} aria-hidden="true" /> : <Film size={22} aria-hidden="true" />}
             <span>{item.error || item.status}</span>
@@ -1223,7 +1229,7 @@ const StudioGallery = memo(function StudioGallery({ images, takes, models, error
     </div> : <div className="independent-empty"><Film size={24} aria-hidden="true" /><p>{filter === 'All' ? 'Your generated media will appear here.' : 'No ' + filter.toLowerCase() + ' yet.'}</p></div>}
     {detail && <Modal title="Generation details" className="studio-detail" close={() => setDetail(null)}>
       {detail.imageUrl && <img src={detail.imageUrl} decoding="async" referrerPolicy="no-referrer" alt="Generated image" />}
-      {detail.videoUrl && <video src={detail.videoUrl} controls playsInline preload="metadata" />}
+      {detail.videoUrl && <StudioVideo videoUrl={detail.videoUrl} />}
       <div className="studio-detail-meta">
         <span>{detail.imageUrl ? 'Image' : [modelNames.get(detail.model) ?? detail.model, detail.duration + 's', detail.resolution].join(' \u00b7 ')}</span>
         <button type="button" className="button button-outline compact" onClick={() => copyPrompt(detail.prompt)}>

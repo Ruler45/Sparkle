@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
 import { BillingError } from './billing/errors.js'
+import { cloudinarySignature } from './cloudinary-video.js'
 import { getAssetImageViews } from './asset-image-views.js'
 import { buildAssetImagePrompt } from './asset-visual-manual.js'
 
@@ -126,15 +127,6 @@ export function createArgoLinkPromptGenerator({ apiKey, model = defaultTextModel
       throw new AssetGenerationError(502, 'ArgoLink returned an invalid image prompt.')
     }
   }
-}
-
-function cloudinarySignature(parameters, secret) {
-  const payload = Object.entries(parameters)
-    .filter(([, value]) => value !== undefined && value !== null && value !== '')
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([name, value]) => `${name}=${value}`)
-    .join('&') + secret
-  return createHash('sha1').update(payload).digest('hex')
 }
 
 export function createCloudinaryAssetUploader({ cloudName, cloudApiKey, cloudApiSecret, fetchImpl = fetch }) {

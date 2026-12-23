@@ -4,6 +4,7 @@ import { getAuth } from 'firebase-admin/auth'
 import { createApp } from './app.js'
 import { createArgoLinkAssetExtractor } from './asset-extraction.js'
 import { createArgoLinkImageGenerator, createArgoLinkPromptGenerator, createCloudinaryAssetUploader } from './asset-generation.js'
+import { createCloudinaryVideoUploader } from './cloudinary-video.js'
 import { createArgoLinkProductionAgent, createCreativePlanner } from './production-agent.js'
 import { createDerivativeAnalyzer } from './derivative-analysis.js'
 import { openPostgresStore } from './postgres/store.js'
@@ -44,6 +45,11 @@ const app = createApp({
     cloudApiSecret: process.env.CLOUDINARY_API_SECRET,
   }),
   uploadAssetImage: createCloudinaryAssetUploader({
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME,
+    cloudApiKey: process.env.CLOUDINARY_API_KEY,
+    cloudApiSecret: process.env.CLOUDINARY_API_SECRET,
+  }),
+  uploadVideo: createCloudinaryVideoUploader({
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,
     cloudApiKey: process.env.CLOUDINARY_API_KEY,
     cloudApiSecret: process.env.CLOUDINARY_API_SECRET,
