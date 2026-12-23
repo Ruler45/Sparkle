@@ -249,9 +249,12 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
           )}
 
           {run.failureMessage && (
-            <div className="billing-banner is-warn" role="alert" style={{ marginBottom: 10 }}>
+            <div className={`billing-banner ${run.failureCode === 'PROVIDER_UNKNOWN' ? 'is-danger' : 'is-warn'}`} role="alert" style={{ marginBottom: 10 }}>
               <AlertTriangle size={15} />
-              <span><strong>{run.failureCode || 'Notice'}:</strong> {run.failureMessage}</span>
+              <span>
+                <strong>{run.failureCode || 'Notice'}:</strong> {run.failureMessage}
+                {run.failureCode === 'PROVIDER_UNKNOWN' && ' (Do not retry blindly — reconcile billing job state first.)'}
+              </span>
             </div>
           )}
 
@@ -291,6 +294,9 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
                     <span className={`billing-status is-${statusTone[task.status] || 'pending'}`} style={{ marginRight: 6 }}>{task.status}</span>
                     <strong>{task.label}</strong>
                     {task.errorMessage && <div className="billing-subtext" style={{ color: '#c45b4e' }}>{task.errorMessage}</div>}
+                    {task.receiptIds?.length > 0 && (
+                      <div className="billing-subtext billing-mono">Receipts: {task.receiptIds.join(', ')}</div>
+                    )}
                   </div>
                   <span className="p2-muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                     {task.capturedCredits > 0 ? `${formatCredits(task.capturedCredits)} cr` : task.artifactIds?.length ? `${task.artifactIds.length} artifact(s)` : '—'}

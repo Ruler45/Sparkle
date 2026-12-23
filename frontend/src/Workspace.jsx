@@ -318,15 +318,44 @@ export function Projects({ independent = false }) {
   const { user, profile } = useOutletContext()
   const independentOnly = Boolean(profile?.independentOnly)
   const resource = useResource(user, '/projects')
+  const templatesRes = useResource(user, !independent && !independentOnly ? '/templates/projects' : null)
   const navigate = useNavigate()
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
+  const [templateBusy, setTemplateBusy] = useState('')
   const projects = resource.data || []
   const search = query.trim().toLowerCase()
+  const globalSearch = useResource(user, search.length >= 2 && !independent && !independentOnly ? `/search?q=${encodeURIComponent(query.trim())}` : null)
   const visible = projects.filter((project) =>
     (!(independent || independentOnly) || project.type === 'independent') && (filter === 'all' || project.access === filter) && project.title.toLowerCase().includes(search),
   )
+
+  async function startFromTemplate(template) {
+    setTemplateBusy(template.id)
+    try {
+      const project = await api(user, '/projects', {
+        method: 'POST',
+        body: {
+          title: template.title,
+          description: template.description,
+          type: template.type || 'complete',
+          videoAspectRatio: template.outputSettings.aspectRatio,
+          outputSettings: template.outputSettings,
+        },
+      })
+      await api(user, `/projects/${encodeURIComponent(project.id)}/sections/script-management`, {
+        method: 'POST',
+        body: { name: 'Episode 1', scriptNumber: 1, content: template.scriptSample },
+      })
+      toast.success(`Created project from "${template.title}" template (0 credits used).`)
+      navigate(projectUrl(project))
+    } catch (err) {
+      toast.error('Could not create from template', { description: err.message })
+    } finally {
+      setTemplateBusy('')
+    }
+  }
 
   if (independentOnly && !independent) {
     return <Navigate to="/app/independent-videos" replace />
@@ -367,6 +396,46 @@ export function Projects({ independent = false }) {
       </header>
 
       <div className="pl-scroll">
+        {search.length >= 2 && globalSearch.data && (globalSearch.data.scripts.length > 0 || globalSearch.data.assets.length > 0) && (
+          <section className="po-card" aria-label="Workspace search matches" style={{ marginBottom: 14, padding: 12 }}>
+            <strong style={{ fontSize: 13 }}>Matching scripts &amp; assets for “{query.trim()}”</strong>
+            <ul className="p2-list" style={{ marginTop: 6 }}>
+              {globalSearch.data.scripts.slice(0, 8).map((s) => (
+                <li key={`s-${s.id}`}><Link to={`/app/project/video-production?projectId=${encodeURIComponent(s.projectId)}&episodeId=${encodeURIComponent(s.id)}`}>Script EP {s.scriptNumber}: <strong>{s.name}</strong></Link> <span className="p2-muted">({s.projectTitle})</span></li>
+              ))}
+              {globalSearch.data.assets.slice(0, 8).map((a) => (
+                <li key={`a-${a.id}`}><Link to={`/app/project/asset-center?projectId=${encodeURIComponent(a.projectId)}`}>Asset ({a.type}): <strong>{a.name}</strong></Link> <span className="p2-muted">({a.projectTitle})</span></li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {!independent && !independentOnly && !search && templatesRes.data?.templates?.length > 0 && (
+          <section className="po-card" aria-label="Starter templates" style={{ marginBottom: 14, padding: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <strong style={{ fontSize: 13 }}>Starter templates (0 credits to create)</strong>
+              <span className="p2-muted" style={{ fontSize: 12 }}>Includes output contract &amp; sample timed script</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+              {templatesRes.data.templates.map((tpl) => (
+                <article key={tpl.id} className="p2-mode-card">
+                  <div className="p2-mode-head">
+                    <strong>{tpl.title}</strong>
+                    <span className="po-value-pill">{tpl.outputSettings.aspectRatio} · {tpl.outputSettings.resolution}</span>
+                  </div>
+                  <p style={{ fontSize: 12 }}>{tpl.description}</p>
+                  <button
+                    type="button"
+                    className="vw-pill-btn is-accent-tint"
+                    disabled={Boolean(templateBusy)}
+                    onClick={() => void startFromTemplate(tpl)}
+                  >
+                    {templateBusy === tpl.id ? 'Creating…' : `Use template (~${tpl.estimatedPrepCredits} cr est.)`}
+                  </button>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
         {!resource.data ? <Feedback resource={resource} loading="Loading projects…" /> : visible.length ? (
           <div className="pl-grid">{visible.map((project) => <ProjectCard project={project} key={project.id} />)}</div>
         ) : (

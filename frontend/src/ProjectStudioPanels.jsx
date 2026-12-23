@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { BarChart3, BookMarked, CheckCircle2, Plus, Sliders } from 'lucide-react'
+import { BarChart3, BookMarked, CheckCircle2, Film, FolderSearch, Layers, Plus, RefreshCw, ShieldCheck, Sliders } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
+import { formatCredits } from './billing'
 
 const categories = ['style', 'character', 'voice', 'prop', 'location', 'state']
 const reviewStages = ['script', 'assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace', 'export']
@@ -270,10 +271,295 @@ function QualityModesPanel({ user, project }) {
   )
 }
 
+function PreflightArenaPanel({ user, project }) {
+  const scriptsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/sections/script-management`)
+  const videoOpts = useResource(user, '/video-options')
+  const scripts = scriptsRes.data ?? []
+  const models = videoOpts.data?.models ?? []
+  const [scriptId, setScriptId] = useState('')
+  const activeScriptId = scriptId || scripts[0]?.id || ''
+  const preflight = useResource(
+    user,
+    activeScriptId ? `/projects/${encodeURIComponent(project.id)}/scripts/${encodeURIComponent(activeScriptId)}/preflight-summary` : null,
+  )
+  const [modelA, setModelA] = useState('')
+  const [modelB, setModelB] = useState('')
+  const [duration, setDuration] = useState(5)
+  const [arenaResult, setArenaResult] = useState(null)
+  const [manifest, setManifest] = useState(null)
+  const [runtimeOverride, setRuntimeOverride] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const effectiveA = modelA || models[0]?.id || ''
+  const effectiveB = modelB || models[1]?.id || models[0]?.id || ''
+
+  async function runCompare(event) {
+    event.preventDefault()
+    if (!effectiveA || !effectiveB) return
+    setBusy(true)
+    setError('')
+    try {
+      const data = await api(user, `/projects/${encodeURIComponent(project.id)}/arena/compare`, {
+        method: 'POST',
+        body: { modelIds: [effectiveA, effectiveB], duration: Number(duration), resolution: project.outputResolution || '480p' },
+      })
+      setArenaResult(data)
+    } catch (err) {
+      setError(err.message || 'Could not compare models.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function loadManifest() {
+    if (!activeScriptId) return
+    setBusy(true)
+    setError('')
+    try {
+      const data = await api(user, `/projects/${encodeURIComponent(project.id)}/scripts/${encodeURIComponent(activeScriptId)}/export-manifest`, {
+        method: 'POST',
+        body: { acceptedRuntimeOverride: runtimeOverride },
+      })
+      setManifest(data)
+    } catch (err) {
+      setError(err.message || 'Could not build finishing overlay manifest.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="p2-panel">
+      {scripts.length > 0 && (
+        <label style={{ display: 'block', marginBottom: 10 }}>
+          Episode / script for preflight &amp; finishing
+          <select value={activeScriptId} onChange={(e) => { setScriptId(e.target.value); setManifest(null) }}>
+            {scripts.map((s) => <option key={s.id} value={s.id}>EP {s.scriptNumber} — {s.name}</option>)}
+          </select>
+        </label>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {preflight.data && (
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+            <span className={`billing-status is-${preflight.data.readyToRender ? 'completed' : 'warn'}`}>
+              {preflight.data.readyToRender ? 'Ready' : `${preflight.data.affectedStageCount} stage(s) need refresh`}
+            </span>
+            <span className="p2-muted" style={{ fontSize: 12 }}>Free preflight check (0 credits) · Preserves accepted takes</span>
+          </div>
+          {preflight.data.staleness?.affectedStages?.length > 0 && (
+            <ul className="p2-list" style={{ marginBottom: 10 }}>
+              {preflight.data.staleness.affectedStages.map((s) => (
+                <li key={s.stage}><strong>{s.stage}:</strong> {s.reason}</li>
+              ))}
+            </ul>
+          )}
+          {preflight.data.routing?.recommended && (
+            <p className="p2-muted" style={{ fontSize: 12 }}>
+              <strong>Model routing:</strong> {preflight.data.routing.recommended.name} — {preflight.data.routing.recommended.rationale}
+            </p>
+          )}
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+            <label className="billing-checkbox" style={{ fontSize: 12 }}>
+              <input type="checkbox" checked={runtimeOverride} onChange={(e) => setRuntimeOverride(e.target.checked)} />
+              Preserve intentional shortened runtime
+            </label>
+            <button type="button" className="vw-pill-btn" disabled={busy || !activeScriptId} onClick={() => void loadManifest()}>
+              <Film size={13} /> Preview finishing overlay manifest
+            </button>
+          </div>
+          {manifest && (
+            <div className="po-card" style={{ marginTop: 8, padding: 10 }}>
+              <strong>Deterministic finishing manifest ({manifest.outputSpec.aspectRatio} · {manifest.outputSpec.resolution})</strong>
+              <p className="p2-muted" style={{ fontSize: 12 }}>
+                {manifest.overlays.length} overlay track(s) · {manifest.subtitleCount} spoken line(s) · Runtime override preserved: {manifest.preservesIntentionalRuntimeOverride ? 'Yes' : 'No'}
+              </p>
+              {manifest.overlays.length > 0 && (
+                <ul className="p2-list">
+                  {manifest.overlays.map((ov) => (
+                    <li key={ov.id}><strong>{ov.kind}:</strong> “{ov.text}” ({(ov.startMs / 1000).toFixed(1)}s–{(ov.endMs / 1000).toFixed(1)}s)</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {models.length >= 1 && (
+        <form onSubmit={runCompare} className="p2-form" style={{ borderTop: '1px solid var(--border, #2b2f38)', paddingTop: 12 }}>
+          <strong style={{ fontSize: 13 }}>Model Arena — Side-by-side quote comparison (0 video jobs submitted)</strong>
+          <div className="field-pair">
+            <label>Model A
+              <select value={effectiveA} onChange={(e) => setModelA(e.target.value)}>
+                {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+            </label>
+            <label>Model B
+              <select value={effectiveB} onChange={(e) => setModelB(e.target.value)}>
+                {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <label style={{ width: 120 }}>Duration (s)
+              <input type="number" min={1} max={30} value={duration} onChange={(e) => setDuration(e.target.value)} />
+            </label>
+            <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy}>Compare exact quotes</button>
+          </div>
+          {arenaResult && (
+            <div className="billing-table-wrap" style={{ marginTop: 10 }}>
+              <table className="billing-table">
+                <thead>
+                  <tr><th>Model</th><th>Supported</th><th>Duration / Res</th><th>Audio</th><th>Max refs</th><th className="is-num">Exact quote</th></tr>
+                </thead>
+                <tbody>
+                  {arenaResult.comparisons.map((c) => (
+                    <tr key={c.modelId}>
+                      <td><strong>{c.name}</strong></td>
+                      <td>{c.supported ? 'Yes' : 'No'}</td>
+                      <td>{c.duration}s · {c.resolution}</td>
+                      <td>{c.generateAudio ? 'On' : 'Off'}</td>
+                      <td>{c.maxImages ?? '—'} img</td>
+                      <td className="is-num">{typeof c.requiredCredits === 'number' ? `${formatCredits(c.requiredCredits)} cr` : 'N/A'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </form>
+      )}
+    </div>
+  )
+}
+
+function MediaLibraryPanel({ user }) {
+  const [query, setQuery] = useState('')
+  const [type, setType] = useState('')
+  const url = `/media-library?${new URLSearchParams({ ...(query.trim() ? { q: query.trim() } : {}), ...(type ? { type } : {}) }).toString()}`
+  const res = useResource(user, url)
+  return (
+    <div className="p2-panel">
+      <div className="field-pair" style={{ marginBottom: 10 }}>
+        <label>Search reusable media
+          <input placeholder="Character, prop, scene…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+        <label>Type
+          <select value={type} onChange={(e) => setType(e.target.value)}>
+            <option value="">All types</option>
+            <option value="character">Characters</option>
+            <option value="scene">Scenes</option>
+            <option value="prop">Props</option>
+          </select>
+        </label>
+      </div>
+      {!res.data ? <Feedback resource={res} loading="Loading reusable media library…" /> : res.data.items.length === 0 ? (
+        <p className="po-empty-note">No ready reusable images found across your authorized projects.</p>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+          {res.data.items.map((item) => (
+            <article key={item.id} className="po-card" style={{ padding: 8 }}>
+              <img src={item.imageUrl} alt={item.name} style={{ width: '100%', height: 96, objectFit: 'cover', borderRadius: 6 }} />
+              <strong style={{ display: 'block', marginTop: 6, fontSize: 12 }}>{item.name}</strong>
+              <span className="p2-muted" style={{ fontSize: 11 }}>{item.type} · {item.projectTitle}</span>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function JobCenterPanel({ user, project }) {
+  const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/jobs`)
+  const [statusFilter, setStatusFilter] = useState('')
+  const [receipt, setReceipt] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  async function inspectReceipt(jobId) {
+    setBusy(true)
+    try {
+      const data = await api(user, `/projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(jobId)}/receipt`)
+      setReceipt(data)
+    } catch (err) {
+      toast.error('Could not load receipt', { description: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function cancelQueued(jobId) {
+    setBusy(true)
+    try {
+      await api(user, `/projects/${encodeURIComponent(project.id)}/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST', body: {} })
+      toast.success('Queued job cancelled')
+      res.reload()
+    } catch (err) {
+      toast.error('Could not cancel job', { description: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const jobs = (res.data?.jobs ?? []).filter((j) => !statusFilter || j.status === statusFilter)
+  return (
+    <div className="p2-panel">
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', marginBottom: 10, flexWrap: 'wrap' }}>
+        <label>Status filter
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <option value="">All statuses</option>
+            <option value="queued">Queued</option>
+            <option value="running">Running</option>
+            <option value="succeeded">Succeeded</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+        </label>
+        <button type="button" className="vw-pill-btn" onClick={() => res.reload()}><RefreshCw size={12} /> Refresh</button>
+      </div>
+      {!res.data ? <Feedback resource={res} loading="Loading jobs…" /> : jobs.length === 0 ? (
+        <p className="po-empty-note">No workflow jobs match this filter.</p>
+      ) : (
+        <ul className="p2-list">
+          {jobs.map((job) => (
+            <li key={job.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div>
+                <span className={`billing-status is-${job.status === 'succeeded' ? 'completed' : job.status === 'failed' ? 'failed' : 'pending'}`} style={{ marginRight: 6 }}>{job.status}</span>
+                <strong>{job.taskType}</strong> {job.stage && <span className="p2-muted">({job.stage})</span>}
+                {job.error && <div className="billing-subtext" style={{ color: '#c45b4e' }}>{job.error}</div>}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => void inspectReceipt(job.id)}>Receipt</button>
+                {project.canEdit && job.status === 'queued' && (
+                  <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => void cancelQueued(job.id)}>Cancel</button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {receipt && (
+        <div className="po-card" style={{ marginTop: 10, padding: 10 }}>
+          <strong>Job receipt: <span className="billing-mono">{receipt.job.id}</span></strong>
+          <p className="p2-muted" style={{ fontSize: 12 }}>
+            Status: {receipt.job.status} · Reserved: {receipt.job.reservedCredits} cr
+            {receipt.billing ? ` · Ledger consumed: ${receipt.billing.consumedCredits} cr (${receipt.billing.creditSettlementStatus})` : ' · No billing hold attached'}
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ProjectStudioPanels({ user, project }) {
   const [tab, setTab] = useState('analytics')
   const tabs = [
     ['analytics', 'Analytics', BarChart3],
+    ['preflight', 'Preflight & Arena', ShieldCheck],
+    ['library', 'Media Library', FolderSearch],
+    ['jobs', 'Job Center', Layers],
     ['bible', 'Continuity Bible', BookMarked],
     ['reviews', 'Reviews', CheckCircle2],
     ['modes', 'Quality Modes', Sliders],
@@ -299,6 +585,9 @@ export function ProjectStudioPanels({ user, project }) {
         </div>
       </header>
       {tab === 'analytics' && <AnalyticsPanel user={user} project={project} />}
+      {tab === 'preflight' && <PreflightArenaPanel user={user} project={project} />}
+      {tab === 'library' && <MediaLibraryPanel user={user} />}
+      {tab === 'jobs' && <JobCenterPanel user={user} project={project} />}
       {tab === 'bible' && <BiblePanel user={user} project={project} />}
       {tab === 'reviews' && <ReviewsPanel user={user} project={project} />}
       {tab === 'modes' && <QualityModesPanel user={user} project={project} />}

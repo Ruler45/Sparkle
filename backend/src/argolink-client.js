@@ -229,6 +229,11 @@ export async function callArgoLinkText({
         availableCredits: wallet.availableCredits,
       })
     }
+    if (typeof billingCtx.maxCredits === 'number' && billingCtx.maxCredits <= 0) {
+      throw new BillingError(402, 'Production run preparation credit cap reached before LLM call.', 'RUN_CAP_EXCEEDED', {
+        remainingCap: 0,
+      })
+    }
   }
 
   async function meterSuccessfulResponse(response, normalizedPayload, format) {
@@ -273,7 +278,7 @@ export async function callArgoLinkText({
         ? `${billingCtx.label} (${model})`
         : `AI prompt / agent usage (${model})`
 
-      await billingCtx.billing.store.recordAndConsumeTextUsage({
+      const recorded = await billingCtx.billing.store.recordAndConsumeTextUsage({
         userId: billingCtx.userId,
         projectId: billingCtx.projectId ?? null,
         aiModel: model,
@@ -287,6 +292,16 @@ export async function callArgoLinkText({
         metadata: { label: billingCtx.label || null, ...usage },
         idempotencyKey,
       })
+      if (typeof billingCtx.onUsageRecorded === 'function' && recorded?.job) {
+        billingCtx.onUsageRecorded({
+          jobId: recorded.job.id,
+          consumedCredits: Number(recorded.deductedCredits ?? recorded.job.consumedCredits ?? 0),
+          shortfallCredits: Number(recorded.shortfallCredits ?? 0),
+          pricingVersion: recorded.job.pricingVersion,
+          model,
+          duplicate: Boolean(recorded.duplicate),
+        })
+      }
     } catch (err) {
       console.error('[billing] Failed to record text/agent token usage:', err?.message || err)
     }

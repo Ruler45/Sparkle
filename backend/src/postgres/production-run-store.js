@@ -309,8 +309,23 @@ export function createPostgresProductionRunStore(pool) {
     async recoverInterruptedProductionRuns() {
       const rows = await many("SELECT id FROM production_runs WHERE state IN ('RUNNING', 'WAITING_PROVIDER')", [])
       for (const { id } of rows) {
-        await pool.query("UPDATE run_tasks SET status='ready', updated_at=now() WHERE run_id=$1 AND status='running'", [id])
-        await pool.query("UPDATE production_runs SET state='PAUSED', failure_code='INTERRUPTED', failure_message='Server restarted during run. Resume to continue safely without duplicating work.', updated_at=now() WHERE id=$1", [id])
+        const runningTasks = await many("SELECT id, task_type AS \"taskType\", reserved_credits AS \"reservedCredits\", job_ids_json AS \"jobIds\" FROM run_tasks WHERE run_id=$1 AND status='running'", [id])
+        let needsReconcile = false
+        for (const t of runningTasks) {
+          const jobs = Array.isArray(t.jobIds) ? t.jobIds : []
+          const potentiallyCharged = Number(t.reservedCredits || 0) > 0 || jobs.length > 0 || ['generate_base_images', 'generate_derivative_images'].includes(t.taskType)
+          if (potentiallyCharged) {
+            needsReconcile = true
+            await pool.query("UPDATE run_tasks SET status='blocked', error_code='PROVIDER_UNKNOWN', error_message='Server restarted while this potentially charged task was in flight. Reconcile billing job state before retrying.', updated_at=now() WHERE id=$1", [t.id])
+          } else {
+            await pool.query("UPDATE run_tasks SET status='ready', updated_at=now() WHERE id=$1", [t.id])
+          }
+        }
+        const failCode = needsReconcile ? 'PROVIDER_UNKNOWN' : 'INTERRUPTED'
+        const failMsg = needsReconcile
+          ? 'Server restarted while a potentially charged provider task was in flight. Reconcile ledger state before resuming.'
+          : 'Server restarted during run. Resume to continue safely without duplicating work.'
+        await pool.query("UPDATE production_runs SET state='PAUSED', failure_code=$2, failure_message=$3, updated_at=now() WHERE id=$1", [id, failCode, failMsg])
       }
       return rows.length
     },

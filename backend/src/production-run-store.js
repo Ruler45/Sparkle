@@ -500,12 +500,28 @@ export function createProductionRunStore(db) {
       const now = new Date().toISOString()
       const interrupted = db.prepare("SELECT id FROM production_runs WHERE state IN ('RUNNING', 'WAITING_PROVIDER')").all()
       for (const { id } of interrupted) {
-        db.prepare("UPDATE run_tasks SET status = 'ready', updated_at = ? WHERE run_id = ? AND status = 'running'").run(now, id)
-        db.prepare("UPDATE production_runs SET state = 'PAUSED', failure_code = 'INTERRUPTED', failure_message = 'Server restarted during run. Resume to continue safely without duplicating work.', updated_at = ? WHERE id = ?").run(now, id)
+        const runningTasks = db.prepare("SELECT id, task_type, reserved_credits, job_ids_json FROM run_tasks WHERE run_id = ? AND status = 'running'").all(id)
+        let needsReconcile = false
+        for (const t of runningTasks) {
+          const jobs = parseJson(t.job_ids_json, [])
+          const potentiallyCharged = t.reserved_credits > 0 || jobs.length > 0 || ['generate_base_images', 'generate_derivative_images'].includes(t.task_type)
+          if (potentiallyCharged) {
+            needsReconcile = true
+            db.prepare("UPDATE run_tasks SET status = 'blocked', error_code = 'PROVIDER_UNKNOWN', error_message = 'Server restarted while this potentially charged task was in flight. Reconcile billing job state before retrying.', updated_at = ? WHERE id = ?").run(now, t.id)
+          } else {
+            db.prepare("UPDATE run_tasks SET status = 'ready', updated_at = ? WHERE id = ?").run(now, t.id)
+          }
+        }
+        const failCode = needsReconcile ? 'PROVIDER_UNKNOWN' : 'INTERRUPTED'
+        const failMsg = needsReconcile
+          ? 'Server restarted while a potentially charged provider task was in flight. Reconcile ledger state before resuming.'
+          : 'Server restarted during run. Resume to continue safely without duplicating work.'
+        db.prepare("UPDATE production_runs SET state = 'PAUSED', failure_code = ?, failure_message = ?, updated_at = ? WHERE id = ?").run(failCode, failMsg, now, id)
         appendEventSync(id, {
           eventType: 'run.interrupted',
-          summary: 'Server restarted mid-run; safely paused for idempotent resume.',
+          summary: failMsg,
           status: 'PAUSED',
+          payload: { needsReconcile },
         })
       }
       return interrupted.length

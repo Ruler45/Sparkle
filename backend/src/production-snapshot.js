@@ -86,7 +86,38 @@ export function runDeterministicPlanAudit({ script, plan, assets = [], outputCon
     })
   }
 
-  const hasHardViolations = issues.some((i) => i.severity === 'critical' || i.severity === 'error')
+  // Causality check: if script involves shadow/occlusion AND glow/ignition, ensure plan documents clearing/transition before glow
+  const scriptText = String(script?.content || '').toLowerCase()
+  const planText = String(plan?.content || '').toLowerCase()
+  if (planText && /shadow/.test(scriptText) && /\b(glow\w*|ignit\w*|amber light)\b/.test(scriptText)) {
+    const clearsShadow = /(?:shadow\s+(?:clears|lifts|moves|steps|recedes|removed|parts)|clears?\s+(?:the\s+)?shadow)/.test(planText)
+    if (!clearsShadow) {
+      issues.push({
+        severity: 'high',
+        code: 'CAUSALITY_SHADOW_BEFORE_GLOW',
+        location: 'Director’s Manual',
+        evidence: 'Script contains both a shadow occlusion and a light/glow cue, but the plan does not explicitly clear the shadow before the glow begins.',
+        suggestion: 'Specify how the shadow clears or moves aside prior to lantern ignition/glow.',
+      })
+    }
+  }
+
+  // Check allocated title cards end strictly within target runtime
+  if (outputContract?.targetDurationMs) {
+    for (const beat of parsed.beats) {
+      if (beat.screenText?.some((s) => s.kind === 'title') && beat.endMs !== null && beat.endMs > outputContract.targetDurationMs) {
+        issues.push({
+          severity: 'critical',
+          code: 'TITLE_OUTSIDE_RUNTIME',
+          location: `Beat ${beat.index} (line ${beat.line})`,
+          evidence: `Title beat ends at ${(beat.endMs / 1000).toFixed(1)}s, beyond target runtime ${(outputContract.targetDurationMs / 1000).toFixed(1)}s.`,
+          suggestion: `Move the title card window inside 0–${(outputContract.targetDurationMs / 1000).toFixed(1)}s (e.g. 00:09–00:10).`,
+        })
+      }
+    }
+  }
+
+  const hasHardViolations = issues.some((i) => i.severity === 'critical' || i.severity === 'error' || i.code === 'CAUSALITY_SHADOW_BEFORE_GLOW')
   return {
     checkedAt: new Date().toISOString(),
     assetCounts: { totalRecords: assets.length, readyImages: readyAssets, missingImages },

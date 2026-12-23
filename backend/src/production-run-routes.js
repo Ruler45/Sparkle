@@ -1,4 +1,5 @@
 import { createProductionRunEngine } from './production-run-engine.js'
+import { parseScript } from './script-revisions.js'
 
 /**
  * Registers REST endpoints for durable autonomous production runs (SP-05–SP-08).
@@ -141,7 +142,14 @@ export function registerProductionRunRoutes(app, {
     if (run.policy?.revoked) {
       throw new HttpError(403, 'Run autonomy policy was revoked. Start a new run to proceed.')
     }
-    await engine.resumeRun(run.id, req.project.id, { expectedStateVersion, wait: Boolean(req.body?.wait) })
+    try {
+      await engine.resumeRun(run.id, req.project.id, { expectedStateVersion, wait: Boolean(req.body?.wait) })
+    } catch (err) {
+      if (err?.status >= 400 && err?.status < 500) {
+        return res.status(err.status).json({ error: err.message, code: err.code || 'RESUME_REJECTED' })
+      }
+      throw err
+    }
     res.json(await buildRunDetail(req.project.id, run.id))
   })
 
@@ -165,10 +173,15 @@ export function registerProductionRunRoutes(app, {
     res.json(await buildRunDetail(req.project.id, run.id))
   })
 
-  // Resolve a structured approval decision (auto-resumes on approval!)
+  // Resolve a structured approval decision (verifies script hash & auto-resumes on approval!)
   app.post('/api/projects/:projectId/production/runs/:runId/decisions/:decisionId', requireEditor, json, async (req, res) => {
     const run = await store.getProductionRun(req.params.runId, req.project.id)
     if (!run) throw new HttpError(404, 'Production run not found.')
+    const script = await store.getScript(req.project.id, run.scriptId)
+    if (!script) throw new HttpError(409, 'Script no longer exists for this run.')
+    if (run.inputScriptHash && parseScript(script.content).sourceHash !== run.inputScriptHash) {
+      throw new HttpError(409, 'Script changed since this approval was requested. Start a new run against the updated script.')
+    }
     const choice = typeof req.body?.choice === 'string' ? req.body.choice : 'approve'
     const expectedScopeHash = typeof req.body?.expectedScopeHash === 'string' ? req.body.expectedScopeHash : undefined
     const resolved = await store.resolveRunDecision(run.id, req.params.decisionId, {
