@@ -1,119 +1,94 @@
-# Sparkle Overnight Technical Report
-**Date:** 2026-12-24 (IST)  
-**Branch:** `new_changes` (local only; no pushes or remote Git operations)  
-**Actual generation / payment spend:** `$0.00` (mock providers & isolated in-memory SQLite stores only)
+# Sparkle — Overnight implementation and verification report
 
----
+Prepared by EDITH for Sahin Alam • 24 December 2026 (IST)
 
-## 1. Executive Summary
+## Release decision
+The local `new_changes` branch is materially improved and suitable for review in an isolated staging environment; **not a production deployment recommendation without the remaining staging checks**. All actual generation/payment spend during this implementation was $0. No GitHub/remote push, AWS, payments/top-ups, production databases or social accounts were touched. The test wallet was an isolated fixture, not the live KukuFM account.
 
-Starting from Codex's checkpoint (`eb24bbb`) and four uncommitted race-condition changes on `new_changes`, this work:
-1. Resolved all **9 pre-existing backend test failures** and validated the uncommitted `claimWorkflowJob` cancellation-race fix.
-2. Hardened the **admin-only gifted credits** feature across backend API, service/store layers, audit snapshots, and admin/user UI.
-3. Completed **P0 correctness** for script parsing (`parseScript` with unallocated title detection), deterministic Grade A capping (`gradeCap`), adjacent reference tag deduplication, inline link validation, and rounded rate labeling.
-4. Built and verified the **Durable Autonomous Production Run** backend & UI (`production-run-store.js`, `postgres/production-run-store.js`, `production-run-engine.js`, `production-run-routes.js`, `AutonomousRunPanel.jsx`, migration SQLite v35 / PG `020_production_runs.sql`), reusing existing project stores and enforcing strict server-side budget caps, approvals, policy revocation, restart recovery, and prompt-injection-proof render blocking.
-5. Delivered **P1/P2 studio improvements** (actionable Quality Mode presets, starter templates, permission-scoped workspace search, transparent model routing, Model Arena quote comparison, staleness graph).
-6. Researched public competitor products (LTX Studio, Runway Workflows/Storyboard Creator, Higgsfield Supercomputer/Soul ID, Kling Canvas) and closed three high-leverage gaps: permission-scoped global media library, deterministic finishing overlay export manifest, and zero-credit unified preflight summary.
+The objective was to move Sparkle from a human-steered collection of stages toward a dependable delegated production workflow, while improving the independent studio, credit system, studio navigation, creative review and finishing. I directed Antigravity in implementation passes, independently reviewed code and tested each pass; after its quota we used Codex only as the explicitly authorized fallback. API tests and compilation alone did not prove browser correctness: QA caught multiple crashes and consistency defects that were then fixed.
 
-**Verification result:** `86/86` backend tests passing (`node --test backend/test/*.test.js`), frontend Vite build green (`VITE_BUILD_OK`, `envDir: false`, `build.write: false`).
+## What changed and why
 
----
+| Area | Implementation | Evidence / limits |
+|---|---|---|
+| SP-01 output contract and drafts | Account/project-scoped independent draft persistence, preserved project/episode effective aspect, resolution, duration and model; quote UI. | Independently set prompt, 5s, 480p, 16:9 and refreshed browser; all persisted and exact 572-credit fixture quote stayed unchanged. Existing output/take choice not overwritten. |
+| SP-02 spend integrity | Admin-only audited credit gifts; exact catalog quotes; separate run cap and wallet reservation; LLM upper-bound preflight, real job receipts, settlement/refund; unknown outcomes hold for reconciliation. | 1-credit rejection before injected provider network call, cumulative cap, missing prices/maxTokens, ambiguous network/missing usage, refund, overflow and non-English UTF-8 tests. No live provider/payment. |
+| SP-03 jobs | Atomic claim prevents queued/cancel race, durable run/task/decision/event persistence, live polling, optional pause/resume/cancel, no blind replay after ambiguous provider spend, unified job center. | Browser run history + 39-credit job receipt; backend role and state tests. PostgreSQL runtime staging still required. |
+| SP-04 parsing | Structured timing/ranges, exact dialogue/overlay extraction, source hash, diagnostics for unallocated title and causal/timing audit. Adjacent reference tag dedup. | Moonseed 4 beats, one spoken line, MOONSEED 9–10s; hard faults cap grade. Semantic critique remains AI-dependent, not a guarantee of creative correctness. |
+| SP-05–08 delegated director | Added production run engine with typed action allowlist, 16-task persisted dependency graph, Guide/Co-direct/Prepare policies, approval checkpoints, deterministic validation, artifact reuse, cap and receipt history. | Clean Moonseed fixture reaches RENDER_READY with 16/16 tasks, 0 video jobs. Browser rerun reused all ready artifacts and took 0/500 credits. No automatic paid render. |
+| SP-09 studio navigation | Starter templates and global scoped search, job center, current stage guidance, runtime error boundary; project controls refresh on apply. | Browser tested template, search, run listings, job receipts and navigation after fixed errors. |
+| SP-10 independent | Prompt/format reload, price display and inline URL validation, reference-tag dedup, upfront refine-cost disclosure. | Mock/API tests + browser reload. No new paid generation or live refinement; full generation quality remains staging. |
+| SP-11 assets | Media library/search and stored named references, base/derivative lineage and reuse. | Browser filter on Nia; state variant and actual fixture images represented; richer cross-project import/tag/favorite management remains a follow-up. |
+| SP-12 finishing/review | Finishing timeline and shot board, selected stale-only controls, accepted take protection, clip order/trim state and deterministic overlay preview, validated edit revision. | Browser scrub to 9.9s shows MOONSEED; additional EDITH QA overlay saved rev2 persisted; stale panel selected without rendering. Actual finished-cut HTTP export verified with two synthetic local clips; see final verification. |
+| SP-13 collaboration | Episode-scoped review requests, changes-requested and resubmit; project/bible permissions preserved. | Browser created Moonseed review, requested changes, resubmitted; status returned to pending. Fine-grained timecode comments, assignments, mobile notifications not fully implemented. |
+| SP-14 quality modes | Real Apply/preview buttons, truthful target delta, project aspect preserved, current settings synchronized. | Production explicitly applied 720p; immediate project header changed; Draft restored 480p and 16:9. |
+| SP-15 analytics/billing | Gifted totals separate from purchase, receipt visibility and job/status filters; existing analytics preserved. | Admin overview, wallet, audit and job receipt verified. Cost per accepted second and deeper operational analytics remain a potential next slice. |
 
-## 2. Commits & Exact Files Changed
+## Autonomous workflow design
+A preparation run starts with an explicit goal and mode, source script, output contract, and separately authorized preparation-credit cap. The server creates the run and typed tasks, which persist in SQLite/PostgreSQL rather than just a conversational reply. The ordered graph loads current artifacts; parses/validates; extracts/upserts/links canonical bases; generates base prompts and images; drafts/audits/locks the manual; ensures and generates derivative states; drafts/audits the storyboard; groups shots according to model limits; compiles referenced video prompts; and calculates the final exact catalog quote without submitting any video jobs. It uses actual artifact IDs and receipt records. Co-direct can stop at meaningful decisions; Prepare can auto-lock within policy. Recover interrupted uncertain provider actions as blocked/unknown, not blindly dispatch again. Render submission remains gated behind existing explicit manual controls; a text instruction cannot authorize a render. This is a bounded autonomous preparation system, not a fully open-ended reasoning agent or verified film-quality system.
 
-### Commits on `new_changes`
-- `eb24bbb` *(pre-existing Codex checkpoint preserved)* — Preserve studio settings, parse screenplay cues and add audited admin credit gifts
-- `68ddf49` — Harden P0 parsing/refining/settings, admin credit gifts, and pass 82/82 backend tests
-- *Final commit created immediately after this report* — Durable autonomous production run engine & UI, P2 studio extensions, competitor gap closures, and final reports (86/86 tests)
+### Billing design
+Gift API: `POST /api/admin/billing/wallets/:userId/gifts`; admin role, whole positive 1–100,000 amount, recipient, reason and confirmation, validated at multiple layers, immutable ledger and audit, separate lifetimeGiftCredits, idempotent request and conflict check. SQL migration 019 adds the lifetime gift field. A 5,000-credit test gift to `sahin.alam@kukufm.com` is issued only in memory on fixture startup. In browser an extra 100-credit gift correctly updated available from 4,961 to 5,061 and gifted 5,000 to 5,100; purchased remained zero, consumed 39, and audit reason visible. This test does not fund the production account.
 
-### Key Files Added
-- `backend/src/production-run-store.js` (SQLite schema v35 + atomic CAS/budget/event/decision/recovery store)
-- `backend/src/postgres/migrations/020_production_runs.sql` (PostgreSQL schema parity)
-- `backend/src/postgres/production-run-store.js` (PostgreSQL store parity)
-- `backend/src/production-run-engine.js` (Typed tool allowlist, deterministic DAG scheduler, cap enforcement, approval policy, bounded repair loop, prompt-injection-proof render guard)
-- `backend/src/production-run-routes.js` (REST endpoints for runs, events, pause/resume/cancel/revoke, decisions, quotes, hard-blocked submit-render, job receipts)
-- `backend/src/studio-extensions.js` (Templates, `/api/search`, `/api/media-library`, model routing, Model Arena quote compare, staleness graph, deterministic `/export-manifest`, zero-credit `/preflight-summary`)
-- `frontend/src/AutonomousRunPanel.jsx` (Live autonomous run launcher, task graph, budget bar, decision approval cards, monotonic action receipts, RENDER_READY summary)
-- `backend/test/autonomous-runs.test.js` (E02–E10 / prompt-injection / parser / dedup E2E tests)
-- `backend/test/studio-extensions.test.js` (P2 & competitor differentiator API tests)
-- `docs/SPARKLE_OVERNIGHT_TECHNICAL_REPORT.md` & `docs/SPARKLE_OVERNIGHT_USER_SUMMARY.md`
+Autonomous preparation image and text tasks reserve the worst-case cost against the run cap and wallet before any provider dispatch; real catalog price and job ID, actual usage settlement, release unused holds. Missing catalog/type/bounded maxTokens/usage blocks; ambiguous network or 5xx holds an unknown receipt. The LLM preflight bound uses UTF-8 bytes + overhead and reasoning allowance rather than a characters-to-token average, and aggregates per call. Provider-side token usage compliance and cap behavior must be validated with a tightly limited staging test; never promise perfect cost bounds for a provider that violates its limits.
 
-### Key Files Modified
-- `backend/src/app.js`, `backend/src/store.js`, `backend/src/postgres/store.js`, `backend/src/postgres/migrate.js`, `backend/src/postgres/workflow-jobs-store.js`, `backend/src/workflow-jobs-store.js`, `backend/src/video-workspace.js`
-- `backend/src/billing/routes.js`, `backend/src/billing/store.js`, `backend/src/billing/wallet-service.js`
-- `backend/src/script-revisions.js`, `backend/src/production-snapshot.js`, `backend/src/video-generation.js`
-- `backend/test/access.test.js`, `backend/test/asset-extraction.test.js`, `backend/test/billing-helpers.js`, `backend/test/billing.test.js`, `backend/test/migration.test.js`
-- `frontend/src/BillingAdmin.jsx`, `frontend/src/BillingPage.jsx`, `frontend/src/ProjectCreationTools.jsx`, `frontend/src/ProjectStudioPanels.jsx`, `frontend/src/VideoProduction.jsx`, `frontend/src/billing.jsx`
+## Independent QA evidence
 
----
+- Prior live-platform test: Glitch and Overgeared findings and earlier 5s clips are in the three audit documents. The earlier 24s Overgeared runtime is an intentional creator decision, not a defect. The current code was tested in a separate isolated fixture, avoiding costs or modification of those live projects.
+- At first pass 86/86 tests passed, but code review found hardcoded billing receipt IDs, no genuine metering, provider signature mismatches and API-only differentiators. Directed corrective pass.
+- Independent Chrome test found `Maximum update depth exceeded`, stale next action/wallet, `panels is not defined`, false Ready on empty templates and routing ignoring selected HappyWan. Fixing this introduced a `Cannot access snapshot before initialization` error. Subsequent browser retest passed with no console errors; the actual fixes were not inferred from build output.
+- Browser verified new project from starter template without charging, linked project/script/asset search, global media filtering, exact quote comparison at 5s 480p (fixture Seedance 2.0 572 cr vs HappyWan 377 cr), review flow, wallet gift/audit, quality mode apply/revert, finishing timeline save/restore, run job and billing receipts.
+- Full non-seeded API smoke prepares an in-memory 10-second Moonseed from a single script: 5,000 gifted, 156 fixture credits captured, quote 754, 4,844 wallet remaining, 0 video jobs. Seeded actual Chrome preparation reused existing bases and charged 39 fixture credits; next action Review prompts & quote video takes; rerun 0 additional credits; wallet 4,961 remained unchanged. 16:9, 480p, HappyWan, 10s preserved throughout. These are mocks, not actual provider charges.
+- Independent test harness: `node --test backend/test/*.test.js` with global fetch restricted to loopback; 93/93 passed in 5.15s, no failures/skips, as of local checkpoint d380846. `node backend/scripts/local-fixture-server.js --smoke` passed. Vite build with envDir:false, build.write:false printed VITE_PROD_BUILD_OK. Final results below.
 
-## 3. Database Migrations & Rollback Strategy
+## Competitor evidence and product choices
+Public official sources were reviewed personally, using public web content only. No competitor private repository, customer data, paid features or accounts accessed. Public Kronicle homepage was not retrievable from the browser/search service; previous direct Sparkle/Kronicle workflow audit is the primary evidence for that comparison. Do not claim feature-for-feature superiority or equivalent creative output based on mock tests.
 
-### Additive, Idempotent Migrations
-1. **PostgreSQL `019_wallet_gifts.sql`** *(pre-registered)*: adds `lifetime_gift_credits BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_gift_credits >= 0)` to `credit_wallets`.
-2. **PostgreSQL `020_production_runs.sql`** & **SQLite migration v35**: creates `production_runs`, `run_tasks`, `run_decisions`, and `run_events` with `CREATE TABLE IF NOT EXISTS`, check constraints, foreign keys (`ON DELETE CASCADE` on project/run), unique idempotency index on `(project_id, actor_id, idempotency_key)`, and unique monotonic event sequence index on `(run_id, sequence)`.
+- **Runway:** [Creating with Runway Agent](https://help.runwayml.com/hc/en-us/articles/51601639579667-Creating-with-Runway-Agent) describes agency with different generation modes and editable finished sequences; [Building and running Workflows with Agent](https://help.runwayml.com/hc/en-us/articles/53645211363475-Building-and-running-Workflows-with-Agent) emphasizes reusable workflows. Sparkle's corresponding work: persistent governed preparation runs, scope/cap, transparent tasks and receipts, starter templates and manual finishing. A reusable user-defined workflow editor is a later differentiation.
+- **LTX Studio:** [Introduction to Elements](https://help.ltx.io/hc/en-us/articles/33578393195922-Introduction-to-Elements), [Storyboard Generator](https://ltx.io/studio/platform/ai-storyboard-generator) and [Studio tutorial](https://ltx.io/blog/ltx-studio-tutorial) describe named reusable assets, script-to-shot breakdown, local shot replacement and editorial sequence. Sparkle adds searchable asset references, derivative states, shot board, selected stale panels and timeline editing, with preserved accepted choices.
+- **Higgsfield:** [Script to storyboard and shot list](https://higgsfield.ai/blog/script-to-ai-storyboard-shot-list) emphasizes consistent referenced sequences and camera control before video. Sparkle adds explicit named refs, storyboard/audit pipeline, preflight, and model constraints; actual image consistency and camera motion quality need a live creative benchmark.
+- **Kronicle:** The earlier firsthand test identified professional multi-stage production as the comparison standard; the goal is to eliminate rote extraction/creation/confirmation while preserving creator control. Sparkle now has explicit preparation automation with a hard no-render boundary, model quote comparisons, text overlays and user-visible run receipts. A direct equivalent paid quality comparison is not part of this overnight implementation.
 
-### Rollback
-- All new tables and routes are additive and preserve every existing manual endpoint and accepted take.
-- To roll back application behavior without data loss: revert the branch commits or disable the new routes in `app.js`.
-- If schema rollback is ever required in an isolated environment: `DROP TABLE IF EXISTS run_events, run_decisions, run_tasks, production_runs;` (leaves all existing project/script/asset/billing/take tables untouched).
+## Safety, migration, deployment
+Additive migrations 019_wallet_gifts.sql and 020_production_runs.sql, SQLite v35. Existing accepted takes, manual stages and raw stitching behavior are preserved; no remote Git operations. Release behind staging/feature gating until the PostgreSQL database path (including concurrent runs, quote/credit transactions, recovery) is exercised with disposable data and real provider usage is reconciled under a hard spending limit. Never migrate or deploy from the offline fixture, which has in-memory database, fake local auth and loopback API; its auth module throws if production or off loopback. Test device has no PostgreSQL/Docker. For actual user credit gift after deployment, an authorized real admin must select the exact KukuFM account and reason before confirming; no purchase/top-up or provider charge is implied by a gift.
 
----
+## Local test reproduction
+From the repository root, without loading any live .env:
+1. `node backend/scripts/local-fixture-server.js --smoke` for clean end-to-end prep, no video generation.
+2. `node --test backend/test/*.test.js` (review harness and block external network); tests use fixture data and mock providers.
+3. Build without dotenv or writing output using Node ES module import of Vite: `node --input-type=module -e "import { build } from './frontend/node_modules/vite/dist/node/index.js'; await build({root:'frontend',envDir:false,logLevel:'warn',build:{write:false}}); console.log('VITE_PROD_BUILD_OK')"`.
+4. For local UI run backend `node backend/scripts/local-fixture-server.js --seed-demo` and frontend with the standalone `vite.fixture.config.js` (from frontend directory, `node node_modules/vite/bin/vite.js --config vite.fixture.config.js`). Open http://127.0.0.1:5179/app only; click fixture Creator/Admin switcher. API http://127.0.0.1:3011. The in-memory fixture starts again on restart. No real authentication/provider/network/DB. Never reuse fixture config for deployment.
+5. Review `git log 25c56c7..new_changes --oneline` and `git diff --stat 25c56c7..new_changes` locally. Changes stay on `new_changes`.
 
-## 4. Security, Billing & Reliability Verification
+## Before release
+- Run the real PostgreSQL migrations and two-account concurrent/isolation suite on staging; verify current live data shape and backups.
+- Verify a carefully priced real provider request and settlement in staging only, not an automatic paid marathon. Check actual generated quality, exact dialogue, frame-based magic-system overlays and audio.
+- Verify E19 responsive 360/768/1280 and keyboard flows, more complex accepted take trim/reorder, duration mismatches, media URL and prompt-refine errors with provider integration. No claim of comprehensive device/role/live-provider testing.
+- Consider selective refresh based on dependency graph across versions, richer media reuse/import, clip comparison/winner workflow beyond quotes, explicit render authorization mode, episode-level versioned reviews, async notifications and per-accepted-second analytics as further depth.
+- Do not promise novel features not demonstrated; prioritize successful preparation and final export over apparent feature count.
 
-- **Admin Credit Gifts**
-  - Protected behind `/api/admin` role middleware (403 for non-admins verified).
-  - Enforces `confirmed === true`, positive safe integer `1..100000`, non-empty reason, UUID `requestId` at route layer, plus defense-in-depth `INVALID_GIFT` check in `wallet-service.js` and `billing/store.js`.
-  - Atomic idempotency: concurrent double-submit returns identical receipt ID and credits wallet once; same `requestId` with modified amount/target/reason returns `409 IDEMPOTENCY_CONFLICT`.
-  - Separate reporting: `lifetimeGiftCredits` tracked and returned independently on `GET /api/admin/billing/wallets`, `GET /api/admin/billing/overview` (`totalCreditsGifted`), `credit_transactions` (`reference_type='admin_gift'`, `category='gift'`, `status='Gifted'`), and `billing_admin_audit` (`before_state` / `after_state`). Does NOT create purchase rows or modify user roles.
-  - Admin UI now supports selecting any existing user from `/api/admin/users` (even before they open Billing).
-- **Autonomous Production Run Safety**
-  - Tool allowlist (`REGISTERED_TOOLS`) rejects unregistered tool names.
-  - Every task re-verifies actor permissions (`canAccessProjectType` + `canEditProject`), `!policy.revoked`, and `!cancellationRequested`.
-  - Every paid task reserves against `max_prep_credits` atomically (`reserveRunBudget`) before provider dispatch; `RUN_CAP_EXCEEDED` blocks cleanly with exact deficit.
-  - `submit_render` is hard-rejected (`403 RENDER_UNAUTHORIZED`, `videoJobsSubmitted: 0`) in `prepare`/`guide`/`codirect` modes even when untrusted script or goal text attempts prompt injection.
-  - Restart recovery (`recoverInterruptedProductionRuns`) resets in-flight `running` tasks to `ready` and pauses runs with `INTERRUPTED` for safe idempotent resume.
-- **Cross-Tenant RBAC**
-  - Verified outsider receives `404` and view-only collaborator receives `403` on run endpoints.
-  - `/api/search` and `/api/media-library` strictly filter by `store.listProjects(req.user.id)` and `independentOnly` rules.
-- **Baseline Tests Resolved (9/9 -> 0 failures)**
-  - `access.test.js`: aligned with async 202 extraction jobs (`/jobs/:jobId`), `duplicatesMerged`, asset list fields, and billing-enabled `independentOnly` access.
-  - `asset-extraction.test.js`: aligned with current `gpt-6.1-terra` default model and prompt contract.
-  - `migration.test.js`: replaced v34 rewind with a genuine v2 SQLite schema using `projectSectionSchema`.
+## Final export verification (02:12 IST)
+Final implementation commit `b7e43dd` wires `POST /api/projects/:projectId/production-agent/scripts/:scriptId/episode-edit/export` to the saved revision, selected completed project-owned takes, trim ranges, clip order, overlay timing, output resolution/aspect and FPS. The explicit Export finished cut button is disabled while edits are unsaved or no accepted clips exist; raw stitch remains available separately. `episode-editor.js` composes normalized video/audio with FFmpeg, deterministically draws overlays, probes final dimensions/duration, and sends the MP4. `video-stitching.js` validates HTTPS media URLs, rejects credentials/private addresses/redirects, validates DNS in the standard fetch path, limits downloads, and times out. The tests inject local bytes rather than fetching media remotely. Before production, confirm CDN domain allowlist / pinned DNS or egress isolation against DNS rebinding, concurrent export limits and aggregate storage limits; this is not a full security audit of arbitrary user-supplied media.
 
----
+An independently rerun HTTP integration test used **two 5-second synthetic FFmpeg clips only**, red and blue, with different audio tones: reordered blue then red, trimmed to 2.5s + 3.5s = 6s; verified decoded pixels for clip order and bright text overlays in their assigned windows, and probed **854×480, approximately 6 seconds, 16:9**. The original raw stitch remained approximately 10 seconds. Foreign take ID rejected 400, stale revision and unselected accepted take rejected 409, and unsafe URI/redirect/private DNS/oversized body checks passed. No AI video API called. In Chrome the final button was visible and correctly disabled in the seeded fixture because no completed accepted takes existed; the HTTP integration test exercised the enabled export path. Actual full model-generated film export and long-duration multi-audio content remain staging checks.
 
-## 5. Test Evidence Summary
+**Final independent result:** 95/95 tests passed, 0 failed, 0 skipped (~5.36s); offline fixture smoke passed (5,000 gifted, 156 captured, 754 quoted, 4,844 balance, 0 video jobs); VITE_PROD_BUILD_OK. Final browser inspection reported no new errors and correct render workspace/export UI.
 
-| Command | Result |
-|---|---|
-| `node --test backend/test/*.test.js` | **86 passed, 0 failed, 0 skipped** (~5.1s) |
-| `node --input-type=module` Vite build (`root: 'frontend'`, `envDir: false`, `build: { write: false }`) | **`VITE_BUILD_OK`** |
+## Local implementation history
+Base `25c56c7`, branch `new_changes`, final code commit `b7e43dd`. Before these final report updates: 50 files changed, 7,339 insertions and 210 deletions; three supplied audit MD files remain untracked and untouched (review separately). No remote push or deployment. Local commits:
 
-Highlights of newly verified scenarios:
-- `SP-04` parser detects unallocated `TITLE: MOONSEED` (`UNALLOCATED_TITLE_CARD`), accepts beat-allocated `00:09–00:10` title, caps audit grade at `C` on hard violations, excludes text-only assets from missing-image blockers, and collapses duplicate `@Image 1` tags while preserving unrelated whitespace.
-- `E03/E04/E06/E09` executes full 16-step Moonseed Prepare DAG to `RENDER_READY` in a single API call, persists 3 ready base assets + 1 ready derivative + locked plan + storyboard table + built storyboard + compiled deduped prompts + exact quote receipt, submits `0` video jobs, reuses assets on rerun without duplicates, and blocks render prompt injection (`403`).
-- `E05/E07/E08/E10` verifies missing capability (`BLOCKED / MISSING_CAPABILITY`), low cap (`BLOCKED / RUN_CAP_EXCEEDED`, `0` image calls), Co-direct approval checkpoint with `scopeHash` validation (`409` on mismatch, auto-resume on match), immediate policy revocation (`PAUSED / SCOPE_REVOKED`, `403` on resume), restart recovery (`PAUSED / INTERRUPTED`), and strictly monotonic event sequences.
-- `studio-extensions.test.js` verifies templates, RBAC-scoped search, RBAC-scoped media library, model routing (`neverAutoUpgradeResolution: true`), Model Arena exact quote comparison (`0` jobs), staleness graph (`preservesAcceptedTakes: true`), deterministic overlay export manifest, and zero-credit preflight summary.
+- `eb24bbb`: preserve studio settings, screenplay cues and audited credit gifts.
+- `68ddf49`: P0 parser/refinement/settings, gifting, baseline tests.
+- `4723673`: durable run engine, studio APIs, initial competitor features.
+- `f026a22`: real ledger receipts, provider signatures, safety, integrated studio UI and fixture.
+- `8b209fb`: shot board, persisted finishing timeline, review resubmit and offline front/backend fixture.
+- `66f05f0`: real pre-dispatch LLM budget reservations and regression tests.
+- `55a8872`: browser crash/refresh loop, preflight, selected model routing and UTF-8 bound.
+- `d380846`: final UI fixes (snapshot initialization, job receipts, named wallets, synchronized preset headers) checkpointed using Codex when Antigravity hit quota.
+- `b7e43dd`: finished cut export integration, safe media download, two synthetic clip and security regressions after Antigravity reset.
 
----
+Key files: backend `production-run-engine.js`, `production-run-store.js`, `production-run-routes.js`, `postgres/production-run-store.js`, `postgres/migrations/019_wallet_gifts.sql`, `020_production_runs.sql`, `argolink-client.js`, `billing/{routes,store,wallet-service}.js`, `script-revisions.js`, `production-snapshot.js`, `studio-extensions.js`, `workflow-jobs-store.js`, `video-workspace.js`, `episode-editor.js`, `video-stitching.js`. Frontend `AutonomousRunPanel.jsx`, `VideoProduction.jsx`, `VideoWorkspace.jsx`, `FinishingTimeline.jsx`, `ProjectStudioPanels.jsx`, `ProjectCreationTools.jsx`, `Workspace.jsx`, `BillingAdmin.jsx`, `BillingPage.jsx`, `billing.jsx`. Tests `autonomous-runs.test.js`, `argolink-cap-reservation.test.js`, `studio-extensions.test.js`, `episode-export.test.js`, existing regression suites. Isolated harness `backend/scripts/local-fixture-server.js`, `frontend/vite.fixture.config.js`, `frontend/src/fixture/fakeAuth.jsx`.
 
-## 6. Competitor Research Findings & Implemented Differentiators
+## Conclusion
+The implementation is ready for Sahin's local review and isolated staging. The important difference is that preparing a script can actually execute, persist and account for permitted actions, and a saved finishing cut can produce a real normalized MP4 instead of only a prompt or plan. Production release, live user credit gifting, creative output quality under real models, and validation of PostgreSQL/egress must occur separately. The optional/advanced remaining capabilities are listed above; they are not silently counted as implemented.
 
-Public sources reviewed (no accounts accessed): **LTX Studio** (Lightricks), **Runway** (Workflows & Storyboard Creator), **Higgsfield AI** (Supercomputer / Soul ID), and **Kling AI** (Canvas / multi-shot audio).
-
-| Gap vs competitors | Implemented solution |
-|---|---|
-| Reusable cross-episode media "Elements" / vaults | Added permission-scoped `GET /api/media-library` deduplicated by URL with project/type metadata. |
-| AI-generated title text often garbled at 480p | Added deterministic `POST .../scripts/:scriptId/export-manifest` turning parsed title/overlay cues into exact timed overlay tracks alongside FFmpeg assembly. |
-| Black-box credit spend during autonomous runs | Added zero-credit `GET .../scripts/:scriptId/preflight-summary`, strict server-side `max_prep_credits` cap enforcement, and explicit `neverAutoUpgradeResolution: true` model routing. |
-
----
-
-## 7. Honest Limitations & Staging Next Steps
-
-1. **PostgreSQL live integration not executed locally:** `psql`, `postgres`, `pg_ctl`, and Docker are not installed on this Windows machine. Migrations `019` and `020` and `postgres/production-run-store.js` were reviewed and spy-tested, so run them against an isolated staging PostgreSQL database before deploying.
-2. **No live browser E2E or paid provider calls:** Per the `$0` default spend policy and no-live-services constraint, UI components were verified via Vite compilation and backend flows via deterministic mock providers. Run a staging browser walkthrough for `AutonomousRunPanel`, `BillingAdmin` gift flow, `QualityModesPanel` Apply preset, and `ProjectCreationTools` draft reload/refine.
-3. **Autonomous `render` dispatch intentionally gated:** `submit_render` remains blocked pending explicit panel quote confirmation in Video Workspace so no autonomous run can spend rendering budget silently.
-4. **LLM-based `run_engine` cost estimates:** Offline mock runs use deterministic per-step credit accounting (`chargeDelta`); when wired to live ArgoLink billing in staging, bind actual `billing.store` generation job receipt IDs directly into each task's `captured_credits` and `receipt_ids` for exact token-level parity.

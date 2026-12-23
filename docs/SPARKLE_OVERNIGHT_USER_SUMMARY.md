@@ -1,50 +1,42 @@
-# Sparkle Overnight Summary (User-Friendly Overview)
-**Date:** 24 December 2026  
-**Where the changes live:** Local branch `new_changes` (nothing has been deployed, pushed, or spent — actual cost is **\$0**).
+# Sparkle — What changed overnight
 
----
+24 December 2026 • Prepared by EDITH for Sahin
 
-## What Was Improved
+## The big change
+Sparkle now has the foundation of an autonomous production studio instead of a chatbot that needs you to tell it what to do at every stage. You choose an episode, set its model, format and preparation budget, and use **Autopilot Prepare**. The system works through the assets, director's manual, derivatives, storyboard, prompts and price quote. You can also choose a more hands-on Co-direct mode.
 
-### 1. Truly Autonomous "Prepare Automatically" Mode
-Previously, asking the Production Agent to handle a script still forced you to manually extract assets, generate prompts, generate images, confirm plans, and click through stages. Now:
-- A new **Autonomous Production Run** panel sits right inside Video Production (while keeping all existing manual tabs and accepted takes untouched).
-- You can pick a mode (**Autopilot Prepare**, **Co-direct**, or **Guide**), set a hard **Prep Credit Cap** (e.g., 500 credits), and start with one click.
-- Behind the scenes, Sparkle actually performs the real steps: validates script timing/titles, extracts and links missing base characters/scenes/props, creates prompts and base images, drafts/audits/locks the Director's Manual, creates and generates derivative variants, drafts/audits the Storyboard Table, groups shots within model limits, compiles video prompts, and produces an exact render quote receipt.
-- **Safety guarantees:**
-  - In **Prepare** mode, Sparkle **never submits a paid video render** — even if text inside a script asks it to.
-  - It **stops automatically before overspending** your credit cap and tells you the exact shortfall.
-  - You can **Pause**, **Resume**, **Cancel**, or **Revoke policy** at any time.
-  - Re-running reuses existing ready images and assets instead of duplicating work or charging twice.
-  - If a step needs approval (for example in Co-direct mode), you get one clear approval card and the run resumes automatically once you approve.
+The reason I did not stop after the first coding pass: its automated tests passed but some credit records were simulated and several useful features existed only behind APIs. I sent the implementation back for repairs, used Sparkle in Chrome myself, caught a blank-screen crash, a refresh loop and misleading readiness and credit displays, and verified the repaired experience.
 
-### 2. Smarter Script Parsing, Cleaner Prompts & Reliable Settings
-- **Title-card timing checks:** Scripts with unallocated end titles (like a Moonseed title without a time window inside 10 seconds) are flagged clearly as errors instead of slipping through with a misleading "Grade A".
-- **No more duplicate `@Image 1` tags:** Prompt refinement now automatically collapses adjacent duplicate reference tags without disturbing your surrounding wording.
-- **Upfront cost clarity:** The Refine Prompt modal explains credit usage before you submit, and per-second catalog rates are clearly marked as approximate (`~`) while the exact server quote remains authoritative on the Generate button.
-- **Cleaner media link errors:** Invalid URLs display an inline error with proper accessibility state.
-- **Actionable Quality Modes:** Quality Mode cards (Draft / Production / Custom) now include a real **Apply** button showing the exact resolution change while keeping your project's aspect ratio.
+## What you can try
+- **Projects Home:** create from a starter template for zero generation credits. Search across accessible project scripts and assets.
+- **Overview:** run preflight, see what is missing, compare exact prices for models, search your media, monitor job/credit receipts and create episode-specific review requests.
+- **Video Production:** enter a goal and cap, click Prepare automatically, and see actual completed tasks and receipts instead of repetitive “proceed” questions. It stops at render-ready without silently spending on video.
+- **Video Workspace:** the new shot board and finishing timeline show references and missing shots, allow selective refresh, preview exact timed titles/labels, preserve accepted takes, and export the saved finished cut as an MP4.
+- **Independent videos:** drafts save across refresh, settings remain intact and the generation price is visible.
+- **Quality Modes:** deliberate preset changes show the old and new resolution and keep the aspect ratio.
+- **Billing Admin:** an admin can give credits to an existing user with a reason and explicit confirmation. Gifted credits are distinct from purchased credits and recorded in the audit log.
 
-### 3. Admin Gifted Credits (Hardened & Separated From Purchases)
-- Admins can gift **1 to 100,000 whole credits** to any existing user (even users who haven't visited Billing yet) from a new **Give credits to user** selector in Billing Admin.
-- Every gift requires an explicit confirmation checkbox and a reason, cannot be duplicated by double-clicking, writes an immutable audit trail, and **never** alters user roles or mixes with paid purchase history.
-- Both the Admin Billing dashboard and the user's Credit History display **Gifted** credits separately from **Purchased** credits.
+## What I actually tested
+I prepared a 10-second cinematic anime Moonseed fixture in 16:9, 480p, HappyWan. The full clean preparation path reached render-ready and produced a final quote of 754 fixture credits, submitting **zero video jobs**. In the browser, an already prepared fixture reused its bases, generated a missing derivative for 39 test credits, then repeated the preparation for **zero additional credits**. I saw the run history and receipt, and the next step correctly changed to reviewing prompts and quotes.
 
-### 4. New Studio Features (Informed by Competitor Research)
-After comparing public workflows from LTX Studio, Runway, Higgsfield, and Kling AI, we added:
-- **Starter templates** (10s anime micro-short, 15s vertical drama, 30s two-character scene) with zero paid generation required.
-- **Global workspace search** and **reusable media library** scoped strictly to your authorized projects.
-- **Model Arena quote comparison** to compare two video models side-by-side on exact cost and capability limits before spending credits.
-- **Smart staleness map** showing which downstream stages need refreshing after a script change without overwriting accepted takes.
-- **Deterministic finishing export manifest** so exact title cards and overlays can be rendered crisply instead of relying on AI video models to spell text at 480p.
-- **Zero-credit preflight summary** combining readiness checks and transparent model routing (never silently upgrading 480p to 720p).
+I compared Seedance 2.0 (572 fixture credits for 5s) with HappyWan (377), confirmed a draft survived reload at 5s/480p/16:9, filtered the media library, ran an episode review through changes requested and resubmit, and checked the 480p/720p quality change and restoration. The 9.9-second MOONSEED title preview appeared as exact text; a second test title saved to revision 2 and survived reload. Browser runtime errors found earlier were fixed and the last tested workflow had no new console errors.
 
----
+Admin gifting was tested on an **isolated** wallet bearing your KukuFM email: initial 5,000 fake credits, then another 100 through the actual UI with an audit reason. This did **not** modify the real active account. It is safe to test without real payments or generations after the fixture is launched.
 
-## Verification & Honest Limits
-- **All 86 automated backend tests pass** (up from 73/82 passing before this session — all 9 old failures were investigated and fixed).
-- **Frontend builds cleanly** with no errors.
-- **What still needs staging verification before going live:**
-  1. Running the new PostgreSQL migrations (`019` and `020`) on a real staging PostgreSQL database (no local Postgres binary is installed on this computer).
-  2. Clicking through the new Autonomous Production Run panel, Admin gift selector, and Quality Mode presets in a live staging browser.
-  3. Testing with real provider billing receipts under an explicitly approved test budget when you're ready to go beyond \$0 mock tests.
+## How this compares
+I took lessons from Kronicle's stage-based workflow, Runway's delegated creation and workflow reuse, LTX's persistent references and storyboards, and Higgsfield's shot consistency workflow. The practical direction for Sparkle is not just adding tabs: make complete episodic production less laborious while keeping creative decisions and cost in the creator's hands.
+
+## Where to find it
+Everything is local on branch `new_changes` in your Sparkle checkout. There has been no push or live deployment. To try the safe demo, use the offline fixture setup commands in the technical report. **Do not use the live account or live provider when testing the new billing paths until staging checks pass.**
+
+## What still needs real-world validation
+The mock test suite and browser test cannot prove the visual quality of actual AI generations or how production PostgreSQL and third-party billing will behave. Safely stage database migrations and a small explicitly budgeted real-provider test before deploying. Fully flexible agent workflows, advanced timeline/audio editing, actual AI clip comparison, and expanded mobile review are future work, not claims of a complete equivalent to established studios.
+
+## Cost
+Actual new generation/payment spend during this implementation: **$0.00**, within your $5 ceiling. No GitHub, AWS, social accounts, payment or deployment changes.
+
+## Final results
+**95 of 95 automated tests passed**, the production frontend build passed, and I independently tested important browser workflows and repaired the crashes I found. After Antigravity's quota reset, I added the actual finished-cut export: two synthetic 5-second clips were reordered, trimmed and overlaid into a 6-second 854×480 MP4. The original raw stitch remained 10 seconds. This proves the editing/export mechanism without paying for AI generations. The final export button is visible and requires completed accepted takes.
+
+Your code is saved on local branch `new_changes` at code commit `b7e43dd`. Before final report updates, the branch changed 50 files. I recommend testing locally and in a disposable staging database before deploying. The user-facing features are real local code, not live changes on sparkle.sahin.codes.
+
