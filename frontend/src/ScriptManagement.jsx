@@ -31,6 +31,12 @@ export function ScriptManagement() {
   const scriptRoute = viewed ? `${route}/${encodeURIComponent(viewed.id)}` : null
   const detail = useResource(user, scriptRoute)
   const scriptAssets = useResource(user, scriptRoute ? `${scriptRoute}/assets` : null)
+  const scriptAnalysis = useResource(user, scriptRoute ? `${scriptRoute}/analysis` : null)
+  const scriptRevisions = useResource(user, scriptRoute ? `${scriptRoute}/revisions` : null)
+  const [revisionsOpen, setRevisionsOpen] = useState(false)
+  const [revisionBusy, setRevisionBusy] = useState(false)
+  const [revisionError, setRevisionError] = useState('')
+  const [lastDiff, setLastDiff] = useState(null)
 
   useEffect(() => {
     function clearErrorFor(scriptId) {
@@ -254,6 +260,9 @@ export function ScriptManagement() {
             </div>
             {project.canEdit && viewed && detail.data && (
               <div className="production-stage-actions">
+                <button className="vw-pill-btn" type="button" onClick={() => { setRevisionError(''); setLastDiff(null); setRevisionsOpen(true) }}>
+                  <span>Revisions{scriptRevisions.data?.revisions?.length ? ` (${scriptRevisions.data.revisions.length})` : ''}</span>
+                </button>
                 <button className="vw-pill-btn" type="button" aria-label="Edit script" title="Edit script" onClick={() => openDialog('edit')}>
                   <Pencil size={13} aria-hidden="true" />
                   <span>Edit</span>
@@ -274,6 +283,17 @@ export function ScriptManagement() {
             )}
           </div>
           <div className="sm-reader-body">
+            {viewed && scriptAnalysis.data && (
+              <div className="sm-analysis-strip" role="status" aria-label="Script structure summary">
+                <span>{scriptAnalysis.data.beatCount} {scriptAnalysis.data.beatCount === 1 ? 'beat' : 'beats'}</span>
+                <span>{scriptAnalysis.data.dialogueCount} dialogue {scriptAnalysis.data.dialogueCount === 1 ? 'line' : 'lines'}</span>
+                {scriptAnalysis.data.screenTextCount > 0 && <span>{scriptAnalysis.data.screenTextCount} screen-text {scriptAnalysis.data.screenTextCount === 1 ? 'cue' : 'cues'}</span>}
+                {scriptAnalysis.data.totalDurationMs && <span>{Math.round(scriptAnalysis.data.totalDurationMs / 1000)}s total</span>}
+                {scriptAnalysis.data.warnings?.length > 0 && (
+                  <span className="form-error">{scriptAnalysis.data.warnings[0].message}</span>
+                )}
+              </div>
+            )}
             {viewed ? (
               !detail.data ? <Feedback resource={detail} loading="Loading script…" /> : detail.data.content ? (
                 <pre className="sm-content">{detail.data.content}</pre>
@@ -300,6 +320,82 @@ export function ScriptManagement() {
           )}
         </section>
       </div>
+      {revisionsOpen && viewed && detail.data && (
+        <Modal title={`Script revisions · ${detail.data.name}`} busy={revisionBusy} close={() => setRevisionsOpen(false)}>
+          <div className="project-form">
+            <div className="form-actions" style={{ justifyContent: 'flex-start' }}>
+              <button
+                type="button"
+                className="button button-primary"
+                disabled={revisionBusy}
+                onClick={async () => {
+                  setRevisionBusy(true)
+                  setRevisionError('')
+                  try {
+                    const kind = scriptRevisions.data?.revisions?.length ? 'manual' : 'original'
+                    const res = await api(user, `${scriptRoute}/revisions`, {
+                      method: 'POST',
+                      body: { kind, name: detail.data.name, content: detail.data.content },
+                    })
+                    setLastDiff(res.diff)
+                    scriptRevisions.reload()
+                    toast.success(`Saved revision ${res.revision.revisionNumber}`)
+                  } catch (err) {
+                    setRevisionError(err.message)
+                  } finally {
+                    setRevisionBusy(false)
+                  }
+                }}
+              >
+                {revisionBusy ? 'Saving…' : 'Save snapshot'}
+              </button>
+            </div>
+            {lastDiff?.changed && (
+              <p className="handbook-hint">
+                Diff vs previous: {lastDiff.addedLineCount} added, {lastDiff.removedLineCount} removed
+                {lastDiff.droppedDialogue?.length ? `, ${lastDiff.droppedDialogue.length} dialogue line(s) dropped` : ''}.
+              </p>
+            )}
+            {revisionError && <p className="form-error" role="alert">{revisionError}</p>}
+            {!scriptRevisions.data ? <Feedback resource={scriptRevisions} loading="Loading revisions…" /> : scriptRevisions.data.revisions.length ? (
+              <ul className="po-member-list">
+                {scriptRevisions.data.revisions.map((rev) => (
+                  <li key={rev.id}>
+                    <span className="person">
+                      <strong>Rev {rev.revisionNumber} · {rev.kind}{rev.locked ? ' (locked)' : ''}</strong>
+                      <span>
+                        {rev.parsedSummary?.beatCount ?? 0} beats · {rev.parsedSummary?.dialogueCount ?? 0} lines
+                        {rev.parsedSummary?.totalDurationMs ? ` · ${Math.round(rev.parsedSummary.totalDurationMs / 1000)}s` : ''}
+                      </span>
+                    </span>
+                    {!rev.locked && project.canEdit && (
+                      <button
+                        type="button"
+                        className="vw-pill-btn"
+                        disabled={revisionBusy}
+                        onClick={async () => {
+                          setRevisionBusy(true)
+                          setRevisionError('')
+                          try {
+                            await api(user, `${scriptRoute}/revisions/${encodeURIComponent(rev.id)}/lock`, { method: 'POST' })
+                            scriptRevisions.reload()
+                          } catch (err) {
+                            setRevisionError(err.message)
+                          } finally {
+                            setRevisionBusy(false)
+                          }
+                        }}
+                      >
+                        Lock
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="po-empty-note">No immutable revisions saved yet.</p>}
+          </div>
+        </Modal>
+      )}
       {dialog && (
         <Modal title={dialogTitle} busy={busy} close={() => setDialog(null)} className={deleting ? '' : 'script-dialog'}>
           <form className="project-form" onSubmit={submit}>

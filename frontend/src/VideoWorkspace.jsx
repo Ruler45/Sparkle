@@ -647,12 +647,14 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
       parameters: {
         duration: panel.renderSeconds,
         resolution: panel.resolution,
+        aspectRatio: data.aspectRatio,
+        ...(data.outputContract?.revision ? { outputRevision: data.outputContract.revision } : {}),
         generateAudio: Boolean(panel.generateAudio),
         mode: panelEstimateRefCount > 0 ? 'image_to_video' : 'text_to_video',
         referenceImageCount: panelEstimateRefCount,
       },
     }
-  }, [canEdit, panel?.renderModel, panel?.renderSeconds, panel?.resolution, panel?.generateAudio, panelEstimateRefCount, data?.canGenerateTake])
+  }, [canEdit, panel?.renderModel, panel?.renderSeconds, panel?.resolution, data?.aspectRatio, data?.outputContract?.revision, panel?.generateAudio, panelEstimateRefCount, data?.canGenerateTake])
   const takeEstimate = useCreditEstimate(user, takeEstimatePayload, { enabled: Boolean(takeEstimatePayload) })
   const pricingCatalog = useBilling()?.pricingCatalog ?? null
   const takeQuote = takeEstimate.quote
@@ -786,7 +788,10 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         for (const item of items) {
           try {
             await flushPanel(item.id)
-            const { take } = await api(user, `${route}/panels/${item.id}/takes`, { method: 'POST', body: { revision: currentRevision(item) } })
+            const { take } = await api(user, `${route}/panels/${item.id}/takes`, {
+              method: 'POST',
+              body: { revision: currentRevision(item), aspectRatio: data.aspectRatio },
+            })
             setTakeUpdates((current) => ({ ...current, [take.id]: take }))
             trackVideoTakes(user.uid, project.id, scriptName, [take])
           } catch (err) { failures.push(`Panel ${item.number}: ${err.message}`) }
@@ -803,6 +808,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
       method: 'POST',
       body: {
         revision,
+        aspectRatio: data.aspectRatio,
         ...(takeQuote?.quoteId ? { quoteId: takeQuote.quoteId } : {}),
         ...(takeQuote?.pricingVersion ? { pricingVersion: takeQuote.pricingVersion } : {}),
       },
@@ -1174,6 +1180,17 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
                   </p>
                 )}
                 {tooManyReferences && <p className="vw-notice is-error" role="status">This panel uses {referenceCount} images. Exclude references to stay within {renderModel.name}’s {renderModel.maxImages}-image limit.</p>}
+                {canEdit && data.outputContract?.needsReview && (
+                  <p className="vw-notice is-error" role="alert">
+                    Project output settings need review ({data.aspectRatio}). Open Overview → Review output settings to confirm before rendering.
+                  </p>
+                )}
+                {panel.validation?.issues?.map((issue, idx) => (
+                  <p key={`${issue.code}-${idx}`} className="vw-notice is-warn" role="status">
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <span>{issue.message}</span>
+                  </p>
+                ))}
                 {canEdit && !data.canGenerateTake && <p className="vw-notice">Configure ArgoLink on the backend to generate takes.</p>}
                 {canEdit && takeQuote && insufficientTakeCredits && (
                   <InsufficientCreditsNotice

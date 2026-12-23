@@ -73,6 +73,7 @@ export default function VideoProduction() {
   const conversationRoute = productionScriptRoute ? `${productionScriptRoute}/messages` : null
   const conversation = useResource(user, conversationRoute)
   const activeJob = useResource(user, productionScriptRoute ? `${productionScriptRoute}/jobs/active` : null)
+  const snapshot = useResource(user, productionScriptRoute ? `${productionScriptRoute}/snapshot` : null)
   const proposalRoute = productionScriptRoute && project.canEdit ? `${productionScriptRoute}/creative-plan/proposals` : null
   const proposalResource = useResource(user, proposalRoute)
   const pendingProposal = proposalResource.data?.proposal
@@ -356,6 +357,29 @@ export default function VideoProduction() {
           <button type="button" className={stage === 'video-workspace' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'video-workspace' ? 'page' : undefined} onClick={() => setStage('video-workspace')}><span className="production-stage-step">6</span> <Film size={14} aria-hidden="true" /> Video</button>
         </nav>
       </header>
+      {snapshot.data?.nextActions?.length > 0 && (
+        <div className="production-next-bar" role="status" aria-label="Recommended next step">
+          <span>
+            <strong>Next:</strong> {snapshot.data.nextActions[0].label}
+            {snapshot.data.nextActions[0].reason ? ` — ${snapshot.data.nextActions[0].reason}` : ''}
+          </span>
+          {snapshot.data.assets && (
+            <span className="asset-studio-count">
+              {snapshot.data.assets.baseReadyImages}/{snapshot.data.assets.baseRecords} base images ready
+            </span>
+          )}
+          {snapshot.data.nextActions[0].stage !== 'overview' && snapshot.data.nextActions[0].stage !== stage && (
+            <button type="button" className="vw-pill-btn is-accent-tint" onClick={() => setStage(snapshot.data.nextActions[0].stage)}>
+              Open step
+            </button>
+          )}
+          {snapshot.data.nextActions[0].stage === 'overview' && (
+            <Link className="vw-pill-btn is-accent-tint" to={`/app/project?projectId=${encodeURIComponent(project.id)}`}>
+              Review settings
+            </Link>
+          )}
+        </div>
+      )}
 
       {stage === 'video-workspace' ? <VideoWorkspace key={scriptId} user={user} project={project} scriptId={scriptId} scriptName={selectedScript?.name || 'this script'} onOpenStoryboard={() => setStage('storyboard')} /> : <div
         ref={workspaceRef}

@@ -1,3 +1,4 @@
+import { resolveAssetLayoutMode } from './asset-canonical.js'
 import { visualHandbooks } from './handbooks.js'
 
 /**
@@ -26,16 +27,38 @@ export const assetImagePresets = Object.freeze({
   ].join(' '),
 })
 
+const singleViewPreset = [
+  'Create ONE single, unsplit front-facing image centered in the frame. Do NOT divide the image into multiple panels, quadrants, turnarounds, or a four-view reference sheet.',
+  'Preserve exact supplied readable text, layout hierarchy, contrast, and markings verbatim. Keep the background clean and uncluttered so the graphic, screen, UI, or object reads clearly.',
+  'Use only the supplied subject description as the source of truth.',
+].join(' ')
+
+const groupExtrasPreset = [
+  'Create one 16:9 cohesive group extras reference showing a small crowd with consistent wardrobe palette, era, and visual style across distinct silhouettes.',
+  'Do not divide into individual turnaround sheets or portrait panels. Use a plain, neutral studio background and follow the supplied description verbatim.',
+].join(' ')
+
 export function buildAssetImagePrompt(asset, visualManual = defaultProjectVisualManual) {
-  const preset = assetImagePresets[asset.type]
-  if (!preset) throw new TypeError(`Unsupported asset type: ${asset.type}`)
+  const basePreset = assetImagePresets[asset.type]
+  if (!basePreset) throw new TypeError(`Unsupported asset type: ${asset.type}`)
   if (typeof asset.prompt !== 'string' || !asset.prompt.trim()) {
     throw new TypeError('An asset description prompt is required.')
   }
+  const layoutMode = resolveAssetLayoutMode(asset)
+  const preset = layoutMode === 'single-view' && asset.type !== 'scene'
+    ? singleViewPreset
+    : layoutMode === 'group-extras'
+      ? groupExtrasPreset
+      : basePreset
+  const label = layoutMode === 'single-view' && asset.type !== 'scene'
+    ? `${asset.type} (single-view override)`
+    : layoutMode === 'group-extras'
+      ? `${asset.type} (group-extras)`
+      : asset.type
 
   return [
     `PROJECT VISUAL MANUAL — ${visualManual.name}: ${visualManual.instructions}`,
-    `ASSET TYPE PRESET — ${asset.type}: ${preset}`,
+    `ASSET TYPE PRESET — ${label}: ${preset}`,
     `SUBJECT DESCRIPTION — Preserve these supplied details as the sole source for the subject’s appearance and condition: ${asset.prompt.trim()}`,
   ].join('\n\n')
 }

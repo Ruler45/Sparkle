@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { canAccessProjectType, canEditProject, workspaceRoles } from './project-access.js'
+import { verifyMediaConformance } from './output-contract.js'
 import { callArgoLinkText, completionEndpoint, defaultTextModel } from './argolink-client.js'
 import { BillingError } from './billing/errors.js'
 import { isCloudinaryVideoUrl } from './cloudinary-video.js'
@@ -58,7 +59,14 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
         'PROVIDER_REJECTED',
       )
     }
-    return response.json().catch(() => null)
+    try {
+      return await response.json()
+    } catch {
+      if (!body) {
+        throw new VideoGenerationError('Generation status check returned an unreadable response.', true, 'POLL_TRANSIENT')
+      }
+      return null
+    }
   }
 
   return {
@@ -100,18 +108,40 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
     },
     async poll(requestId) {
       const response = await request(`${videosEndpoint}/${encodeURIComponent(requestId)}`)
-      if (response?.status === 'done') {
+      const rawStatus = typeof response?.status === 'string' ? response.status.trim().toLowerCase() : ''
+      if (['done', 'completed', 'complete', 'succeeded'].includes(rawStatus)) {
         let url
         try { url = new URL(response.video?.url) } catch { /* The take response needs a supported video URL. */ }
         if (url?.protocol !== 'https:' || url.hostname !== 'argolink.io' || url.username || url.password) {
-          throw new VideoGenerationError('ArgoLink completed the take without a usable video link.')
+          throw new VideoGenerationError('ArgoLink completed the take without a usable video link.', true, 'POLL_TRANSIENT')
         }
-        return { status: 'completed', videoUrl: url.href, progress: 100 }
+        const duration = Number.isFinite(Number(response.video?.duration)) ? Number(response.video.duration) : undefined
+        const width = Number.isFinite(Number(response.video?.width)) ? Number(response.video.width) : undefined
+        const height = Number.isFinite(Number(response.video?.height)) ? Number(response.video.height) : undefined
+        return {
+          status: 'completed',
+          videoUrl: url.href,
+          progress: 100,
+          ...(duration !== undefined ? { duration } : {}),
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+        }
       }
-      if (['failed', 'expired'].includes(response?.status)) {
-        return { status: 'failed', error: response.status === 'expired' ? 'The take expired at ArgoLink.' : 'ArgoLink could not generate this take.' }
+      if (['failed', 'expired', 'cancelled', 'canceled', 'error'].includes(rawStatus)) {
+        return { status: 'failed', error: rawStatus === 'expired' ? 'The take expired at ArgoLink.' : 'ArgoLink could not generate this take.' }
       }
-      if (!['pending', 'queued', 'processing', 'running'].includes(response?.status)) throw new VideoGenerationError('ArgoLink returned an unrecognized status for this take.')
+      const runningStatuses = new Set([
+        'pending', 'queued', 'processing', 'running', 'in_progress', 'generating',
+        'rendering', 'submitting', 'starting', 'encoding', 'uploading',
+        'finalizing', 'postprocessing', 'waiting', 'created', 'accepted', 'submitted',
+      ])
+      if (!runningStatuses.has(rawStatus)) {
+        console.warn('Unrecognized ArgoLink video status (keeping job running to retry):', {
+          requestId,
+          status: response?.status ?? null,
+        })
+        throw new VideoGenerationError('Generation status check returned an unrecognized status.', true, 'POLL_TRANSIENT')
+      }
       const progress = Number.isFinite(response.progress) ? Math.max(0, Math.min(99, Math.round(response.progress))) : null
       return { status: 'running', progress }
     },
@@ -306,6 +336,17 @@ export function startVideoTakeWorker(store, provider, billing = null, videoUploa
       } else {
         const result = await provider.poll(take.requestId)
         if (result.status === 'completed') {
+          let expectedSettings = {}
+          try {
+            expectedSettings = typeof take.settings === 'string' ? JSON.parse(take.settings || '{}') : (take.settings || {})
+          } catch { expectedSettings = {} }
+          const conformance = verifyMediaConformance(result, expectedSettings)
+          if (!conformance.conformant) {
+            const reason = conformance.issues.map((i) => i.message).join(' ')
+            const publicMsg = await settleTakeFailure(take, reason)
+            await store.updateVideoTake(take.id, { status: 'failed', error: publicMsg })
+            return
+          }
           const shouldPersist = Boolean(videoUploader && result.videoUrl && !isCloudinaryVideoUrl(result.videoUrl))
           await store.updateVideoTake(take.id, { ...result, queueStorage: shouldPersist })
           await settleTakeSuccess(take, result)

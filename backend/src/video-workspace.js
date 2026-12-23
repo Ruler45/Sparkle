@@ -10,6 +10,13 @@ import { startVideoTakeWorker, VideoGenerationError } from './video-generation.j
 import { updateBillingContext } from './billing/context.js'
 import { mergeHandbooks, resolveVisualHandbook } from './handbooks.js'
 import { stitchVideos, VideoStitchError } from './video-stitching.js'
+import {
+  OutputContractError,
+  preflightVideoSubmission,
+  resolveEffectiveOutputContract,
+} from './output-contract.js'
+import { validateCompiledGroup, validateShotTimeline } from './group-compiler.js'
+import { validateEpisodeEdit } from './episode-editor.js'
 import { availableResolutions, baseVideoModel, groupVideoShots, maxVideoPrompt, panelReferences, videoModels } from './video-panels.js'
 import { emptyVideoPanel } from './video-workspace-store.js'
 
@@ -83,15 +90,22 @@ function assertImageNumbers(prompt, count) {
   if (invalid !== undefined) throw new VideoWorkspaceError(409, `The prompt refers to @Image ${invalid}, which is unavailable in this panel. Update the prompt or its references.`)
 }
 
-function panelDraftData(model, panel, draft, assets) {
+function panelDraftData(project, model, panel, draft, assets) {
   const { references, signature, imageUrls } = panelReferences(panel, draft, assets)
   const { renderModel, renderSeconds, autoRenderSeconds } = renderSettings(model, panel, draft)
-  const resolutions = availableResolutions(renderModel, imageUrls.length)
+  const effective = resolveEffectiveOutputContract(project, {
+    renderModel: renderModel.id,
+    resolution: draft.revision > 0 ? draft.resolution : undefined,
+    generateAudio: draft.revision > 0 ? draft.generateAudio : undefined,
+    imageCount: imageUrls.length,
+  })
   return {
     references, prompt: draft.prompt, revision: draft.revision,
     renderModel: renderModel.id, renderDuration: draft.renderDuration, renderSeconds, autoRenderSeconds,
-    resolutions, resolution: resolutions.includes(draft.resolution) ? draft.resolution : resolutions.includes('720p') ? '720p' : resolutions[0],
-    generateAudio: renderModel.audioRequired || draft.generateAudio,
+    resolutions: effective.resolutions, resolution: effective.resolution,
+    aspectRatio: effective.aspectRatio,
+    outputRevision: effective.revision,
+    generateAudio: effective.generateAudio,
     addedAssetIds: draft.addedAssetIds, excludedAssetIds: draft.excludedAssetIds, removedAssetIds: draft.removedAssetIds ?? [],
     referencesChanged: !!draft.prompt.trim() && draft.promptSignature !== signature,
   }
@@ -520,16 +534,84 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const drafts = new Map(saved.map((draft) => [draft.id, draft]))
     const takes = await store.listVideoTakes(req.project.id, script.id)
     const takesByPanel = Map.groupBy(takes, (take) => take.panelId)
+    const effective = resolveEffectiveOutputContract(req.project)
+    const timelineSummary = validateShotTimeline(storyboard?.shots ?? [], { targetDurationMs: effective.targetDurationMs })
     res.json({
       model, renderModels: videoModels, assets, aspectRatio,
+      outputContract: {
+        aspectRatio: effective.aspectRatio,
+        videoModelId: effective.videoModelId,
+        videoModelName: effective.videoModelName,
+        resolution: effective.resolution,
+        resolutions: effective.resolutions,
+        targetDurationMs: effective.targetDurationMs,
+        language: effective.language,
+        audioMode: effective.audioMode,
+        generateAudio: effective.generateAudio,
+        revision: effective.revision,
+        needsReview: effective.needsReview,
+      },
+      timelineSummary,
       canGeneratePrompt: Boolean(videoPromptPlanner),
       canGenerateTake: Boolean(videoProvider),
       tableRevision: storyboard?.tableRevision ?? null,
-      panels: panels.map((panel) => ({
-        ...panel, ...panelDraftData(model, panel, drafts.get(panel.id) ?? emptyVideoPanel, assets),
-        takes: takesByPanel.get(panel.id) ?? [],
-      })),
+      panels: panels.map((panel) => {
+        const panelData = panelDraftData(req.project, model, panel, drafts.get(panel.id) ?? emptyVideoPanel, assets)
+        const renderModel = readModel(panelData.renderModel)
+        const validation = validateCompiledGroup({
+          panel,
+          model: renderModel,
+          references: panelData.references,
+          prompt: panelData.prompt,
+          resolution: panelData.resolution,
+          generateAudio: panelData.generateAudio,
+          aspectRatio: panelData.aspectRatio,
+          outputRevision: panelData.outputRevision,
+        })
+        return {
+          ...panel,
+          ...panelData,
+          validation,
+          takes: takesByPanel.get(panel.id) ?? [],
+        }
+      }),
     })
+  })
+
+  const episodeEditRoute = '/api/projects/:projectId/production-agent/scripts/:scriptId/episode-edit'
+  app.get(episodeEditRoute, async (req, res) => {
+    const { panels } = await workspace(req.project, req.params.scriptId)
+    const takes = await store.listVideoTakes(req.project.id, req.params.scriptId)
+    const effective = resolveEffectiveOutputContract(req.project)
+    const edit = store.getEpisodeEdit ? await store.getEpisodeEdit(req.project.id, req.params.scriptId) : null
+    const validation = validateEpisodeEdit({ edit, panels, takes, outputContract: effective })
+    res.json({ edit, validation, outputContract: effective })
+  })
+
+  app.put(episodeEditRoute, requireEditor, agentJson, async (req, res) => {
+    if (!store.saveEpisodeEdit) throw new VideoWorkspaceError(501, 'Episode editing is unavailable.')
+    const { panels } = await workspace(req.project, req.params.scriptId)
+    const takes = await store.listVideoTakes(req.project.id, req.params.scriptId)
+    const effective = resolveEffectiveOutputContract(req.project)
+    const body = req.body ?? {}
+    const existing = await store.getEpisodeEdit(req.project.id, req.params.scriptId)
+    const expectedRevision = existing?.revision ?? 0
+    if (body.revision !== undefined && body.revision !== expectedRevision) {
+      throw new VideoWorkspaceError(409, 'This episode edit changed. Reload and review the latest revision.')
+    }
+    const fps = Number.isInteger(body.fps) && body.fps >= 12 && body.fps <= 60 ? body.fps : (existing?.fps ?? 24)
+    const clips = Array.isArray(body.clips) ? body.clips : (existing?.clips ?? [])
+    const overlays = Array.isArray(body.overlays) ? body.overlays : (existing?.overlays ?? [])
+    const audioSettings = body.audioSettings && typeof body.audioSettings === 'object' ? body.audioSettings : (existing?.audioSettings ?? {})
+    const validation = validateEpisodeEdit({ edit: { fps, clips, overlays, audioSettings }, panels, takes, outputContract: effective })
+    if (validation.issues.length) {
+      throw new VideoWorkspaceError(400, validation.issues[0].message)
+    }
+    const saved = await store.saveEpisodeEdit(req.project.id, req.params.scriptId, req.user.id, expectedRevision, {
+      fps, clips, overlays: validation.overlays, audioSettings, outputRevision: effective.revision,
+    })
+    if (!saved) throw new VideoWorkspaceError(409, 'This episode edit changed. Reload and review the latest revision.')
+    res.json({ edit: saved, validation })
   })
 
   app.put(`${route}/panels/:panelId`, requireEditor, agentJson, async (req, res) => {
@@ -543,7 +625,20 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const activeAssetSet = new Set([...panel.assetIds.filter((id) => !removedAssetIds.includes(id)), ...addedAssetIds])
     const allowedExcludedSet = new Set([...panel.assetIds, ...draft.addedAssetIds, ...addedAssetIds, ...draft.excludedAssetIds])
     const excludedAssetIds = body.excludedAssetIds === undefined ? draft.excludedAssetIds : readIds(body.excludedAssetIds, allowedExcludedSet)
-    const values = { ...draft, addedAssetIds, removedAssetIds, excludedAssetIds: excludedAssetIds.filter((id) => activeAssetSet.has(id)) }
+    const initialEffective = resolveEffectiveOutputContract(req.project, {
+      renderModel: body.renderModel || draft.renderModel || model.id,
+      resolution: draft.revision > 0 ? draft.resolution : undefined,
+      generateAudio: draft.revision > 0 ? draft.generateAudio : undefined,
+      imageCount: panelReferences(panel, draft, assets).imageUrls.length,
+    })
+    const values = {
+      ...draft,
+      resolution: draft.revision > 0 ? draft.resolution : initialEffective.resolution,
+      generateAudio: draft.revision > 0 ? draft.generateAudio : initialEffective.generateAudio,
+      addedAssetIds,
+      removedAssetIds,
+      excludedAssetIds: excludedAssetIds.filter((id) => activeAssetSet.has(id)),
+    }
     if (body.renderModel !== undefined) values.renderModel = readModel(body.renderModel).id
     const { renderModel } = renderSettings(model, panel, values)
     if (body.prompt !== undefined) {
@@ -584,10 +679,10 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       sameIdSet(values.addedAssetIds, draft.addedAssetIds) &&
       sameIdSet(values.excludedAssetIds, draft.excludedAssetIds) &&
       sameIdSet(values.removedAssetIds, currentRemoved)
-    if (unchanged) return res.json(panelDraftData(model, panel, draft, assets))
+    if (unchanged) return res.json(panelDraftData(req.project, model, panel, draft, assets))
     const saved = await store.saveVideoPanel(script.id, model.id, panel.id, values, draft.revision)
     if (!saved) throw panelChanged()
-    res.json(panelDraftData(model, panel, saved, assets))
+    res.json(panelDraftData(req.project, model, panel, saved, assets))
   })
 
   async function preparePrompt(req, panelId, body) {
@@ -665,14 +760,26 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const current = await panelContext(req.project, req.params.scriptId, req.params.panelId)
     const { script, panel, draft, imageUrls, renderModel, renderSeconds, aspectRatio } = current
     assertRevision(draft, body.revision)
-    if (!draft.prompt.trim()) throw new VideoWorkspaceError(409, 'Write or generate a prompt before starting a take.')
-    if (renderModel.maxImages !== null && imageUrls.length > renderModel.maxImages) throw new VideoWorkspaceError(409, `Select up to ${renderModel.maxImages} reference images for ${renderModel.name}.`)
-    const prompt = prepareTakePrompt(draft, current)
+    const effective = resolveEffectiveOutputContract(req.project, {
+      renderModel: renderModel.id,
+      resolution: draft.revision > 0 ? draft.resolution : undefined,
+      generateAudio: draft.revision > 0 ? draft.generateAudio : undefined,
+      imageCount: imageUrls.length,
+    })
+    const prompt = draft.prompt.trim() ? prepareTakePrompt(draft, current) : ''
+    const outputSnapshot = preflightVideoSubmission({
+      project: req.project,
+      model: renderModel,
+      aspectRatio,
+      requestedAspectRatio: body.aspectRatio,
+      resolution: effective.resolution,
+      duration: renderSeconds,
+      generateAudio: effective.generateAudio,
+      prompt,
+      imageCount: imageUrls.length,
+    })
     assertImageNumbers(prompt, imageUrls.length)
-    if (renderModel.maxPromptLength && prompt.length > renderModel.maxPromptLength) throw new VideoWorkspaceError(409, `Shorten the prompt to ${renderModel.maxPromptLength} characters for ${renderModel.name}.`)
-    const resolutions = availableResolutions(renderModel, imageUrls.length)
-    const resolution = resolutions.includes(draft.resolution) ? draft.resolution : resolutions.includes('720p') ? '720p' : resolutions[0]
-    const generatedAudio = Boolean(renderModel.audioRequired || draft.generateAudio)
+    const { resolution, generateAudio: generatedAudio } = outputSnapshot
     let reservation = null
     if (billing) {
       const quote = await billing.pricingEngine.validateQuoteOrReprice({
@@ -682,6 +789,8 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         parameters: {
           duration: renderSeconds,
           resolution,
+          aspectRatio,
+          outputRevision: outputSnapshot.outputRevision,
           generateAudio: generatedAudio,
           mode: imageUrls.length > 0 ? 'image_to_video' : 'text_to_video',
           referenceImageCount: imageUrls.length,
@@ -701,7 +810,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         configSnapshot: quote.configSnapshot,
         quoteId: body.quoteId || null,
         idempotencyKey: body.idempotencyKey || `take:${panel.id}:${randomUUID()}`,
-        description: `Video take (${renderModel.name}, Panel ${panel.number}, ${renderSeconds}s)`,
+        description: `Video take (${renderModel.name}, Panel ${panel.number}, ${renderSeconds}s, ${aspectRatio}, ${resolution})`,
       })
     }
     let take
@@ -710,6 +819,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         projectId: req.project.id, scriptId: script.id, panelId: panel.id, userId: req.user.id,
         modelId: renderModel.id, duration: renderSeconds,
         settings: { prompt, duration: renderSeconds, imageUrls, aspectRatio, resolution, generateAudio: generatedAudio },
+        outputSnapshot,
         ...(reservation ? {
           generationJobId: reservation.job.id,
           quotedCredits: Number(reservation.job.quotedCredits),

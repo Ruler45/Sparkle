@@ -302,7 +302,16 @@ export function createMemoryBillingStore() {
       const resBefore = wallet.reservedCredits
       wallet.availableCredits -= input.quotedCredits
       wallet.reservedCredits += input.quotedCredits
+      if (input.quoteId) {
+        const q = quotes.get(input.quoteId)
+        if (q?.usedByJobId) {
+          throw new BillingError(409, 'This price quote was already used. Refresh the estimate before submitting again.', 'QUOTE_ALREADY_USED')
+        }
+      }
       const id = randomUUID()
+      if (input.quoteId && quotes.has(input.quoteId)) {
+        quotes.get(input.quoteId).usedByJobId = id
+      }
       const job = {
         id,
         ...input,

@@ -466,3 +466,33 @@ test('independent prompt refiner structures prompts and auto-tags library assets
     store.close()
   }
 })
+
+test('ArgoLink video poll treats unrecognized statuses and malformed bodies as transient instead of failing paid takes', async () => {
+  const responses = [
+    new Response('not json', { status: 200 }),
+    Response.json({ status: 'finalizing_video', progress: 80 }),
+    Response.json({ status: 'in_progress', progress: 42 }),
+    Response.json({ status: 'done', progress: 100, video: { url: 'https://argolink.io/v1/videos/req-1/file?sig=ok', duration: 45 } }),
+  ]
+  const provider = createArgoLinkVideoProvider({
+    apiKey: 'test-key',
+    fetchImpl: async () => responses.shift(),
+  })
+
+  // Malformed JSON body -> transient error (never refunds/kills in-flight render)
+  await assert.rejects(provider.poll('req-1'), (err) => err.transient === true && err.code === 'POLL_TRANSIENT')
+
+  // Unrecognized status -> transient error (never refunds/kills in-flight render)
+  await assert.rejects(provider.poll('req-1'), (err) => err.transient === true && err.code === 'POLL_TRANSIENT')
+
+  // Recognized alternate running status -> keeps polling
+  assert.deepEqual(await provider.poll('req-1'), { status: 'running', progress: 42 })
+
+  // Completed -> returns URL and duration metadata
+  assert.deepEqual(await provider.poll('req-1'), {
+    status: 'completed',
+    videoUrl: 'https://argolink.io/v1/videos/req-1/file?sig=ok',
+    progress: 100,
+    duration: 45,
+  })
+})

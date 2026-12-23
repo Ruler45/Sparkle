@@ -1467,6 +1467,48 @@ body:has(.asset-studio-page, .sm-page, .po-page) { overflow: hidden; }
   border-radius: 7px;
   background: rgba(244, 164, 159, 0.08);
 }
+.sm-analysis-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: .72rem;
+}
+.production-next-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #17171a;
+  font-size: .76rem;
+  color: #d6d3cc;
+}
+.p2-head { padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.p2-panel { display: grid; gap: 14px; }
+.p2-form { display: grid; gap: 10px; }
+.p2-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.p2-list li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.02); }
+.p2-list p { margin: 5px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
+.p2-review-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.p2-review-actions { display: flex; gap: 6px; }
+.p2-modes-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.p2-mode-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.02); font-size: .78rem; }
+.p2-mode-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.p2-mode-card p { margin: 0; color: #d6d3cc; line-height: 1.4; }
+.p2-mode-card ul { margin: 0; padding-left: 16px; color: var(--muted); display: grid; gap: 3px; }
+.p2-sublist { display: grid; gap: 6px; font-size: .78rem; }
+.p2-sublist ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.p2-sublist li { display: flex; justify-content: space-between; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; }
+.p2-muted { color: var(--muted); font-size: .72rem; font-weight: 400; }
 
 /* Project Overview studio layout */
 .po-title-group {

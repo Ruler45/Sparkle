@@ -8,7 +8,7 @@ const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_as
   removed_asset_ids AS "removedAssetIds", prompt_signature AS "promptSignature", render_model AS "renderModel",
   render_duration AS "renderDuration", render_resolution AS resolution, render_audio AS "generateAudio", revision`
 const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
-  video_url AS "videoUrl", progress, error, (is_selected = 1) AS "isSelected", created_at AS "createdAt",
+  video_url AS "videoUrl", progress, error, (is_selected = 1) AS "isSelected", output_snapshot AS "outputSnapshot", created_at AS "createdAt",
   video_provider AS "videoProvider", video_storage_status AS "videoStorageStatus",
   generation_job_id AS "generationJobId", quoted_credits AS "quotedCredits", reserved_credits AS "reservedCredits",
   consumed_credits AS "consumedCredits", pricing_version AS "pricingVersion",
@@ -76,17 +76,18 @@ export function createPostgresVideoStore(pool) {
     listVideoTakes: (projectId, scriptId) => rows(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND script_id=$2 ORDER BY created_at DESC, id`, [projectId, scriptId]),
     getVideoTake: (projectId, id) => one(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND id=$2`, [projectId, id]),
     queueVideoTake: ({
-      projectId, scriptId, panelId, userId, modelId, duration, settings,
+      projectId, scriptId, panelId, userId, modelId, duration, settings, outputSnapshot = null,
       generationJobId = null, quotedCredits = null, reservedCredits = null,
       pricingVersion = null, creditSettlementStatus = null, estimatedProviderCostUsd = null,
     }) => {
       const now = new Date().toISOString()
       return one(`INSERT INTO production_video_takes
-        (id, project_id, script_id, panel_id, created_by, model, duration, settings, status, created_at, updated_at,
+        (id, project_id, script_id, panel_id, created_by, model, duration, settings, output_snapshot, status, created_at, updated_at,
          generation_job_id, quoted_credits, reserved_credits, consumed_credits, pricing_version, credit_settlement_status, estimated_provider_cost_usd)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$9,$10,$11,$12,0,$13,$14,$15) ON CONFLICT DO NOTHING RETURNING ${takeFields}`,
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'queued',$10,$10,$11,$12,$13,0,$14,$15,$16) ON CONFLICT DO NOTHING RETURNING ${takeFields}`,
       [
-        randomUUID(), projectId, scriptId, panelId, userId, modelId, duration, JSON.stringify(settings), now,
+        randomUUID(), projectId, scriptId, panelId, userId, modelId, duration, JSON.stringify(settings),
+        outputSnapshot ? JSON.stringify(outputSnapshot) : null, now,
         generationJobId, quotedCredits, reservedCredits, pricingVersion, creditSettlementStatus, estimatedProviderCostUsd,
       ])
     },

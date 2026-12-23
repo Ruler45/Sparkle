@@ -19,6 +19,10 @@ const migrations = [
   { version: 12, file: new URL('./migrations/012_argolink_exact_rates.sql', import.meta.url) },
   { version: 13, file: new URL('./migrations/013_text_token_pricing.sql', import.meta.url) },
   { version: 14, file: new URL('./migrations/014_video_cloudinary_storage.sql', import.meta.url) },
+  { version: 15, file: new URL('./migrations/015_p0_workflow_jobs.sql', import.meta.url) },
+  { version: 16, file: new URL('./migrations/016_p0_output_contract.sql', import.meta.url) },
+  { version: 17, file: new URL('./migrations/017_p1_revisions_and_edits.sql', import.meta.url) },
+  { version: 18, file: new URL('./migrations/018_p2_bible_reviews.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

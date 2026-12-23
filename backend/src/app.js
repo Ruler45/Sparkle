@@ -1,9 +1,27 @@
 import cors from 'cors'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import express from 'express'
 import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
 import { AssetGenerationError, defaultImageModel, imageGenerationOptions } from './asset-generation.js'
 import { getAssetImageViews } from './asset-image-views.js'
+import {
+  OutputContractError,
+  parseOutputSettingsInput,
+  resolveEffectiveOutputContract,
+  SUPPORTED_ASPECT_RATIOS,
+  SUPPORTED_AUDIO_MODES,
+} from './output-contract.js'
+import { buildProductionSnapshot } from './production-snapshot.js'
+import { diffScriptRevisions, parseScriptBeats, validateRuntimeAgainstTarget } from './script-revisions.js'
+import {
+  computeProductionAnalytics,
+  QUALITY_MODES,
+  resolveEffectiveBible,
+  resolveQualityMode,
+  REVIEW_STAGES,
+  REVIEW_STATUSES,
+  validateBibleEntry,
+} from './p2-features.js'
 import { canAccessProjectType, canEditProject, isIndependentOnlyUser, workspaceRoles } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
@@ -198,6 +216,64 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   let processingExtractions = false
   const activeAssetGenerations = new Map()
   const assetGenerationJobs = new Map()
+
+  const sha256 = (value) => createHash('sha256').update(String(value)).digest('hex')
+  if (store.recoverInterruptedWorkflowJobs) {
+    Promise.resolve(store.recoverInterruptedWorkflowJobs()).catch((err) => {
+      console.error('Could not recover interrupted workflow jobs:', err)
+    })
+  }
+
+  async function persistJobCreate(input) {
+    if (!store.createOrGetWorkflowJob) return { job: { id: randomUUID(), ...input, status: 'queued', completedItems: 0, failedItems: 0, itemStates: input.itemStates ?? [], result: null, error: null, createdAt: new Date().toISOString(), startedAt: null, completedAt: null }, duplicate: false }
+    return store.createOrGetWorkflowJob(input)
+  }
+
+  async function persistJobUpdate(job, patch) {
+    Object.assign(job, patch)
+    if (store.updateWorkflowJob) {
+      const dbPatch = patch.status === 'completed' ? { ...patch, status: 'succeeded' } : patch
+      await Promise.resolve().then(() => store.updateWorkflowJob(job.id, dbPatch)).catch((err) => console.error('Could not persist workflow job update:', err))
+    }
+  }
+
+  async function readDurableJob(jobId, projectId, userId, taskType) {
+    const localMap = taskType === 'script-extraction' ? extractionJobs : taskType === 'production-agent' ? productionJobs : assetGenerationJobs
+    const local = localMap?.get(jobId)
+    if (local && local.projectId === projectId && local.userId === userId) return local
+    if (!store.getWorkflowJob) return null
+    const row = await store.getWorkflowJob(jobId)
+    if (!row || row.projectId !== projectId || row.userId !== userId) return null
+    if (taskType && row.taskType !== taskType) return null
+    return row
+  }
+
+  function formatWorkflowJob(job) {
+    const status = job.status === 'completed' ? 'completed' : job.status
+    return {
+      id: job.id,
+      taskType: job.taskType,
+      scriptId: job.scriptId ?? null,
+      scriptName: job.scriptName ?? null,
+      kind: job.kind ?? null,
+      stage: job.stage ?? null,
+      panelId: job.panelId ?? null,
+      assetId: job.assetId ?? null,
+      assetName: job.assetName ?? null,
+      status,
+      totalItems: job.totalItems ?? 1,
+      completedItems: job.completedItems ?? (status === 'completed' || status === 'succeeded' ? 1 : 0),
+      failedItems: job.failedItems ?? (status === 'failed' ? 1 : 0),
+      itemStates: job.itemStates ?? [],
+      createdAt: job.createdAt,
+      startedAt: job.startedAt ?? null,
+      completedAt: job.completedAt ?? null,
+      result: job.result ?? null,
+      errorCode: job.errorCode ?? null,
+      error: job.error ?? null,
+      recoverable: Boolean(job.recoverable),
+    }
+  }
   const json = express.json({ limit: '16kb' })
   const scriptJson = express.json({ limit: '2mb' })
   const imageUploadJson = express.json({ limit: '14mb' })
@@ -306,13 +382,23 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (req.independentOnly && requestedType !== 'independent') {
       throw new HttpError(403, 'Your current plan includes access to Independent videos only. Upgrade your plan or contact the Admin.')
     }
-    const requestedVideoModel = req.body?.baseVideoModel === undefined ? baseVideoModel.id : req.body.baseVideoModel
-    if (typeof requestedVideoModel !== 'string' || !videoModels.some((item) => item.id === requestedVideoModel)) {
-      throw new HttpError(400, 'Choose a valid default video generation model.')
-    }
+    const rawOutput = req.body?.outputSettings && typeof req.body.outputSettings === 'object' ? req.body.outputSettings : {}
+    const explicitAspectRatio = req.body?.videoAspectRatio ?? rawOutput.aspectRatio ?? rawOutput.videoAspectRatio
+    const outputFields = parseOutputSettingsInput({
+      ...rawOutput,
+      ...(explicitAspectRatio !== undefined ? { aspectRatio: explicitAspectRatio } : {}),
+      ...(req.body?.baseVideoModel !== undefined ? { videoModelId: req.body.baseVideoModel } : {}),
+    }, {})
+    const outputNeedsReview = requestedType !== 'independent' && explicitAspectRatio === undefined
     const project = await store.createProject(req.user.id, {
       ...readProject({ ...req.body, type: requestedType }, {}, await handbookCatalog()),
-      baseVideoModel: requestedVideoModel,
+      baseVideoModel: outputFields.baseVideoModel,
+      videoAspectRatio: explicitAspectRatio !== undefined ? outputFields.videoAspectRatio : '9:16',
+      outputResolution: outputFields.outputResolution,
+      targetDurationMs: outputFields.targetDurationMs,
+      outputLanguage: outputFields.outputLanguage,
+      outputAudioMode: outputFields.outputAudioMode,
+      outputNeedsReview,
     })
     res.status(201).json(withAccess(project, req.user))
   })
@@ -347,6 +433,188 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json(req.project)
   })
 
+  app.get('/api/projects/:projectId/bible', async (req, res) => {
+    if (!store.listBibleEntries) return res.json({ entries: [], effective: [] })
+    const entries = await store.listBibleEntries(req.project.id)
+    const episodeId = typeof req.query.episodeId === 'string' && req.query.episodeId ? req.query.episodeId : null
+    res.json({ entries, effective: resolveEffectiveBible(entries, episodeId) })
+  })
+
+  app.post('/api/projects/:projectId/bible', requireEditor, json, async (req, res) => {
+    if (!store.createBibleEntry) throw new HttpError(501, 'Continuity bible is unavailable.')
+    let entryInput
+    try { entryInput = validateBibleEntry(req.body) } catch (err) { throw new HttpError(err.status || 400, err.message) }
+    const entry = await store.createBibleEntry(req.project.id, req.user.id, entryInput)
+    res.status(201).json({ entry })
+  })
+
+  app.get('/api/projects/:projectId/reviews', async (req, res) => {
+    if (!store.listReviewApprovals) return res.json({ reviews: [] })
+    res.json({ reviews: await store.listReviewApprovals(req.project.id) })
+  })
+
+  app.post('/api/projects/:projectId/reviews', json, async (req, res) => {
+    if (!store.createReviewApproval) throw new HttpError(501, 'Review approvals are unavailable.')
+    const stage = req.body?.stage
+    if (!REVIEW_STAGES.includes(stage)) throw new HttpError(400, `Choose a valid review stage: ${REVIEW_STAGES.join(', ')}.`)
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 4000) : ''
+    const scriptId = typeof req.body?.scriptId === 'string' && req.body.scriptId ? req.body.scriptId : null
+    const review = await store.createReviewApproval(req.project.id, req.user.id, { scriptId, stage, comment })
+    res.status(201).json({ review })
+  })
+
+  app.patch('/api/projects/:projectId/reviews/:reviewId', requireEditor, json, async (req, res) => {
+    if (!store.decideReviewApproval) throw new HttpError(501, 'Review approvals are unavailable.')
+    const status = req.body?.status
+    if (!REVIEW_STATUSES.includes(status)) throw new HttpError(400, `Choose a valid review status: ${REVIEW_STATUSES.join(', ')}.`)
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 4000) : undefined
+    const review = await store.decideReviewApproval(req.project.id, req.params.reviewId, req.user.id, { status, comment })
+    if (!review) throw new HttpError(404, 'Review request not found.')
+    res.json({ review })
+  })
+
+  app.get('/api/projects/:projectId/quality-modes', (req, res) => {
+    const outputContract = resolveEffectiveOutputContract(req.project)
+    res.json({
+      modes: Object.values(QUALITY_MODES).map((mode) => resolveQualityMode(mode.id, outputContract)),
+      outputContract: {
+        aspectRatio: outputContract.aspectRatio,
+        videoModelId: outputContract.videoModelId,
+        resolution: outputContract.resolution,
+      },
+    })
+  })
+
+  app.get('/api/projects/:projectId/analytics', async (req, res) => {
+    const scriptId = typeof req.query.scriptId === 'string' && req.query.scriptId ? req.query.scriptId : null
+    const jobs = store.listWorkflowJobs
+      ? await store.listWorkflowJobs(req.project.id, req.user.id, { scriptId, limit: 200 })
+      : []
+    let takes = []
+    if (scriptId) {
+      takes = await store.listVideoTakes(req.project.id, scriptId)
+    } else if (store.listScripts) {
+      const scriptRows = await store.listScripts(req.project.id, '')
+      const takeLists = await Promise.all(scriptRows.map((s) => store.listVideoTakes(req.project.id, s.id)))
+      takes = takeLists.flat()
+    }
+    res.json(computeProductionAnalytics({ project: req.project, jobs, takes }))
+  })
+
+  app.get('/api/projects/:projectId/output-settings', (req, res) => {
+    const outputContract = resolveEffectiveOutputContract(req.project)
+    res.json({
+      outputContract: {
+        aspectRatio: outputContract.aspectRatio,
+        videoModelId: outputContract.videoModelId,
+        videoModelName: outputContract.videoModelName,
+        resolution: outputContract.resolution,
+        resolutions: outputContract.resolutions,
+        targetDurationMs: outputContract.targetDurationMs,
+        language: outputContract.language,
+        audioMode: outputContract.audioMode,
+        generateAudio: outputContract.generateAudio,
+        revision: outputContract.revision,
+        needsReview: outputContract.needsReview,
+      },
+      supportedAspectRatios: SUPPORTED_ASPECT_RATIOS,
+      supportedAudioModes: SUPPORTED_AUDIO_MODES,
+      videoModels,
+    })
+  })
+
+  app.patch('/api/projects/:projectId/output-settings', requireEditor, json, async (req, res) => {
+    if (!store.updateProjectOutputSettings) throw new HttpError(501, 'Output settings updates are unavailable.')
+    const expectedRevision = req.body?.revision
+    if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) {
+      throw new HttpError(400, 'Provide a valid output settings revision.')
+    }
+    const currentRevision = Number.isInteger(req.project.outputRevision) && req.project.outputRevision > 0 ? req.project.outputRevision : 1
+    if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+      throw new HttpError(409, 'Project output settings changed. Reload and review the latest version.')
+    }
+    const next = parseOutputSettingsInput(req.body, req.project)
+    const updated = await store.updateProjectOutputSettings(req.project.id, req.user.id, currentRevision, next)
+    if (!updated) throw new HttpError(409, 'Project output settings changed. Reload and review the latest version.')
+    const outputContract = resolveEffectiveOutputContract(updated)
+    const modelChanged = updated.baseVideoModel !== req.project.baseVideoModel
+    const aspectChanged = updated.videoAspectRatio !== req.project.videoAspectRatio
+    const resolutionChanged = updated.outputResolution !== req.project.outputResolution
+    res.json({
+      project: withAccess(updated, req.user),
+      outputContract: {
+        aspectRatio: outputContract.aspectRatio,
+        videoModelId: outputContract.videoModelId,
+        videoModelName: outputContract.videoModelName,
+        resolution: outputContract.resolution,
+        resolutions: outputContract.resolutions,
+        targetDurationMs: outputContract.targetDurationMs,
+        language: outputContract.language,
+        audioMode: outputContract.audioMode,
+        generateAudio: outputContract.generateAudio,
+        revision: outputContract.revision,
+        needsReview: outputContract.needsReview,
+      },
+      impact: {
+        modelChanged,
+        aspectChanged,
+        resolutionChanged,
+        recompilationRecommended: modelChanged || aspectChanged || resolutionChanged,
+        previousTakesRetained: true,
+      },
+    })
+  })
+
+  app.get('/api/projects/:projectId/jobs', async (req, res) => {
+    const taskType = typeof req.query.taskType === 'string' ? req.query.taskType : null
+    const scriptId = typeof req.query.scriptId === 'string' ? req.query.scriptId : null
+    const activeOnly = req.query.active === '1' || req.query.active === 'true'
+    if (store.listWorkflowJobs) {
+      const jobs = await store.listWorkflowJobs(req.project.id, req.user.id, { taskType, scriptId, activeOnly, limit: 100 })
+      return res.json({ jobs: jobs.map(formatWorkflowJob) })
+    }
+    const all = [
+      ...[...extractionJobs.values()].map((j) => ({ ...j, taskType: 'script-extraction' })),
+      ...[...productionJobs.values()].map((j) => ({ ...j, taskType: 'production-agent' })),
+      ...[...assetGenerationJobs.values()].map((j) => ({ ...j, taskType: 'asset-generation' })),
+    ].filter((j) => j.projectId === req.project.id && j.userId === req.user.id
+      && (!taskType || j.taskType === taskType)
+      && (!scriptId || j.scriptId === scriptId)
+      && (!activeOnly || j.status === 'queued' || j.status === 'running'))
+    res.json({ jobs: all.map(formatWorkflowJob) })
+  })
+
+  app.get('/api/projects/:projectId/jobs/:jobId', async (req, res) => {
+    const job = await readDurableJob(req.params.jobId, req.project.id, req.user.id, null)
+    if (!job) throw new HttpError(404, 'Job not found.')
+    res.json(formatWorkflowJob(job))
+  })
+
+  app.post('/api/projects/:projectId/jobs/:jobId/cancel', requireEditor, async (req, res) => {
+    const job = await readDurableJob(req.params.jobId, req.project.id, req.user.id, null)
+    if (!job) throw new HttpError(404, 'Job not found.')
+    if (job.status !== 'queued') {
+      throw new HttpError(409, job.status === 'running'
+        ? 'This job is already running in-flight and cannot be safely cancelled.'
+        : `This job is already ${job.status}.`)
+    }
+    const cancelled = store.cancelWorkflowJob
+      ? await store.cancelWorkflowJob(req.project.id, req.user.id, job.id)
+      : null
+    if (!cancelled) throw new HttpError(409, 'This job could not be cancelled because it already started.')
+    const local = extractionJobs.get(job.id) || productionJobs.get(job.id) || assetGenerationJobs.get(job.id)
+    if (local) {
+      local.status = 'cancelled'
+      local.errorCode = 'CANCELLED'
+      local.error = 'Job cancelled by user.'
+      local.completedAt = cancelled.completedAt
+    }
+    if (job.taskType === 'script-extraction') activeExtractions.delete(job.scriptId)
+    if (job.taskType === 'production-agent') activeProductionJobs.delete(job.scriptId)
+    if (job.taskType === 'asset-generation') activeAssetGenerations.delete(job.assetId)
+    res.json(formatWorkflowJob(cancelled))
+  })
+
   function requireEditor(req, res, next) {
     if (!req.project.canEdit) throw new HttpError(403, 'You have view access to this project.')
     next()
@@ -357,7 +625,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       id: job.id,
       scriptId: job.scriptId,
       scriptName: job.scriptName,
-      status: job.status,
+      status: job.status === 'succeeded' ? 'completed' : job.status,
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
@@ -372,8 +640,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     try {
       while (extractionQueue.length) {
         const job = extractionQueue.shift()
-        job.status = 'running'
-        job.startedAt = new Date().toISOString()
+        if (job.status === 'cancelled') {
+          activeExtractions.delete(job.scriptId)
+          continue
+        }
+        const startedAt = new Date().toISOString()
+        await persistJobUpdate(job, { status: 'running', startedAt })
         const execute = async () => {
           const drafts = readExtractedAssets(await extractAssets(job.script))
           const user = await store.getUser(job.userId)
@@ -385,8 +657,21 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           if (result.status === 'script-changed') {
             throw new HttpError(409, 'The script changed during extraction. Run extraction on the updated script.')
           }
-          job.result = { created: result.created, skipped: result.skipped }
-          job.status = 'completed'
+          const completedAt = new Date().toISOString()
+          const summary = {
+            created: result.created,
+            skipped: result.skipped,
+            ...(result.updated ? { updated: result.updated } : {}),
+            ...(result.duplicatesMerged ? { duplicatesMerged: result.duplicatesMerged } : {}),
+            ...(result.ambiguousCandidates?.length ? { ambiguousCandidates: result.ambiguousCandidates } : {}),
+          }
+          await persistJobUpdate(job, {
+            status: 'completed',
+            completedItems: 1,
+            failedItems: 0,
+            result: summary,
+            completedAt,
+          })
         }
         try {
           if (billing) {
@@ -401,12 +686,24 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           if (!(error instanceof HttpError) && !(error instanceof AssetExtractionError) && !(error instanceof BillingError)) {
             console.error('Asset extraction job failed:', error)
           }
-          job.error = error instanceof HttpError || error instanceof AssetExtractionError || error instanceof BillingError
+          const message = error instanceof HttpError || error instanceof AssetExtractionError || error instanceof BillingError
             ? error.message
             : 'Asset extraction failed. Try again.'
-          job.status = 'failed'
+          const errorCode = error instanceof HttpError && error.status === 403
+            ? 'ACCESS_CHANGED'
+            : error instanceof HttpError && error.status === 409
+              ? 'SCRIPT_CHANGED'
+              : 'EXTRACTION_FAILED'
+          await persistJobUpdate(job, {
+            status: 'failed',
+            failedItems: 1,
+            errorCode,
+            error: message,
+            recoverable: errorCode !== 'ACCESS_CHANGED',
+            completedAt: new Date().toISOString(),
+          })
         } finally {
-          job.completedAt = new Date().toISOString()
+          if (!job.completedAt) job.completedAt = new Date().toISOString()
           activeExtractions.delete(job.scriptId)
         }
       }
@@ -415,13 +712,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     }
   }
 
-  function enqueueAssetExtractions(projectId, userId, scriptsToExtract) {
+  async function enqueueAssetExtractions(projectId, userId, scriptsToExtract, callerKey = null) {
     if (!extractAssets) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use asset extraction.')
     if (scriptsToExtract.some((script) => !script.content.trim())) {
       throw new HttpError(422, 'Every selected script needs content before extracting assets.')
-    }
-    if (scriptsToExtract.some((script) => activeExtractions.has(script.id))) {
-      throw new HttpError(409, 'One or more selected scripts are already queued for asset extraction.')
     }
 
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
@@ -429,36 +723,58 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) extractionJobs.delete(id)
     }
 
-    const jobs = scriptsToExtract.map((script) => ({
-      id: randomUUID(),
-      projectId,
-      userId,
-      scriptId: script.id,
-      scriptName: script.name,
-      script,
-      status: 'queued',
-      createdAt: new Date().toISOString(),
-      startedAt: null,
-      completedAt: null,
-      result: null,
-      error: null,
-    }))
-    for (const job of jobs) {
+    const jobs = []
+    for (const script of scriptsToExtract) {
+      const inputHash = sha256(`${script.id}\0${script.name}\0${script.content}`)
+      const idempotencyKey = callerKey ? `${callerKey}:${script.id}` : `extract:${inputHash}`
+      const { job: record, duplicate } = await persistJobCreate({
+        projectId,
+        scriptId: script.id,
+        scriptName: script.name,
+        userId,
+        taskType: 'script-extraction',
+        idempotencyKey,
+        inputHash,
+        totalItems: 1,
+      })
+      if (duplicate) {
+        const existingLocal = extractionJobs.get(record.id)
+        if (existingLocal) {
+          jobs.push(existingLocal)
+          continue
+        }
+        throw new HttpError(409, 'One or more selected scripts are already queued for asset extraction.')
+      }
+      if (activeExtractions.has(script.id)) {
+        await persistJobUpdate(record, {
+          status: 'cancelled',
+          errorCode: 'DUPLICATE',
+          error: 'Already queued for asset extraction.',
+          completedAt: new Date().toISOString(),
+        })
+        throw new HttpError(409, 'One or more selected scripts are already queued for asset extraction.')
+      }
+      const job = {
+        ...record,
+        script,
+      }
       extractionJobs.set(job.id, job)
       activeExtractions.set(job.scriptId, job.id)
       extractionQueue.push(job)
+      jobs.push(job)
     }
     setImmediate(() => { void processExtractionQueue() })
     return jobs
   }
 
   function publicAssetGenerationJob(job) {
+    const status = job.status === 'succeeded' ? 'completed' : job.status
     return {
       id: job.id,
       kind: job.kind,
       assetId: job.assetId,
       assetName: job.assetName,
-      status: job.status,
+      status,
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
@@ -467,11 +783,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       ...(job.generationJobId ? {
         generationJobId: job.generationJobId,
         reservedCredits: job.reservedCredits,
-        statusMessage: job.status === 'completed'
+        statusMessage: status === 'completed'
           ? 'Generation completed'
-          : job.status === 'failed'
+          : status === 'failed'
             ? (billing?.config?.refundFailedGenerations ? 'Generation failed — credits restored' : 'Generation failed')
-            : job.status === 'running'
+            : status === 'running'
               ? 'Generation in progress'
               : 'Generation queued',
       } : {}),
@@ -479,8 +795,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   }
 
   async function runAssetGenerationJob(job) {
-    job.status = 'running'
-    job.startedAt = new Date().toISOString()
+    await persistJobUpdate(job, { status: 'running', startedAt: new Date().toISOString() })
     if (billing && job.generationJobId) {
       await billing.store.updateGenerationJobStatus(job.generationJobId, {
         status: 'running',
@@ -504,7 +819,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
       } else {
         const updatedImages = []
-        const views = getAssetImageViews(job.asset.type)
+        const views = getAssetImageViews(job.asset.type, job.asset)
         for (const view of views) {
           const current = await store.getAsset(job.projectId, job.asset.id)
           if (!current || current.prompt !== job.asset.prompt) {
@@ -529,7 +844,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         }
         job.result ??= { assetId: job.asset.id, assetName: job.asset.name, images: updatedImages }
       }
-      job.status = 'completed'
+      await persistJobUpdate(job, {
+        status: 'completed',
+        completedItems: 1,
+        failedItems: 0,
+        result: job.result,
+        completedAt: new Date().toISOString(),
+      })
       if (billing && job.generationJobId) {
         await billing.walletService.settleSuccess({
           generationJobId: job.generationJobId,
@@ -557,7 +878,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       const rawError = error instanceof HttpError || error instanceof AssetGenerationError || error instanceof BillingError
         ? error.message
         : 'Asset generation failed. Try again.'
-      job.status = 'failed'
+      const errorMsg = billing && job.generationJobId && billing.config.refundFailedGenerations
+        ? 'Generation failed — credits restored'
+        : rawError
       if (billing && job.generationJobId) {
         const refund = billing.config.refundFailedGenerations
         await billing.walletService.settleFailure({
@@ -567,12 +890,17 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           publicStatusMessage: refund ? 'Generation failed — credits restored' : 'Generation failed',
           metadata: { assetId: job.assetId, jobId: job.id, kind: job.kind },
         }).catch((err) => console.error('Could not settle failed asset generation credits:', err))
-        job.error = refund ? 'Generation failed — credits restored' : rawError
-      } else {
-        job.error = rawError
       }
+      await persistJobUpdate(job, {
+        status: 'failed',
+        failedItems: 1,
+        errorCode: error instanceof AssetGenerationError ? error.code || 'GENERATION_FAILED' : 'GENERATION_FAILED',
+        error: errorMsg,
+        recoverable: true,
+        completedAt: new Date().toISOString(),
+      })
     } finally {
-      job.completedAt = new Date().toISOString()
+      if (!job.completedAt) job.completedAt = new Date().toISOString()
       activeAssetGenerations.delete(job.assetId)
     }
   }
@@ -712,29 +1040,30 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     for (const [id, job] of assetGenerationJobs) {
       if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) assetGenerationJobs.delete(id)
     }
-    const jobs = assetsToGenerate.map((asset) => {
+    const jobs = []
+    for (const asset of assetsToGenerate) {
       const resv = reservations.get(asset.id)
-      return {
-        id: randomUUID(),
+      const { job: record } = await persistJobCreate({
         projectId,
         userId,
+        taskType: 'asset-generation',
         kind,
-        mode,
         assetId: asset.id,
         assetName: asset.name,
+        idempotencyKey: `asset-gen:${asset.id}:${kind}:${mode}`,
+        totalItems: 1,
+        generationJobId: resv?.job.id ?? null,
+        reservedCredits: resv ? Number(resv.job.reservedCredits) : 0,
+      })
+      const job = {
+        ...record,
+        mode,
         asset,
         baseAsset: asset.baseAssetId ? baseAssets.get(asset.baseAssetId) : null,
         imageOptions,
-        generationJobId: resv?.job.id ?? null,
-        reservedCredits: resv ? Number(resv.job.reservedCredits) : 0,
-        status: 'queued',
-        createdAt: new Date().toISOString(),
-        startedAt: null,
-        completedAt: null,
-        result: null,
-        error: null,
       }
-    })
+      jobs.push(job)
+    }
     for (const job of jobs) {
       assetGenerationJobs.set(job.id, job)
       activeAssetGenerations.set(job.assetId, job.id)
@@ -810,7 +1139,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (ids.length > 100) throw new HttpError(400, 'Select 100 scripts or fewer at a time.')
     const selectedScripts = await Promise.all(ids.map((id) => store.getScript(req.project.id, id)))
     if (selectedScripts.some((script) => !script)) throw new HttpError(404, 'Some selected scripts are unavailable.')
-    const jobs = enqueueAssetExtractions(req.project.id, req.user.id, selectedScripts)
+    const jobs = await enqueueAssetExtractions(req.project.id, req.user.id, selectedScripts, req.get('Idempotency-Key') || null)
     res.status(202).json({ jobs: jobs.map(publicScriptJob) })
   })
 
@@ -1234,14 +1563,30 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) productionJobs.delete(id)
     }
     const job = {
-      id: randomUUID(), projectId: project.id, userId: user.id, scriptId: script.id, scriptName: script.name, stage, panelId,
-      status: 'queued', createdAt: new Date().toISOString(), startedAt: null, completedAt: null, result: null, error: null,
+      id: randomUUID(), projectId: project.id, userId: user.id, scriptId: script.id, scriptName: script.name,
+      taskType: 'production-agent', stage, panelId: panelId ?? null,
+      status: 'queued', totalItems: 1, completedItems: 0, failedItems: 0, itemStates: [],
+      createdAt: new Date().toISOString(), startedAt: null, completedAt: null, result: null, error: null,
     }
     productionJobs.set(job.id, job)
     activeProductionJobs.set(script.id, job)
+    const persisted = store.createOrGetWorkflowJob
+      ? Promise.resolve(store.createOrGetWorkflowJob({
+          id: job.id,
+          projectId: project.id,
+          scriptId: script.id,
+          scriptName: script.name,
+          userId: user.id,
+          taskType: 'production-agent',
+          stage,
+          panelId: panelId ?? null,
+          idempotencyKey: `prod:${script.id}:${stage}:${panelId || ''}:${sha256(context.message || '')}`,
+          totalItems: 1,
+        })).catch((err) => { console.error('Could not persist production job:', err); return null })
+      : Promise.resolve(null)
     setImmediate(async () => {
-      job.status = 'running'
-      job.startedAt = new Date().toISOString()
+      await persisted
+      await persistJobUpdate(job, { status: 'running', startedAt: new Date().toISOString() })
       const stageLabels = {
         director: 'Director manual agent',
         assets: 'Derivative analysis agent',
@@ -1257,8 +1602,14 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           throw new HttpError(409, 'The script changed before the production request started. Try again on the updated script.')
         }
         const result = await work({ ...context, ...access })
-        job.result = { action: result.action, reply: result.reply, storyboardRevisionSaved: result.storyboardRevisionSaved, storyboardShotCount: result.storyboardShotCount, generationJobs: result.generationJobs, videoPromptPanelId: result.videoPromptPanelId }
-        job.status = 'completed'
+        const summary = { action: result.action, reply: result.reply, storyboardRevisionSaved: result.storyboardRevisionSaved, storyboardShotCount: result.storyboardShotCount, generationJobs: result.generationJobs, videoPromptPanelId: result.videoPromptPanelId }
+        await persistJobUpdate(job, {
+          status: 'completed',
+          completedItems: 1,
+          failedItems: 0,
+          result: summary,
+          completedAt: new Date().toISOString(),
+        })
       }
       try {
         if (billing) {
@@ -1270,23 +1621,32 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           await execute()
         }
       } catch (error) {
-        if (error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError || error instanceof VideoWorkspaceError || error instanceof BillingError) job.error = error.message
-        else {
+        const errorMsg = (error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError || error instanceof VideoWorkspaceError || error instanceof BillingError)
+          ? error.message
+          : (panelId ? `The server could not save the video prompt. Request ${job.id}.` : 'The production agent request failed. Try again.')
+        if (!(error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError || error instanceof VideoWorkspaceError || error instanceof BillingError)) {
           console.error('Production agent job failed:', { jobId: job.id, stage, error })
-          job.error = panelId ? `The server could not save the video prompt. Request ${job.id}.` : 'The production agent request failed. Try again.'
         }
-        job.status = 'failed'
+        const errorCode = error instanceof HttpError && error.status === 403 ? 'ACCESS_CHANGED' : 'PRODUCTION_FAILED'
+        await persistJobUpdate(job, {
+          status: 'failed',
+          failedItems: 1,
+          errorCode,
+          error: errorMsg,
+          recoverable: errorCode !== 'ACCESS_CHANGED',
+          completedAt: new Date().toISOString(),
+        })
       } finally {
-        job.completedAt = new Date().toISOString()
+        if (!job.completedAt) job.completedAt = new Date().toISOString()
         activeProductionJobs.delete(script.id)
       }
     })
     return productionJobData(job)
   }
 
-  app.get('/api/projects/:projectId/production-agent/jobs/:jobId', (req, res) => {
-    const job = productionJobs.get(req.params.jobId)
-    if (!job || job.projectId !== req.project.id || job.userId !== req.user.id) throw new HttpError(404, 'Production agent job not found.')
+  app.get('/api/projects/:projectId/production-agent/jobs/:jobId', async (req, res) => {
+    const job = await readDurableJob(req.params.jobId, req.project.id, req.user.id, 'production-agent')
+    if (!job) throw new HttpError(404, 'Production agent job not found.')
     res.json(productionJobData(job))
   })
 
@@ -1430,9 +1790,100 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json(await store.listScriptAssets(req.project.id, script.id))
   })
 
+  app.get(`${scripts}/:scriptId/analysis`, async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const parsed = parseScriptBeats(script.content)
+    const warnings = validateRuntimeAgainstTarget(parsed, req.project.targetDurationMs ?? null)
+    res.json({
+      scriptId: script.id,
+      beatCount: parsed.beats.length,
+      dialogueCount: parsed.dialogue.length,
+      screenTextCount: parsed.screenText.length,
+      totalDurationMs: parsed.totalDurationMs,
+      targetDurationMs: req.project.targetDurationMs ?? null,
+      beats: parsed.beats,
+      dialogue: parsed.dialogue,
+      screenText: parsed.screenText,
+      warnings,
+    })
+  })
+
+  app.get(`${scripts}/:scriptId/revisions`, async (req, res) => {
+    if (!store.listScriptRevisions) return res.json({ revisions: [] })
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    res.json({ revisions: await store.listScriptRevisions(req.project.id, script.id) })
+  })
+
+  app.post(`${scripts}/:scriptId/revisions`, requireEditor, scriptJson, async (req, res) => {
+    if (!store.createScriptRevision) throw new HttpError(501, 'Script revisions are unavailable.')
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const kind = ['original', 'enhanced', 'manual'].includes(req.body?.kind) ? req.body.kind : 'manual'
+    const name = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim().slice(0, 120) : script.name
+    const content = typeof req.body?.content === 'string' ? req.body.content : ''
+    if (!content.trim() || content.length > maxScriptContent || content.includes('\0')) {
+      throw new HttpError(400, 'Enter valid script content up to 200,000 characters.')
+    }
+    const existing = await store.listScriptRevisions(req.project.id, script.id)
+    const parentId = typeof req.body?.parentRevisionId === 'string'
+      ? req.body.parentRevisionId
+      : (existing[0]?.id ?? null)
+    const parent = existing.find((r) => r.id === parentId) ?? null
+    const parsed = parseScriptBeats(content)
+    const diff = diffScriptRevisions(parent ? parent.content : script.content, content)
+    const revision = await store.createScriptRevision(req.project.id, script.id, req.user.id, {
+      kind,
+      name,
+      content,
+      parentRevisionId: parent?.id ?? null,
+      parsedSummary: {
+        beatCount: parsed.beats.length,
+        dialogueCount: parsed.dialogue.length,
+        screenTextCount: parsed.screenText.length,
+        totalDurationMs: parsed.totalDurationMs,
+        warningCount: parsed.warnings.length,
+      },
+    })
+    res.status(201).json({ revision, diff })
+  })
+
+  app.post(`${scripts}/:scriptId/revisions/:revisionId/lock`, requireEditor, async (req, res) => {
+    if (!store.lockScriptRevision) throw new HttpError(501, 'Script revisions are unavailable.')
+    const locked = await store.lockScriptRevision(req.project.id, req.params.scriptId, req.params.revisionId)
+    if (!locked) throw new HttpError(404, 'Script revision not found.')
+    res.json({ revision: locked })
+  })
+
+  app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/snapshot', async (req, res) => {
+    const script = await store.getScript(req.project.id, req.params.scriptId)
+    if (!script) throw new HttpError(404, 'Script not found.')
+    const [assets, variants, plan, storyboardTable, storyboard, takes, activeJobs] = await Promise.all([
+      store.listScriptAssets(req.project.id, script.id),
+      store.listProductionVariants(req.project.id, script.id),
+      store.getCreativePlan(req.project.id, script.id),
+      store.getStoryboardTable(req.project.id, script.id),
+      store.getStoryboard(req.project.id, script.id),
+      store.listVideoTakes(req.project.id, script.id),
+      store.listWorkflowJobs ? store.listWorkflowJobs(req.project.id, req.user.id, { scriptId: script.id, activeOnly: true }) : [],
+    ])
+    res.json(buildProductionSnapshot({
+      project: req.project,
+      script,
+      assets,
+      variants,
+      plan,
+      storyboardTable,
+      storyboard,
+      takes,
+      activeJobs,
+    }))
+  })
+
   app.get(`${scripts}/extractions/:jobId`, async (req, res) => {
-    const job = extractionJobs.get(req.params.jobId)
-    if (!job || job.projectId !== req.project.id || job.userId !== req.user.id) {
+    const job = await readDurableJob(req.params.jobId, req.project.id, req.user.id, 'script-extraction')
+    if (!job) {
       throw new HttpError(404, 'Asset extraction job not found.')
     }
     res.json(publicScriptJob(job))
@@ -1448,7 +1899,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.post(`${scripts}/:scriptId/extract-assets`, requireEditor, async (req, res) => {
     const script = await store.getScript(req.project.id, req.params.scriptId)
     if (!script) throw new HttpError(404, 'Script not found.')
-    const [job] = enqueueAssetExtractions(req.project.id, req.user.id, [script])
+    const [job] = await enqueueAssetExtractions(req.project.id, req.user.id, [script], req.get('Idempotency-Key') || null)
     res.status(202).json({ job: publicScriptJob(job) })
   })
 
@@ -1527,8 +1978,8 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.get(`${assets}/generations/:jobId`, async (req, res) => {
-    const job = assetGenerationJobs.get(req.params.jobId)
-    if (!job || job.projectId !== req.project.id || job.userId !== req.user.id) {
+    const job = await readDurableJob(req.params.jobId, req.project.id, req.user.id, 'asset-generation')
+    if (!job) {
       throw new HttpError(404, 'Asset generation job not found.')
     }
     res.json(publicAssetGenerationJob(job))
@@ -1654,8 +2105,15 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         ...(error.details ? { details: error.details } : {}),
       })
     }
+    if (error instanceof OutputContractError) {
+      return res.status(error.status).json({
+        error: error.message,
+        code: error.code,
+        ...(error.fields ? { fields: error.fields } : {}),
+      })
+    }
     if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError || error instanceof ProductionAgentError || error instanceof VideoWorkspaceError) {
-      return res.status(error.status).json({ error: error.message })
+      return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.fields ? { fields: error.fields } : {}) })
     }
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' })
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request body is too large.' })

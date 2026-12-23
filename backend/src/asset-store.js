@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { computeExtractionDiff } from './asset-canonical.js'
 import { getAssetImageViews } from './asset-image-views.js'
 
 export const imageAssetSchema = `
@@ -256,26 +257,29 @@ export function createAssetStore(db) {
       }
     },
     createMissingAssets(projectId, createdBy, scriptId, drafts) {
-      const known = new Map(list.all(projectId).map((asset) => [assetKey(asset), asset]))
+      const existingAssets = list.all(projectId)
+      const diff = computeExtractionDiff(existingAssets, drafts)
       let created = 0
       let updated = 0
-      for (const draft of drafts) {
-        const key = assetKey(draft)
-        if (known.has(key)) {
-          const existing = known.get(key)
-          if (draft.type === 'character' && hasLegacyCharacterDescription(existing.description) && existing.description !== draft.description) {
-            updateDescription.run(draft.description, new Date().toISOString(), projectId, existing.id)
-            known.set(key, { ...existing, description: draft.description })
-            updated += 1
-          }
-          link.run(scriptId, existing.id, new Date().toISOString())
-          continue
-        }
-        const { asset } = saveAssetForScript(projectId, createdBy, scriptId, draft)
-        known.set(assetKey(asset), asset)
+      for (const item of diff.toUpdate) {
+        updateDescription.run(item.draft.description, new Date().toISOString(), projectId, item.existingId)
+        link.run(scriptId, item.existingId, new Date().toISOString())
+        updated += 1
+      }
+      for (const item of diff.toReuse) {
+        link.run(scriptId, item.existingId, new Date().toISOString())
+      }
+      for (const draft of diff.toCreate) {
+        saveAssetForScript(projectId, createdBy, scriptId, draft)
         created += 1
       }
-      return { created, updated, skipped: drafts.length - created - updated }
+      return {
+        created,
+        updated,
+        skipped: diff.toReuse.length + diff.duplicatesMerged.length,
+        duplicatesMerged: diff.duplicatesMerged.length,
+        ambiguousCandidates: diff.ambiguousCandidates,
+      }
     },
     updateAsset(projectId, assetId, { name, description, prompt, type }) {
       return update.get(name, description, prompt, type, new Date().toISOString(), projectId, assetId)

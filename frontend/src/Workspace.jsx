@@ -10,6 +10,7 @@ import { projectPages } from './ProjectSections'
 import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
 import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
+import { ProjectStudioPanels } from './ProjectStudioPanels'
 
 const formats = ['Feature film', 'Short film', 'Series', 'Documentary', 'Other']
 const projectTypes = { independent: 'Independent', 'video-production': 'Video production', complete: 'Complete' }
@@ -129,6 +130,7 @@ function ProjectForm({ initialType = 'video-production', lockType = false, simpl
   const defaultVideoModelId = videoOptionsResource.data?.defaultModel ?? videoModels[0]?.id ?? 'seedance-2.0'
   const [baseImageModel, setBaseImageModel] = useState(project?.baseImageModel || defaultImageModelId)
   const [baseVideoModel, setBaseVideoModel] = useState(project?.baseVideoModel || defaultVideoModelId)
+  const [videoAspectRatio, setVideoAspectRatio] = useState(project?.videoAspectRatio || '')
   const [visualHandbookId, setVisualHandbookId] = useState(project?.visualHandbookId || 'us-drama')
   const [visualHandbook, setVisualHandbook] = useState(project?.visualHandbook || '')
   const [customVisualOpen, setCustomVisualOpen] = useState(Boolean(project?.visualHandbook) || project?.visualHandbookId === 'custom')
@@ -154,7 +156,7 @@ function ProjectForm({ initialType = 'video-production', lockType = false, simpl
     onSubmit({
       ...values,
       baseImageModel,
-      ...(project ? {} : { baseVideoModel }),
+      ...(project ? {} : { baseVideoModel, videoAspectRatio }),
       visualHandbookId,
       visualHandbook: customVisualOpen || visualHandbookId === 'custom' ? visualHandbook : '',
       directorsHandbookId,
@@ -207,6 +209,18 @@ function ProjectForm({ initialType = 'video-production', lockType = false, simpl
           </label>
         )}
       </div>
+      {!project && (
+        <div className="field-pair">
+          <label>Video aspect ratio
+            <select required value={videoAspectRatio} onChange={(event) => setVideoAspectRatio(event.target.value)}>
+              <option value="" disabled>Choose aspect ratio</option>
+              <option value="16:9">16:9 (Landscape)</option>
+              <option value="9:16">9:16 (Portrait)</option>
+              <option value="1:1">1:1 (Square)</option>
+            </select>
+          </label>
+        </div>
+      )}
       <div className="field-pair">
         <label>Visual Handbook
           <select value={visualHandbookId} onChange={(event) => {
@@ -510,6 +524,108 @@ function ProjectView({ projectId }) {
   )
 }
 
+function OutputSettingsDialog({ user, project, videoModels, close, onSaved }) {
+  const initialModel = project.baseVideoModel || videoModels[0]?.id || 'seedance-2.0'
+  const [aspectRatio, setAspectRatio] = useState(project.videoAspectRatio || '16:9')
+  const [videoModelId, setVideoModelId] = useState(initialModel)
+  const [resolution, setResolution] = useState(project.outputResolution || '')
+  const [targetDurationSeconds, setTargetDurationSeconds] = useState(project.targetDurationMs ? String(Math.round(project.targetDurationMs / 1000)) : '')
+  const [language, setLanguage] = useState(project.outputLanguage || '')
+  const [audioMode, setAudioMode] = useState(project.outputAudioMode || 'generated')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const selectedModel = videoModels.find((m) => m.id === videoModelId)
+  const allowedResolutions = selectedModel?.resolutions ?? ['480p', '720p', '1080p']
+
+  async function submit(event) {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    try {
+      const result = await api(user, `/projects/${encodeURIComponent(project.id)}/output-settings`, {
+        method: 'PATCH',
+        body: {
+          revision: project.outputRevision || 1,
+          aspectRatio,
+          videoModelId,
+          resolution: resolution || null,
+          targetDurationSeconds: targetDurationSeconds.trim() ? Number(targetDurationSeconds) : null,
+          language: language.trim() || null,
+          audioMode: selectedModel?.audioRequired ? 'generated' : audioMode,
+        },
+      })
+      onSaved(result)
+      if (result.impact?.recompilationRecommended) {
+        toast.info('Output settings updated', { description: 'Review panels and quotes before rendering. Previous takes are retained.' })
+      } else {
+        toast.success('Output settings saved')
+      }
+    } catch (err) {
+      setError(err.message)
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal title="Output settings" close={close} busy={saving}>
+      <form className="project-form" onSubmit={submit}>
+        {project.outputNeedsReview && (
+          <p className="form-error" role="status">Confirm the aspect ratio and render settings before starting new video renders.</p>
+        )}
+        <div className="field-pair">
+          <label>Aspect ratio
+            <select required value={aspectRatio} onChange={(e) => setAspectRatio(e.target.value)}>
+              <option value="16:9">16:9 (Landscape)</option>
+              <option value="9:16">9:16 (Portrait)</option>
+              <option value="1:1">1:1 (Square)</option>
+            </select>
+          </label>
+          <label>Video model
+            <select value={videoModelId} onChange={(e) => {
+              const nextId = e.target.value
+              setVideoModelId(nextId)
+              const nextModel = videoModels.find((m) => m.id === nextId)
+              if (nextModel && resolution && !nextModel.resolutions.includes(resolution)) setResolution('')
+              if (nextModel?.audioRequired) setAudioMode('generated')
+            }}>
+              {videoModels.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="field-pair">
+          <label>Default resolution
+            <select value={resolution} onChange={(e) => setResolution(e.target.value)}>
+              <option value="">Auto (model default)</option>
+              {allowedResolutions.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+          <label>Target runtime (seconds) <span className="optional">(optional)</span>
+            <input type="number" min={1} max={3600} step={1} value={targetDurationSeconds} onChange={(e) => setTargetDurationSeconds(e.target.value)} placeholder="e.g. 90" />
+          </label>
+        </div>
+        <div className="field-pair">
+          <label>Language <span className="optional">(optional)</span>
+            <input maxLength={64} value={language} onChange={(e) => setLanguage(e.target.value)} placeholder="e.g. English" />
+          </label>
+          <label>Audio mode
+            <select value={selectedModel?.audioRequired ? 'generated' : audioMode} disabled={Boolean(selectedModel?.audioRequired)} onChange={(e) => setAudioMode(e.target.value)}>
+              <option value="generated">Generated audio</option>
+              <option value="silent">Silent</option>
+            </select>
+          </label>
+        </div>
+        <p className="handbook-hint">Changing aspect ratio, model, or resolution marks downstream groups and quotes for review while retaining all previous takes.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="form-actions">
+          <button className="button button-outline" type="button" disabled={saving} onClick={close}>Cancel</button>
+          <button className="button button-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save output settings'}</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export function ProjectOverview() {
   const { user, profile, project, setProject } = useOutletContext()
   const isIndependent = project.type === 'independent'
@@ -518,6 +634,7 @@ export function ProjectOverview() {
   const imageOptionsResource = useResource(user, isIndependent ? null : '/image-options')
   const videoOptionsResource = useResource(user, isIndependent ? null : '/video-options')
   const [editing, setEditing] = useState(false)
+  const [editingOutput, setEditingOutput] = useState(false)
 
   const visualLabel = handbooks.data?.visualHandbooks?.find((item) => item.id === project.visualHandbookId)?.name ?? project.visualHandbookId ?? 'US Drama'
   const directorLabel = handbooks.data?.directorsHandbooks?.find((item) => item.id === project.directorsHandbookId)?.name ?? project.directorsHandbookId ?? 'Classical Drama'
@@ -569,7 +686,14 @@ export function ProjectOverview() {
             <section className="po-card" aria-labelledby="po-config-heading">
               <header className="po-card-head">
                 <h2 id="po-config-heading">{isIndependent ? 'Project details' : 'Configuration'}</h2>
-                <span className="po-updated">Updated {date.format(new Date(project.updatedAt))}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {!isIndependent && project.canEdit && (
+                    <button className="vw-pill-btn" type="button" onClick={() => setEditingOutput(true)}>
+                      {project.outputNeedsReview ? 'Review output settings' : 'Output settings'}
+                    </button>
+                  )}
+                  <span className="po-updated">Updated {date.format(new Date(project.updatedAt))}</span>
+                </div>
               </header>
               {isIndependent ? (
                 <dl className="po-facts">
@@ -578,16 +702,27 @@ export function ProjectOverview() {
                   <div><dt>Last updated</dt><dd>{date.format(new Date(project.updatedAt))}</dd></div>
                 </dl>
               ) : (
-                <dl className="po-facts">
-                  <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
-                  <div><dt>Video aspect ratio</dt><dd><span className="po-value-pill">{project.videoAspectRatio}</span></dd></div>
-                  <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
-                  <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
-                  <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
-                  <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
-                </dl>
+                <>
+                  {project.outputNeedsReview && (
+                    <p className="form-error" role="status" style={{ marginBottom: 10 }}>
+                      Output settings need review — confirm aspect ratio and resolution before rendering new video takes.
+                    </p>
+                  )}
+                  <dl className="po-facts">
+                    <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
+                    <div><dt>Video aspect ratio</dt><dd><span className="po-value-pill">{project.videoAspectRatio}</span></dd></div>
+                    <div><dt>Default resolution</dt><dd>{project.outputResolution || 'Auto'}</dd></div>
+                    <div><dt>Target runtime</dt><dd>{project.targetDurationMs ? `${Math.round(project.targetDurationMs / 1000)}s` : 'Not set'}</dd></div>
+                    <div><dt>Language / Audio</dt><dd>{project.outputLanguage || 'Auto'} · {project.outputAudioMode === 'silent' ? 'Silent' : 'Generated audio'}</dd></div>
+                    <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
+                    <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
+                    <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
+                    <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
+                  </dl>
+                </>
               )}
             </section>
+            {!isIndependent && <ProjectStudioPanels user={user} project={project} />}
           </div>
 
           {showSharing && <Sharing user={user} project={project} />}
@@ -602,6 +737,15 @@ export function ProjectOverview() {
           project={project}
           close={() => setEditing(false)}
           save={save}
+        />
+      )}
+      {editingOutput && (
+        <OutputSettingsDialog
+          user={user}
+          project={project}
+          videoModels={videoOptionsResource.data?.models ?? [{ id: project.baseVideoModel || 'seedance-2.0', name: videoModelLabel, resolutions: ['480p', '720p', '1080p'] }]}
+          close={() => setEditingOutput(false)}
+          onSaved={({ project: updated }) => { setProject(updated); setEditingOutput(false) }}
         />
       )}
     </section>

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { computeExtractionDiff } from '../asset-canonical.js'
 import { getAssetImageViews } from '../asset-image-views.js'
 import { canAccessProjectType, canEditProject, workspaceRoles } from '../project-access.js'
 
@@ -126,28 +127,30 @@ export function createPostgresAssetStore(pool) {
       if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) return { status:'access-changed' }
       const script = await one(client, 'SELECT name,content FROM project_scripts WHERE project_id=$1 AND id=$2 FOR UPDATE', [projectId,source.id])
       if (!script || script.name !== source.name || script.content !== source.content) return { status:'script-changed' }
-      const known = new Map((await list(client, projectId)).map((asset) => [key(asset),asset]))
+      const diff = computeExtractionDiff(await list(client, projectId), drafts)
       let created = 0
       let updated = 0
-      for (const draft of drafts) {
-        const assetKey = key(draft)
-        const existing = known.get(assetKey)
-        if (existing) {
-          const legacy = /\b(?:seated|sitting|sat|standing|reaching|holding|working|operating|reacting|secured|restrained|strapped|turning|walking|running|emerging|positioned|located)\b|\b(?:private jet|captain seat|cockpit|aircraft cabin|runway|security booth|doorway|seatbelt|harness)\b/i
-          if (draft.type === 'character' && legacy.test(existing.description) && existing.description !== draft.description) {
-            await client.query('UPDATE project_assets SET description=$3,updated_at=$4 WHERE project_id=$1 AND id=$2', [projectId,existing.id,draft.description,new Date().toISOString()])
-            known.set(assetKey, { ...existing, description:draft.description })
-            updated++
-          }
-          await client.query('INSERT INTO project_script_assets(script_id,asset_id,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [source.id,existing.id,new Date().toISOString()])
-        } else {
-          const asset = await create(client,projectId,userId,draft)
-          await client.query('INSERT INTO project_script_assets(script_id,asset_id,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [source.id,asset.id,new Date().toISOString()])
-          known.set(assetKey,asset)
-          created++
-        }
+      for (const item of diff.toUpdate) {
+        await client.query('UPDATE project_assets SET description=$3,updated_at=$4 WHERE project_id=$1 AND id=$2', [projectId, item.existingId, item.draft.description, new Date().toISOString()])
+        await client.query('INSERT INTO project_script_assets(script_id,asset_id,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [source.id, item.existingId, new Date().toISOString()])
+        updated++
       }
-      return { status:'saved', created, updated, skipped:drafts.length-created-updated }
+      for (const item of diff.toReuse) {
+        await client.query('INSERT INTO project_script_assets(script_id,asset_id,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [source.id, item.existingId, new Date().toISOString()])
+      }
+      for (const draft of diff.toCreate) {
+        const asset = await create(client, projectId, userId, draft)
+        await client.query('INSERT INTO project_script_assets(script_id,asset_id,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [source.id, asset.id, new Date().toISOString()])
+        created++
+      }
+      return {
+        status: 'saved',
+        created,
+        updated,
+        skipped: diff.toReuse.length + diff.duplicatesMerged.length,
+        duplicatesMerged: diff.duplicatesMerged.length,
+        ambiguousCandidates: diff.ambiguousCandidates,
+      }
     }),
     listProductionVariants: async (projectId, scriptId) => {
       const result = await pool.query(`SELECT ${linkedFields} FROM production_script_variants v JOIN project_assets a ON a.id=v.variant_id

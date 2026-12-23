@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
 
@@ -95,9 +95,30 @@ export function getGeneratingAssetIds(userId, projectId, kind = 'image') {
 
 export function AssetExtractionMonitor() {
   const { user } = useAuth()
+  const location = useLocation()
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
   useEffect(() => { navigateRef.current = navigate }, [navigate])
+
+  // Recover active server jobs when opening/refreshing a project view.
+  useEffect(() => {
+    if (!user?.uid) return undefined
+    const projectId = new URLSearchParams(location.search).get('projectId')
+    if (!projectId) return undefined
+    let cancelled = false
+    api(user, `/projects/${encodeURIComponent(projectId)}/jobs?active=1`)
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.jobs) || !res.jobs.length) return
+        const existing = new Set(readJobs().map(({ jobId }) => jobId))
+        const missing = res.jobs.filter((job) => !existing.has(job.id))
+        for (const taskType of ['script-extraction', 'production-agent', 'asset-generation']) {
+          const group = missing.filter((job) => job.taskType === taskType)
+          if (group.length) trackJobs(user.uid, projectId, group, taskType)
+        }
+      })
+      .catch(() => { /* Project access or offline errors handled by the active page. */ })
+    return () => { cancelled = true }
+  }, [user, location.pathname, location.search])
 
   useEffect(() => {
     if (!user?.uid) return undefined
@@ -169,7 +190,7 @@ export function AssetExtractionMonitor() {
           }
           if (job.taskType === 'video-take') return
           if (job.taskType === 'production-agent') finishProductionJob(job, current)
-          else if (current.status === 'completed') {
+          else if (current.status === 'completed' || current.status === 'succeeded') {
             if (job.taskType === 'asset-generation') {
               toast.success(job.kind === 'prompt' ? `Prompt generated for ${job.assetName}` : `Image generated for ${job.assetName}`)
               window.dispatchEvent(new CustomEvent(assetGenerationCompleteEvent, {

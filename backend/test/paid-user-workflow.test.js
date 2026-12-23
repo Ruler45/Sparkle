@@ -232,7 +232,7 @@ test('Postgres asset and planning stores authorize paying standard project owner
   const paidExtract = await paidAssetStore.saveExtractedAssets('p1', 'u1', { id: 's1', name: 'Ep 1', content: 'Script body' }, [
     { name: 'Mara', type: 'character', description: 'A mechanic.', prompt: '' },
   ])
-  assert.deepEqual(paidExtract, { status: 'saved', created: 1, updated: 0, skipped: 0 })
+  assert.deepEqual(paidExtract, { status: 'saved', created: 1, updated: 0, skipped: 0, duplicatesMerged: 0, ambiguousCandidates: [] })
 
   // Starter standard owner (₹99) is blocked on video-production in Postgres asset extraction
   const starterAssetMock = makeMockPool({ userRole: 'user', projectType: 'video-production', ownerId: 'u1', highestPricePaise: 9900 })
@@ -262,7 +262,7 @@ test('SQLite store blocks unpaid standard user on video-production while allowin
     assert.deepEqual(store.saveExtractedAssets(project.id, 'u1', script, []), { status: 'access-changed' })
     assert.deepEqual(
       store.saveExtractedAssets(project.id, 'u1', script, [{ name: 'Mara', type: 'character', description: 'Mechanic.', prompt: '' }], { activePlan: { pricePaise: 49900 } }),
-      { status: 'saved', created: 1, updated: 0, skipped: 0 },
+      { status: 'saved', created: 1, updated: 0, skipped: 0, duplicatesMerged: 0, ambiguousCandidates: [] },
     )
     assert.deepEqual(store.buildStoryboard(project.id, 'u1', script.id, 1, 'Build'), { status: 'access-changed' })
     assert.deepEqual(store.buildStoryboard(project.id, 'u1', script.id, 1, 'Build', { activePlan: { pricePaise: 49900 } }), { status: 'missing-table' })

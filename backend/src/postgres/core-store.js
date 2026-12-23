@@ -7,6 +7,13 @@ const projectFields = `p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
   p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel",
   p.base_image_model AS "baseImageModel",
   p.video_aspect_ratio AS "videoAspectRatio",
+  p.output_resolution AS "outputResolution",
+  p.target_duration_ms AS "targetDurationMs",
+  p.output_language AS "outputLanguage",
+  p.output_audio_mode AS "outputAudioMode",
+  p.output_revision AS "outputRevision",
+  p.output_needs_review AS "outputNeedsReview",
+  p.output_updated_by AS "outputUpdatedBy",
   p.visual_handbook_id AS "visualHandbookId", p.visual_handbook AS "visualHandbook",
   p.directors_handbook_id AS "directorsHandbookId", p.directors_handbook AS "directorsHandbook",
   p.created_at AS "createdAt", p.updated_at AS "updatedAt"`
@@ -46,11 +53,38 @@ export function createPostgresCoreStore(pool) {
       WHERE p.owner_id = $1 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1)
       ORDER BY p.updated_at DESC, p.id`, [userId])).rows,
     getProject: (id, userId) => one(`SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id WHERE ${projectAccess}`, [id, userId]),
-    async createProject(userId, { title, description, format, status, type = 'video-production', baseVideoModel: model = baseVideoModel.id, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
+    async createProject(userId, {
+      title, description, format, status, type = 'video-production',
+      baseVideoModel: model = baseVideoModel.id, baseImageModel = defaultImageModel.id,
+      videoAspectRatio = '9:16', outputResolution = null, targetDurationMs = null,
+      outputLanguage = null, outputAudioMode = null, outputNeedsReview = false,
+      visualHandbookId = defaultVisualHandbookId, visualHandbook = '',
+      directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '',
+    }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      await pool.query(`INSERT INTO projects (id, owner_id, title, description, format, status, base_video_model, base_image_model, visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook, created_at, updated_at, type)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14)`, [id, userId, title, description, format, status, model, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, type])
+      await pool.query(`INSERT INTO projects (
+        id, owner_id, title, description, format, status, base_video_model, base_image_model,
+        video_aspect_ratio, output_resolution, target_duration_ms, output_language, output_audio_mode,
+        output_revision, output_needs_review, output_updated_by,
+        visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook,
+        created_at, updated_at, type
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,1,$14,$2,$15,$16,$17,$18,$19,$19,$20)`, [
+        id, userId, title, description, format, status, model, baseImageModel,
+        videoAspectRatio, outputResolution, targetDurationMs, outputLanguage, outputAudioMode,
+        Boolean(outputNeedsReview), visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, type,
+      ])
+      return this.getProject(id, userId)
+    },
+    async updateProjectOutputSettings(id, userId, expectedRevision, { videoAspectRatio, baseVideoModel: model, outputResolution = null, targetDurationMs = null, outputLanguage = null, outputAudioMode = null }) {
+      const res = await pool.query(`UPDATE projects SET
+        video_aspect_ratio=$2, base_video_model=$3, output_resolution=$4,
+        target_duration_ms=$5, output_language=$6, output_audio_mode=$7,
+        output_revision=output_revision+1, output_needs_review=false,
+        output_updated_by=$8, updated_at=$9
+        WHERE id=$1 AND output_revision=$10`,
+      [id, videoAspectRatio, model, outputResolution, targetDurationMs, outputLanguage, outputAudioMode, userId, new Date().toISOString(), expectedRevision])
+      if (!res.rowCount) return null
       return this.getProject(id, userId)
     },
     async updateProject(id, userId, { title, description, format, status, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {

@@ -1,3 +1,5 @@
+import { resolveAssetLayoutMode } from './asset-canonical.js'
+
 export const assetImageViews = Object.freeze({
   character: Object.freeze([
     {
@@ -18,6 +20,27 @@ export const assetImageViews = Object.freeze({
   ]),
 })
 
-export function getAssetImageViews(type) {
+const singleViewSpec = Object.freeze([
+  {
+    key: 'single-view',
+    label: 'Single front view',
+    direction: 'Render one clean, unsplit front-facing image. Do not divide the frame into panels, quadrants, or a reference sheet.',
+  },
+])
+
+const groupExtrasSpec = Object.freeze([
+  {
+    key: 'group-reference',
+    label: 'Group extras reference',
+    direction: 'Render one cohesive group reference showing varied silhouettes and shared wardrobe/palette cues without individual portrait sheets.',
+  },
+])
+
+export function getAssetImageViews(type, assetOrLayout = null) {
+  const layoutMode = typeof assetOrLayout === 'string'
+    ? assetOrLayout
+    : resolveAssetLayoutMode({ type, ...(assetOrLayout && typeof assetOrLayout === 'object' ? assetOrLayout : {}) })
+  if (layoutMode === 'single-view' && type !== 'scene') return singleViewSpec
+  if (layoutMode === 'group-extras') return groupExtrasSpec
   return assetImageViews[type] ?? []
 }

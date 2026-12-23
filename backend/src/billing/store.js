@@ -596,7 +596,10 @@ export function createPostgresBillingStore(pool) {
       }
 
       if (quoteId) {
-        await client.query(`UPDATE billing_quotes SET used_by_job_id = $2 WHERE id = $1 AND used_by_job_id IS NULL`, [quoteId, jobId])
+        const consumed = await client.query(`UPDATE billing_quotes SET used_by_job_id = $2 WHERE id = $1 AND used_by_job_id IS NULL`, [quoteId, jobId])
+        if (!consumed.rowCount) {
+          throw new BillingError(409, 'This price quote was already used. Refresh the estimate before submitting again.', 'QUOTE_ALREADY_USED')
+        }
       }
 
       return { job, wallet: updatedWallet, duplicate: false }

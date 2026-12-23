@@ -216,6 +216,8 @@ export function createPricingEngine({ billingStore, config }) {
       return {
         duration: Number.isInteger(rawParams.duration) ? rawParams.duration : null,
         resolution: typeof rawParams.resolution === 'string' && rawParams.resolution.trim() ? rawParams.resolution.trim() : null,
+        ...(typeof rawParams.aspectRatio === 'string' && rawParams.aspectRatio.trim() ? { aspectRatio: rawParams.aspectRatio.trim() } : {}),
+        ...(Number.isInteger(rawParams.outputRevision) && rawParams.outputRevision > 0 ? { outputRevision: rawParams.outputRevision } : {}),
         generateAudio: Boolean(rawParams.generateAudio),
         mode,
         referenceImageCount: refImageCount,
@@ -336,10 +338,35 @@ export function createPricingEngine({ billingStore, config }) {
       if (!stored || stored.userId !== userId) {
         throw new BillingError(409, 'The price quote is invalid. Refresh the estimate and try again.', 'QUOTE_INVALID')
       }
+      if (stored.usedByJobId) {
+        throw new BillingError(409, 'This price quote was already used. Refresh the estimate before submitting again.', 'QUOTE_ALREADY_USED')
+      }
       if (Date.parse(stored.expiresAt) < Date.now()) {
         throw new BillingError(409, 'The price quote has expired. Refresh the estimate and try again.', 'QUOTE_EXPIRED')
       }
       const fresh = await quote({ userId, modelId, modelType, parameters, persist: false })
+      if (stored.modelId !== fresh.modelId || (stored.modelType && stored.modelType !== fresh.modelType)) {
+        throw new BillingError(409, 'The price quote does not match the selected model. Refresh the estimate and try again.', 'QUOTE_PARAMETERS_MISMATCH')
+      }
+      const storedParams = stored.parameters && typeof stored.parameters === 'object' ? stored.parameters : {}
+      const mismatches = []
+      if (storedParams.duration !== undefined && fresh.parameters.duration !== undefined && storedParams.duration !== fresh.parameters.duration) mismatches.push('duration')
+      if (storedParams.resolution !== undefined && fresh.parameters.resolution !== undefined && storedParams.resolution !== fresh.parameters.resolution) mismatches.push('resolution')
+      if (storedParams.aspectRatio !== undefined && fresh.parameters.aspectRatio !== undefined && storedParams.aspectRatio !== fresh.parameters.aspectRatio) mismatches.push('aspectRatio')
+      if (storedParams.outputRevision !== undefined && fresh.parameters.outputRevision !== undefined && storedParams.outputRevision !== fresh.parameters.outputRevision) mismatches.push('outputRevision')
+      if (storedParams.generateAudio !== undefined && fresh.parameters.generateAudio !== undefined && Boolean(storedParams.generateAudio) !== Boolean(fresh.parameters.generateAudio)) mismatches.push('generateAudio')
+      if (storedParams.mode !== undefined && fresh.parameters.mode !== undefined && storedParams.mode !== fresh.parameters.mode) mismatches.push('mode')
+      if (storedParams.referenceImageCount !== undefined && fresh.parameters.referenceImageCount !== undefined && Number(storedParams.referenceImageCount) !== Number(fresh.parameters.referenceImageCount)) mismatches.push('referenceImageCount')
+      if (storedParams.count !== undefined && fresh.parameters.count !== undefined && Number(storedParams.count) !== Number(fresh.parameters.count)) mismatches.push('count')
+      if (storedParams.size !== undefined && fresh.parameters.size !== undefined && storedParams.size !== fresh.parameters.size) mismatches.push('size')
+      if (mismatches.length) {
+        throw new BillingError(
+          409,
+          `The price quote no longer matches your settings (${mismatches.join(', ')}). Refresh the estimate before rendering.`,
+          'QUOTE_PARAMETERS_MISMATCH',
+          { fields: mismatches },
+        )
+      }
       if (stored.pricingVersion !== fresh.pricingVersion) {
         throw new BillingError(409, 'Pricing has been updated since this quote was issued. Review the new credit estimate and try again.', 'PRICING_VERSION_CHANGED')
       }

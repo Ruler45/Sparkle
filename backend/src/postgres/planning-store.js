@@ -55,6 +55,90 @@ export function createPostgresPlanningStore(pool) {
     getCreativePlan: (projectId, scriptId) => getPlan(pool, projectId, scriptId),
     listCreativeDecisions: async (projectId, scriptId) => (await pool.query(`SELECT plan_revision AS revision, decisions
       FROM creative_plan_decisions WHERE project_id=$1 AND script_id=$2 ORDER BY plan_revision`, [projectId, scriptId])).rows,
+    listScriptRevisions: async (projectId, scriptId) => (await pool.query(`
+      SELECT id, project_id AS "projectId", script_id AS "scriptId", revision_number AS "revisionNumber",
+        parent_revision_id AS "parentRevisionId", kind, name, content, parsed_summary AS "parsedSummary",
+        locked, created_by AS "createdBy", created_at AS "createdAt"
+      FROM script_revisions WHERE project_id=$1 AND script_id=$2 ORDER BY revision_number DESC
+    `, [projectId, scriptId])).rows,
+    createScriptRevision: (projectId, scriptId, userId, { kind = 'manual', name, content, parentRevisionId = null, parsedSummary = {} }) => transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 3))', [scriptId])
+      const { n } = await one(client, 'SELECT COALESCE(MAX(revision_number), 0) + 1 AS n FROM script_revisions WHERE script_id=$1', [scriptId])
+      return one(client, `
+        INSERT INTO script_revisions (id, project_id, script_id, revision_number, parent_revision_id, kind, name, content, parsed_summary, locked, created_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,false,$10)
+        RETURNING id, project_id AS "projectId", script_id AS "scriptId", revision_number AS "revisionNumber",
+          parent_revision_id AS "parentRevisionId", kind, name, content, parsed_summary AS "parsedSummary",
+          locked, created_by AS "createdBy", created_at AS "createdAt"
+      `, [randomUUID(), projectId, scriptId, n, parentRevisionId, kind, name, content, JSON.stringify(parsedSummary), userId])
+    }),
+    lockScriptRevision: (projectId, scriptId, revisionId) => one(pool, `
+      UPDATE script_revisions SET locked=true WHERE project_id=$1 AND script_id=$2 AND id=$3
+      RETURNING id, project_id AS "projectId", script_id AS "scriptId", revision_number AS "revisionNumber",
+        parent_revision_id AS "parentRevisionId", kind, name, content, parsed_summary AS "parsedSummary",
+        locked, created_by AS "createdBy", created_at AS "createdAt"
+    `, [projectId, scriptId, revisionId]),
+    getEpisodeEdit: (projectId, scriptId) => one(pool, `
+      SELECT id, project_id AS "projectId", script_id AS "scriptId", revision, fps,
+        clips_json AS clips, overlays_json AS overlays, audio_settings AS "audioSettings",
+        output_revision AS "outputRevision", updated_by AS "updatedBy", updated_at AS "updatedAt"
+      FROM episode_edit_revisions WHERE project_id=$1 AND script_id=$2
+    `, [projectId, scriptId]),
+    saveEpisodeEdit: async (projectId, scriptId, userId, expectedRevision, { fps = 24, clips = [], overlays = [], audioSettings = {}, outputRevision = 1 }) => {
+      const res = !expectedRevision
+        ? await pool.query(`
+          INSERT INTO episode_edit_revisions (id, project_id, script_id, revision, fps, clips_json, overlays_json, audio_settings, output_revision, updated_by)
+          VALUES ($1,$2,$3,1,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9)
+          ON CONFLICT (project_id, script_id) DO NOTHING
+        `, [randomUUID(), projectId, scriptId, fps, JSON.stringify(clips), JSON.stringify(overlays), JSON.stringify(audioSettings), outputRevision, userId])
+        : await pool.query(`
+          UPDATE episode_edit_revisions SET revision=revision+1, fps=$3, clips_json=$4::jsonb, overlays_json=$5::jsonb,
+            audio_settings=$6::jsonb, output_revision=$7, updated_by=$8, updated_at=now()
+          WHERE project_id=$1 AND script_id=$2 AND revision=$9
+        `, [projectId, scriptId, fps, JSON.stringify(clips), JSON.stringify(overlays), JSON.stringify(audioSettings), outputRevision, userId, expectedRevision])
+      if (!res.rowCount) return null
+      return one(pool, `
+        SELECT id, project_id AS "projectId", script_id AS "scriptId", revision, fps,
+          clips_json AS clips, overlays_json AS overlays, audio_settings AS "audioSettings",
+          output_revision AS "outputRevision", updated_by AS "updatedBy", updated_at AS "updatedAt"
+        FROM episode_edit_revisions WHERE project_id=$1 AND script_id=$2
+      `, [projectId, scriptId])
+    },
+    listBibleEntries: async (projectId) => (await pool.query(`
+      SELECT id, project_id AS "projectId", category, entry_key AS "key", scope, episode_id AS "episodeId",
+        version, title, content, created_by AS "createdBy", created_at AS "createdAt"
+      FROM continuity_bible_entries WHERE project_id=$1 ORDER BY category, entry_key, version DESC
+    `, [projectId])).rows,
+    createBibleEntry: (projectId, userId, { category, key, scope = 'show', episodeId = null, title, content }) => transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 4))', [`${projectId}:${category}:${key}:${scope}:${episodeId || ''}`])
+      const { v } = await one(client, `
+        SELECT COALESCE(MAX(version), 0) + 1 AS v FROM continuity_bible_entries
+        WHERE project_id=$1 AND category=$2 AND entry_key=$3 AND scope=$4 AND COALESCE(episode_id,'')=COALESCE($5,'')
+      `, [projectId, category, key, scope, episodeId])
+      return one(client, `
+        INSERT INTO continuity_bible_entries (id, project_id, category, entry_key, scope, episode_id, version, title, content, created_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        RETURNING id, project_id AS "projectId", category, entry_key AS "key", scope, episode_id AS "episodeId",
+          version, title, content, created_by AS "createdBy", created_at AS "createdAt"
+      `, [randomUUID(), projectId, category, key, scope, episodeId, v, title, content, userId])
+    }),
+    listReviewApprovals: async (projectId) => (await pool.query(`
+      SELECT id, project_id AS "projectId", script_id AS "scriptId", stage, status, comment,
+        requested_by AS "requestedBy", decided_by AS "decidedBy", created_at AS "createdAt", updated_at AS "updatedAt"
+      FROM review_approvals WHERE project_id=$1 ORDER BY created_at DESC
+    `, [projectId])).rows,
+    createReviewApproval: (projectId, userId, { scriptId = null, stage, comment = '' }) => one(pool, `
+      INSERT INTO review_approvals (id, project_id, script_id, stage, status, comment, requested_by)
+      VALUES ($1,$2,$3,$4,'pending',$5,$6)
+      RETURNING id, project_id AS "projectId", script_id AS "scriptId", stage, status, comment,
+        requested_by AS "requestedBy", decided_by AS "decidedBy", created_at AS "createdAt", updated_at AS "updatedAt"
+    `, [randomUUID(), projectId, scriptId, stage, comment, userId]),
+    decideReviewApproval: (projectId, reviewId, userId, { status, comment }) => one(pool, `
+      UPDATE review_approvals SET status=$3, comment=COALESCE($4, comment), decided_by=$5, updated_at=now()
+      WHERE project_id=$1 AND id=$2
+      RETURNING id, project_id AS "projectId", script_id AS "scriptId", stage, status, comment,
+        requested_by AS "requestedBy", decided_by AS "decidedBy", created_at AS "createdAt", updated_at AS "updatedAt"
+    `, [projectId, reviewId, status, comment ?? null, userId]),
     saveCreativePlan: (projectId, scriptId, content, audit, scriptUpdatedAt, revision, decisions = '') => transaction(async (client) => {
       const now = new Date().toISOString()
       const result = revision == null

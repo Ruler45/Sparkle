@@ -39,7 +39,7 @@ const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_as
   removed_asset_ids AS "removedAssetIds", prompt_signature AS "promptSignature", render_model AS "renderModel",
   render_duration AS "renderDuration", render_resolution AS resolution, render_audio AS "generateAudio", revision`
 const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
-  video_url AS "videoUrl", progress, error, is_selected AS "isSelected", created_at AS "createdAt",
+  video_url AS "videoUrl", progress, error, is_selected AS "isSelected", output_snapshot AS "outputSnapshot", created_at AS "createdAt",
   COALESCE(json_extract(settings, '$.resolution'), '720p') AS resolution,
   COALESCE(json_extract(settings, '$.aspectRatio'), '9:16') AS "aspectRatio",
   COALESCE(json_extract(settings, '$.generateAudio'), 1) AS "generateAudio"`
@@ -60,7 +60,12 @@ function readPanel(row) {
 }
 
 function readTake(row) {
-  return row ? { ...row, generateAudio: !!row.generateAudio, isSelected: !!row.isSelected } : null
+  if (!row) return null
+  let outputSnapshot = null
+  if (row.outputSnapshot) {
+    try { outputSnapshot = typeof row.outputSnapshot === 'string' ? JSON.parse(row.outputSnapshot) : row.outputSnapshot } catch { outputSnapshot = null }
+  }
+  return { ...row, outputSnapshot, generateAudio: !!row.generateAudio, isSelected: !!row.isSelected }
 }
 
 export function createVideoWorkspaceStore(db) {
@@ -77,8 +82,8 @@ export function createVideoWorkspaceStore(db) {
     ORDER BY created_at DESC, id`)
   const getTake = db.prepare(`SELECT ${takeFields} FROM production_video_takes WHERE project_id = ? AND id = ?`)
   const insertTake = db.prepare(`INSERT INTO production_video_takes
-    (id, project_id, script_id, panel_id, created_by, model, duration, settings, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?) ON CONFLICT DO NOTHING`)
+    (id, project_id, script_id, panel_id, created_by, model, duration, settings, output_snapshot, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?) ON CONFLICT DO NOTHING`)
   const pendingTakes = db.prepare(`SELECT id, model, status, request_id AS "requestId", settings, project_id AS "projectId", created_by AS "userId"
     FROM production_video_takes WHERE status = 'queued' OR (status = 'running' AND updated_at <= ?) ORDER BY updated_at`)
   const claimTake = db.prepare(`UPDATE production_video_takes SET status = 'submitting', updated_at = ?
@@ -124,10 +129,10 @@ export function createVideoWorkspaceStore(db) {
     listIndependentVideoTakes: (projectId) => db.prepare(`SELECT ${takeFields}, json_extract(settings, '$.prompt') AS prompt FROM production_video_takes WHERE project_id = ? AND script_id IS NULL ORDER BY created_at DESC, id`).all(projectId).map(readTake),
     listVideoTakes: (projectId, scriptId) => listTakes.all(projectId, scriptId).map(readTake),
     getVideoTake: (projectId, takeId) => readTake(getTake.get(projectId, takeId)),
-    queueVideoTake({ projectId, scriptId, panelId, userId, modelId, duration, settings }) {
+    queueVideoTake({ projectId, scriptId, panelId, userId, modelId, duration, settings, outputSnapshot = null }) {
       const id = randomUUID()
       const now = new Date().toISOString()
-      return insertTake.run(id, projectId, scriptId, panelId, userId, modelId, duration, JSON.stringify(settings), now, now).changes
+      return insertTake.run(id, projectId, scriptId, panelId, userId, modelId, duration, JSON.stringify(settings), outputSnapshot ? JSON.stringify(outputSnapshot) : null, now, now).changes
         ? readTake(getTake.get(projectId, id)) : null
     },
     pendingVideoTakes: (before) => pendingTakes.all(before),
