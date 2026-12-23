@@ -92,6 +92,15 @@ test('SPK-101: parses all 8 GLITCH beats, exact dialogue, screen text, runtime c
   assert.equal(locked.data.revision.locked, true)
 })
 
+test('Moonseed screenplay preserves the opening range and spoken line', () => {
+  const parsed = parseScriptBeats('**00:00–00:03** Opening\n**NIA (V.O.)**\n> “It’s me.”')
+  assert.equal(parsed.beats[0].durationMs, 3000)
+  assert.deepEqual(parsed.dialogue, [{
+    beatId: 'beat-1', speaker: 'NIA', isVoiceOver: true, text: 'It’s me.', line: 3,
+  }])
+  assert.deepEqual(parsed.beats[0].dialogue, parsed.dialogue)
+})
+
 test('SPK-102: canonical deduplication, layout classification, and single-view override beats 4-panel collage', () => {
   // Exact duplicates within a single extraction batch merge cleanly
   const diff1 = computeExtractionDiff([], [

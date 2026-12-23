@@ -315,6 +315,10 @@ export function BillingPage() {
             <span className="billing-stat-sub">Total credits topped up</span>
           </article>
           <article className="billing-stat-card">
+            <span className="billing-stat-label">Lifetime gifts</span>
+            <strong className="billing-stat-value">{wallet ? formatCredits(wallet.lifetimeGiftCredits ?? 0) : '—'}</strong>
+          </article>
+          <article className="billing-stat-card">
             <span className="billing-stat-label">Lifetime consumed</span>
             <strong className="billing-stat-value">{wallet ? formatCredits(wallet.lifetimeConsumedCredits) : '—'}</strong>
             <span className="billing-stat-sub">Total completed generations</span>

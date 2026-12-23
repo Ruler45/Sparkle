@@ -3,16 +3,19 @@
  * Preserves exact original source text and explicit timestamps without modifying user scripts.
  */
 
-const timecodeBeatRegex = /^\s*(?:[-*•]\s*)?(\d{1,2}:\d{2}|\d+(?:\.\d+)?)\s*s?\s*[–—-]\s*(\d{1,2}:\d{2}|\d+(?:\.\d+)?)\s*s?\s*[:\-]\s*(.+)$/
+const timestamp = String.raw`(?:\d+:)?\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?`
+const timecodeBeatRegex = new RegExp(
+  String.raw`^\s*(?:[-*•]\s+)?(?:#{1,6}\s+)?(?:\*\*)?\[?(${timestamp})\s*s?\s*(?:--?>|→|[–—-])\s*(${timestamp})\s*s?\]?(?:\*\*)?(?:\s*[:–—-]\s*|\s+|$)(.*)$`,
+)
 const dialogueRegex = /(?:^|[.!?\]]\s+|\s)([A-Z][A-Za-z0-9 '\-]{0,28}(?:\s+V\.O\.)?)\s*:\s*["“]([^"”]+)["”]/g
 const screenTextRegex = /\b(?:UI\s+([^.\n]+)|(?:one-frame\s+)?warning\s+([A-Z0-9][A-Z0-9 .!?:,'\-/]+?)(?=\s*(?:\.|→|->|$))|title\s+([A-Z0-9][A-Z0-9 '&\-]{0,40}))/gi
 
 function toMs(token) {
   const s = String(token).trim()
   if (s.includes(':')) {
-    const [m, sec] = s.split(':').map(Number)
-    if (!Number.isFinite(m) || !Number.isFinite(sec)) return null
-    return Math.round((m * 60 + sec) * 1000)
+    const parts = s.split(':').map(Number)
+    if (parts.slice(1).some((part) => part >= 60)) return null
+    return Math.round(parts.reduce((total, part) => total * 60 + part, 0) * 1000)
   }
   const value = Number(s)
   return Number.isFinite(value) ? Math.round(value * 1000) : null
@@ -66,6 +69,21 @@ export function parseScriptBeats(content = '') {
 
     const activeBeat = beats.length ? beats[beats.length - 1] : null
 
+    const cue = line.replace(/\*\*/g, '').match(/^([A-Z][A-Z0-9 '\-]{0,28}?)(?:\s*\((V\.O\.)\))?:?$/)
+    const nextLine = lines[lineIndex + 1]?.trim()
+    if (cue && nextLine && !/^(?:TITLE(?: CARD)?|ON-SCREEN TEXT|CUT TO|FADE OUT)$/.test(cue[1]) &&
+        !timecodeBeatRegex.test(nextLine) && !/^[A-Z\s]+:?$/.test(nextLine)) {
+      const entry = {
+        beatId: activeBeat?.id ?? null,
+        speaker: cue[1],
+        isVoiceOver: Boolean(cue[2]),
+        text: nextLine.replace(/^>\s*/, '').replace(/^["“](.*)["”]$/, '$1'),
+        line: lineIndex + 2,
+      }
+      dialogue.push(entry)
+      activeBeat?.dialogue.push(entry)
+    }
+
     for (const dm of body.matchAll(dialogueRegex)) {
       const entry = {
         beatId: activeBeat?.id ?? null,
@@ -75,7 +93,7 @@ export function parseScriptBeats(content = '') {
         line: lineIndex + 1,
       }
       dialogue.push(entry)
-      if (activeBeat && match) activeBeat.dialogue.push(entry)
+      if (activeBeat) activeBeat.dialogue.push(entry)
     }
 
     for (const sm of body.matchAll(screenTextRegex)) {
@@ -90,7 +108,7 @@ export function parseScriptBeats(content = '') {
         line: lineIndex + 1,
       }
       screenText.push(entry)
-      if (activeBeat && match) activeBeat.screenText.push(entry)
+      if (activeBeat) activeBeat.screenText.push(entry)
     }
   })
 

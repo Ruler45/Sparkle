@@ -440,6 +440,21 @@ export function registerAdminBillingRoutes(app, billing) {
     } catch (error) { next(error) }
   })
 
+  app.post('/api/admin/billing/wallets/:userId/gifts', json, async (req, res, next) => {
+    try {
+      const { amount, confirmed, requestId, reason } = req.body ?? {}
+      if (confirmed !== true || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000 ||
+          typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)) {
+        throw new BillingError(400, 'Confirm a gift of 1 to 100,000 whole credits with a request ID.', 'INVALID_GIFT')
+      }
+      const result = await billing.walletService.adminAdjustCredits({
+        adminUserId: req.user.id, targetUserId: req.params.userId, gift: true, deltaCredits: amount, reason,
+        idempotencyKey: `admin-gift:${req.user.id}:${requestId.toLowerCase()}`,
+      })
+      res.json({ receipt: result.receipt, wallet: result.wallet })
+    } catch (error) { next(error) }
+  })
+
   app.post('/api/admin/billing/wallets/:userId/adjust', json, async (req, res, next) => {
     try {
       const deltaCredits = Number(req.body?.deltaCredits)

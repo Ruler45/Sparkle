@@ -693,6 +693,11 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     if (renderModel.maxImages !== null && imageUrls.length > renderModel.maxImages) throw new VideoWorkspaceError(409, `Select up to ${renderModel.maxImages} reference images for ${renderModel.name}.`)
     const context = { project: req.project, user: req.user, script, stage: 'video-workspace', panelId: panel.id }
     async function generate(current) {
+      const effective = resolveEffectiveOutputContract(current.project, {
+        renderModel: renderModel.id, imageCount: imageUrls.length,
+        resolution: draft.revision ? draft.resolution : undefined,
+        generateAudio: draft.revision ? draft.generateAudio : undefined,
+      })
       const manual = await store.getCreativePlan(current.project.id, script.id)
       const catalog = store.listHandbooks ? mergeHandbooks(await store.listHandbooks()) : null
       const prompt = await videoPromptPlanner({
@@ -702,7 +707,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         duration: panel.duration,
         renderSeconds,
         aspectRatio,
-        generateAudio: draft.generateAudio,
+        generateAudio: effective.generateAudio,
         storyName: script.name,
         storyExcerpt: script.content.slice(0, 1500),
         shots: panel.shots.map(({ shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds }) => ({
@@ -722,7 +727,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       assertRevision(latest.draft, draft.revision)
       if (latest.signature !== signature) throw new VideoWorkspaceError(409, 'The references changed while generating the prompt. Try again.')
       assertImageNumbers(prompt, imageUrls.length)
-      const saved = await store.saveVideoPanel(script.id, model.id, panel.id, { ...draft, prompt, promptSignature: signature }, draft.revision)
+      const saved = await store.saveVideoPanel(script.id, model.id, panel.id, { ...draft, prompt, promptSignature: signature, resolution: effective.resolution, generateAudio: effective.generateAudio }, draft.revision)
       if (!saved) throw panelChanged()
       return { action: 'show_video_workspace', videoPromptPanelId: panel.id, reply: `Prompt saved for Panel ${panel.number}.` }
     }

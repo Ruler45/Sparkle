@@ -178,9 +178,11 @@ export function BillingAdmin() {
     const fields = Object.fromEntries(new FormData(event.currentTarget))
     setSaving(true)
     try {
-      await api(user, `/admin/billing/wallets/${encodeURIComponent(adjustDialog.userId)}/adjust`, {
+      await api(user, `/admin/billing/wallets/${encodeURIComponent(adjustDialog.userId)}/${adjustDialog.gift ? 'gifts' : 'adjust'}`, {
         method: 'POST',
-        body: { deltaCredits: Number(fields.deltaCredits), reason: fields.reason },
+        body: adjustDialog.gift
+          ? { amount: Number(fields.deltaCredits), reason: fields.reason, confirmed: fields.confirmed === 'on', requestId: adjustDialog.requestId }
+          : { deltaCredits: Number(fields.deltaCredits), reason: fields.reason },
       })
       toast.success('Credit balance adjusted and audited')
       setAdjustDialog(null)
@@ -485,6 +487,7 @@ export function BillingAdmin() {
                       <td className="is-num">{formatCredits(w.lifetimeConsumedCredits)}</td>
                       <td><span className={`billing-status is-${w.isRestricted ? 'failed' : 'completed'}`}>{w.isRestricted ? 'Restricted' : 'Active'}</span></td>
                       <td className="billing-actions-cell">
+                        <button type="button" className="vw-pill-btn" onClick={() => setAdjustDialog({ ...w, gift: true, requestId: crypto.randomUUID() })}>Give credits</button>
                         <button type="button" className="vw-pill-btn" onClick={() => setAdjustDialog(w)}><Coins size={12} /> Adjust</button>
                         <button type="button" className="vw-pill-btn" onClick={() => void toggleRestriction(w)}>{w.isRestricted ? <Unlock size={12} /> : <Lock size={12} />} {w.isRestricted ? 'Unrestrict' : 'Restrict'}</button>
                       </td>
@@ -636,14 +639,15 @@ export function BillingAdmin() {
       )}
 
       {adjustDialog && (
-        <Modal title={`Adjust Credits — ${adjustDialog.userName}`} close={() => setAdjustDialog(null)} busy={saving}>
+        <Modal title={`${adjustDialog.gift ? 'Give credits' : 'Adjust credits'} — ${adjustDialog.userEmail}`} close={() => setAdjustDialog(null)} busy={saving}>
           <form className="project-form" onSubmit={submitAdjust}>
             <p className="description">Current available balance: <strong>{formatCredits(adjustDialog.availableCredits)} credits</strong></p>
-            <label>Credit delta (positive to add, negative to deduct)<input name="deltaCredits" type="number" step={1} required placeholder="e.g. 500 or -200" /></label>
+            <label>{adjustDialog.gift ? 'Gift amount (1–100,000 credits)' : 'Credit delta (positive to add, negative to deduct)'}<input min={adjustDialog.gift ? 1 : undefined} max={adjustDialog.gift ? 100000 : undefined} name="deltaCredits" type="number" step={1} required placeholder="500" /></label>
             <label>Reason (required for audit log)<textarea name="reason" rows={3} required maxLength={1000} placeholder="Explain why this balance adjustment is being made…" /></label>
+            {adjustDialog.gift && <label><input type="checkbox" name="confirmed" required /> I confirm the gift amount and recipient above.</label>}
             <div className="form-actions">
               <button className="button button-outline" type="button" onClick={() => setAdjustDialog(null)}>Cancel</button>
-              <button className="button button-primary" type="submit" disabled={saving}>Apply adjustment</button>
+              <button className="button button-primary" type="submit" disabled={saving}>{adjustDialog.gift ? 'Give credits' : 'Apply adjustment'}</button>
             </div>
           </form>
         </Modal>

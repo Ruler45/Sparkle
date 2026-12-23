@@ -226,8 +226,12 @@ test('Video Workspace saves references and prompts and switches the take model w
   assert.equal((await request(panelUrl, 'PUT', { revision, generateAudio: false })).status, 400)
   batchTest = true
   const panels = (await request(route)).body.panels.map(({ id, revision }) => ({ id, revision }))
+  store.updateProjectOutputSettings(project.id, 'owner', initial.outputContract.revision, {
+    videoAspectRatio: '9:16', baseVideoModel: initial.model.id, outputResolution: '480p',
+  })
   await finish(await request(`${route}/batch-prompts`, 'POST', { panels }), 'jobs')
   assert.deepEqual((await request(route)).body.panels.map(p => p.prompt), ['Batch prompt for 2 shots.', 'Batch prompt for 1 shots.'])
+  assert.equal((await request(route)).body.panels[1].resolution, '480p')
   assert.equal((await request(`${route}/stitch`, 'POST', { takeIds: ['missing'] })).status, 409)
   const realFetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', (url, options) =>

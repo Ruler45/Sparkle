@@ -39,6 +39,7 @@ export function createMemoryBillingStore() {
         userId,
         availableCredits: 0,
         reservedCredits: 0,
+        lifetimeGiftCredits: 0,
         lifetimePurchasedCredits: 0,
         lifetimeConsumedCredits: 0,
         isRestricted: false,
@@ -523,21 +524,29 @@ export function createMemoryBillingStore() {
       return sum.toFixed(8)
     },
 
-    adminAdjustWallet: ({ adminUserId, targetUserId, deltaCredits, reason, idempotencyKey }) => withLock(() => {
+    adminAdjustWallet: ({ adminUserId, targetUserId, deltaCredits, reason, idempotencyKey, gift = false }) => withLock(() => {
       if (!users.has(targetUserId)) throw new BillingError(404, 'User not found.')
       const wallet = ensureWalletSync(targetUserId)
       const availBefore = wallet.availableCredits
+      const previous = ledger.find((entry) => entry.idempotencyKey === idempotencyKey)
+      if (previous) {
+        if (previous.userId !== targetUserId || previous.metadata.reason !== reason || previous.metadata.deltaCredits !== deltaCredits) {
+          throw new BillingError(409, 'Confirmation already used.')
+        }
+        return { wallet: { ...wallet }, receipt: previous, audit: { id: previous.referenceId } }
+      }
       const availAfter = availBefore + deltaCredits
       if (availAfter < 0) throw new BillingError(409, 'Negative balance prevented.')
       wallet.availableCredits = availAfter
+      if (gift) wallet.lifetimeGiftCredits += deltaCredits
       const auditId = randomUUID()
-      appendLedger({
+      const receipt = appendLedger({
         userId: targetUserId,
         walletId: wallet.id,
         transactionType: 'ADMIN_ADJUSTMENT',
         creditAmount: Math.abs(deltaCredits),
         referenceId: auditId,
-        referenceType: 'admin_adjustment',
+        referenceType: gift ? 'admin_gift' : 'admin_adjustment',
         availableBefore: availBefore,
         availableAfter: availAfter,
         reservedBefore: wallet.reservedCredits,
@@ -546,9 +555,9 @@ export function createMemoryBillingStore() {
         metadata: { adminUserId, deltaCredits, reason },
         idempotencyKey,
       })
-      const audit = { id: auditId, adminUserId, action: 'wallet.adjust', targetType: 'wallet', targetId: wallet.id, reason, createdAt: new Date().toISOString() }
+      const audit = { id: auditId, adminUserId, action: gift ? 'wallet.gift' : 'wallet.adjust', targetType: 'wallet', targetId: wallet.id, reason, createdAt: new Date().toISOString() }
       auditLogs.push(audit)
-      return { wallet: { ...wallet }, audit }
+      return { wallet: { ...wallet }, audit, receipt }
     }),
     logAdminAudit: async (entry) => {
       const row = { id: randomUUID(), ...entry, createdAt: new Date().toISOString() }

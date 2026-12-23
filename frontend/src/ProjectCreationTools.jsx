@@ -25,8 +25,8 @@ export function ProductionProjectPage({ children }) {
 }
 
 export function IndependentVideos() {
-  const { project } = useOutletContext()
-  return project.type === 'independent' ? <IndependentVideoStudio /> : <Navigate replace to={projectPage(project)} />
+  const { project, user } = useOutletContext()
+  return project.type === 'independent' ? <IndependentVideoStudio key={JSON.stringify([user.uid, project.id])} /> : <Navigate replace to={projectPage(project)} />
 }
 
 const mediaTypes = {
@@ -287,8 +287,16 @@ function IndependentVideoStudio() {
   const { data, reload, setData } = resource
   const images = imagesResource.data ?? []
   const setImages = imagesResource.setData
-  const [mode, setMode] = useState('video')
-  const [prompt, setPrompt] = useState('')
+  const draftKey = JSON.stringify(['sparkle.independent.v1', user.uid, project.id])
+  const [draft] = useState(() => {
+    try {
+      return user.uid && JSON.parse(sessionStorage.getItem(draftKey)) || {}
+    } catch {
+      return {}
+    }
+  })
+  const [mode, setMode] = useState(draft.mode || 'video')
+  const [prompt, setPrompt] = useState(draft.prompt || '')
   const [promptExpanded, setPromptExpanded] = useState(false)
   const [refineOpen, setRefineOpen] = useState(false)
   const promptInput = useRef(null)
@@ -326,7 +334,7 @@ function IndependentVideoStudio() {
 
   const [assetPreview, setAssetPreview] = useState(null)
   const [expandedAudio, setExpandedAudio] = useState(null)
-  const [references, setReferences] = useState({ image: [], video: [], audio: [] })
+  const [references, setReferences] = useState(draft.references || { image: [], video: [], audio: [] })
   const [pendingPreview, setPendingPreview] = useState(null)
   const [uploading, setUploading] = useState('')
   const [libraryOpen, setLibraryOpen] = useState(false)
@@ -337,14 +345,27 @@ function IndependentVideoStudio() {
   const [linkDescription, setLinkDescription] = useState('')
   const [pendingUploads, setPendingUploads] = useState(null)
   const [showTags, setShowTags] = useState(false)
-  const [modelId, setModelId] = useState(project.baseVideoModel || '')
-  const [imageModelId, setImageModelId] = useState(project.baseImageModel || defaultImageModels[0].id)
-  const [duration, setDuration] = useState(5)
-  const [resolution, setResolution] = useState('720p')
-  const [ratio, setRatio] = useState('16:9')
-  const [audio, setAudio] = useState(true)
+  const [modelId, setModelId] = useState(draft.modelId || project.baseVideoModel || '')
+  const [imageModelId, setImageModelId] = useState(draft.imageModelId || project.baseImageModel || defaultImageModels[0].id)
+  const [duration, setDuration] = useState(draft.duration ?? 5)
+  const [resolution, setResolution] = useState(draft.resolution || project.outputResolution || '720p')
+  const [ratio, setRatio] = useState(draft.ratio || project.videoAspectRatio || '16:9')
+  const [audio, setAudio] = useState(draft.audio ?? (project.outputAudioMode !== 'silent'))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  useEffect(() => {
+    if (!user.uid) return
+    const savedReferences = Object.fromEntries(Object.entries(references).map(([type, items]) => [
+      type, items.map(({ url, name, description }) => ({ url, name, description })),
+    ]))
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({
+        mode, prompt, modelId, imageModelId, duration, resolution, ratio, audio, references: savedReferences,
+      }))
+    } catch {
+      setError('This browser could not save your draft for refresh.')
+    }
+  }, [user.uid, draftKey, mode, prompt, modelId, imageModelId, duration, resolution, ratio, audio, references])
   const reloadLibrary = library.reload
   const lastCompletedTakes = useRef(null)
   useEffect(() => {
@@ -561,13 +582,15 @@ function IndependentVideoStudio() {
     setError(failures.join(' '))
   }
 
+  const parsedLink = URL.parse(linkUrl.trim())
+  const validLink = parsedLink?.protocol === 'https:' && !parsedLink.username && !parsedLink.password
+
   async function addLink() {
     setError('')
     const type = effectiveLinkType
     if (references[type].length >= limits[type]) return
-    const url = URL.parse(linkUrl.trim())
-    if (url?.protocol !== 'https:' || url.username || url.password) {
-      setError('Enter a public HTTPS media link.')
+    const url = parsedLink
+    if (!validLink) {
       return
     }
     const name = linkName.trim() || url.pathname.split('/').filter(Boolean).at(-1) || url.hostname
@@ -738,7 +761,7 @@ function IndependentVideoStudio() {
             <Plus size={16} aria-hidden="true" /> <span aria-live="polite">{uploading || 'Add asset'}</span>
           </button>
           {supportsMedia && <button type="button" className="icon-button independent-link-toggle" aria-expanded={linkOpen}
-            aria-label="Add media link" title="Add media link" disabled={mediaDisabled || mediaFull} onClick={() => setLinkOpen((open) => !open)}>
+            aria-label="Add media link" title="Add media link" disabled={mediaDisabled || mediaFull} onClick={() => { setLinkUrl(''); setLinkName(''); setLinkDescription(''); setLinkOpen(!linkOpen) }}>
             <Link2 size={17} aria-hidden="true" />
           </button>}
         </div>
@@ -750,8 +773,9 @@ function IndependentVideoStudio() {
             <input aria-label="Reference URL" placeholder="Public HTTPS link" value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); if (!mediaDisabled) addLink() } }} />
             <button type="button" className="button button-outline compact" onClick={addLink}
-              disabled={mediaDisabled || !linkUrl.trim() || references[effectiveLinkType].length >= limits[effectiveLinkType]}>Add link</button>
+              disabled={mediaDisabled || !validLink || references[effectiveLinkType].length >= limits[effectiveLinkType]}>Add link</button>
           </div>
+          {linkUrl.trim() && !validLink && <small role="status">Enter a public HTTPS media link.</small>}
           <div className="video-reference-links-meta">
             <input aria-label="Asset name (optional)" placeholder="Name (optional)" maxLength={255} value={linkName} onChange={(event) => setLinkName(event.target.value)} />
             <input aria-label="Asset description (optional)" placeholder="Description — what is in this asset? (helps Refine tag accurately)" maxLength={2000} value={linkDescription} onChange={(event) => setLinkDescription(event.target.value)} />

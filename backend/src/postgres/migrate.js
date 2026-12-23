@@ -23,6 +23,7 @@ const migrations = [
   { version: 16, file: new URL('./migrations/016_p0_output_contract.sql', import.meta.url) },
   { version: 17, file: new URL('./migrations/017_p1_revisions_and_edits.sql', import.meta.url) },
   { version: 18, file: new URL('./migrations/018_p2_bible_reviews.sql', import.meta.url) },
+  { version: 19, file: new URL('./migrations/019_wallet_gifts.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

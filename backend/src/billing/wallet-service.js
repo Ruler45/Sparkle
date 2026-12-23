@@ -14,6 +14,7 @@ export function createWalletService({ billingStore }) {
       availableCredits: Number(wallet.availableCredits),
       reservedCredits: Number(wallet.reservedCredits),
       totalCredits: Number(wallet.availableCredits) + Number(wallet.reservedCredits),
+      lifetimeGiftCredits: Number(wallet.lifetimeGiftCredits ?? 0),
       lifetimePurchasedCredits: Number(wallet.lifetimePurchasedCredits),
       lifetimeConsumedCredits: Number(wallet.lifetimeConsumedCredits),
       isRestricted: Boolean(wallet.isRestricted),
@@ -119,6 +120,7 @@ export function createWalletService({ billingStore }) {
     targetUserId,
     deltaCredits,
     reason,
+    gift = false,
     idempotencyKey = `admin-adj:${randomUUID()}`,
   }) {
     if (!Number.isInteger(deltaCredits) || deltaCredits === 0) {
@@ -131,6 +133,7 @@ export function createWalletService({ billingStore }) {
     return billingStore.adminAdjustWallet({
       adminUserId,
       targetUserId,
+      gift,
       deltaCredits,
       reason: cleanReason,
       idempotencyKey,

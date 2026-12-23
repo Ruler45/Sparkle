@@ -6,7 +6,7 @@ const planFields = `id, name, description, price_paise AS "pricePaise", credit_a
   features, is_active AS "isActive", sort_order AS "sortOrder", created_at AS "createdAt", updated_at AS "updatedAt"`
 
 const walletFields = `id, user_id AS "userId", available_credits AS "availableCredits", reserved_credits AS "reservedCredits",
-  lifetime_purchased_credits AS "lifetimePurchasedCredits", lifetime_consumed_credits AS "lifetimeConsumedCredits",
+  lifetime_gift_credits AS "lifetimeGiftCredits", lifetime_purchased_credits AS "lifetimePurchasedCredits", lifetime_consumed_credits AS "lifetimeConsumedCredits",
   is_restricted AS "isRestricted", restriction_reason AS "restrictionReason", created_at AS "createdAt", updated_at AS "updatedAt"`
 
 const txFields = `id, user_id AS "userId", wallet_id AS "walletId", transaction_type AS "transactionType",
@@ -971,7 +971,7 @@ export function createPostgresBillingStore(pool) {
     },
 
     // ── Admin Adjustments & Audit ─────────────────────────────────────────
-    adminAdjustWallet: ({ adminUserId, targetUserId, deltaCredits, reason, idempotencyKey }) =>
+    adminAdjustWallet: ({ adminUserId, targetUserId, deltaCredits, reason, idempotencyKey, gift = false }) =>
       tx(async (client) => {
         const targetUser = await one('SELECT id, email, name FROM users WHERE id = $1', [targetUserId], client)
         if (!targetUser) throw new BillingError(404, 'Target user not found.', 'USER_NOT_FOUND')
@@ -979,6 +979,15 @@ export function createPostgresBillingStore(pool) {
         const wallet = await ensureWalletLocked(client, targetUserId)
         const availBefore = BigInt(wallet.availableCredits)
         const resBefore = BigInt(wallet.reservedCredits)
+        const previous = await one(`SELECT ${txFields} FROM credit_transactions WHERE idempotency_key = $1`, [idempotencyKey], client)
+        if (previous) {
+          if (previous.userId !== targetUserId || previous.metadata.adminUserId !== adminUserId ||
+              previous.metadata.deltaCredits !== deltaCredits || previous.metadata.reason !== reason ||
+              previous.referenceType !== (gift ? 'admin_gift' : 'admin_adjustment')) {
+            throw new BillingError(409, 'This confirmation was already used for another adjustment.', 'IDEMPOTENCY_CONFLICT')
+          }
+          return { wallet, receipt: previous, audit: { id: previous.referenceId } }
+        }
         const delta = BigInt(deltaCredits)
         const availAfter = availBefore + delta
 
@@ -997,25 +1006,31 @@ export function createPostgresBillingStore(pool) {
 
         const absDelta = delta < 0n ? -delta : delta
         const auditId = randomUUID()
-        await insertLedger(client, {
+        const receipt = await insertLedger(client, {
           userId: targetUserId,
           walletId: wallet.id,
           transactionType: 'ADMIN_ADJUSTMENT',
           creditAmount: absDelta.toString(),
           referenceId: auditId,
-          referenceType: 'admin_adjustment',
+          referenceType: gift ? 'admin_gift' : 'admin_adjustment',
           availableBefore: availBefore.toString(),
           availableAfter: availAfter.toString(),
           reservedBefore: resBefore.toString(),
           reservedAfter: resBefore.toString(),
-          description: `Admin adjustment (${delta >= 0n ? '+' : ''}${delta}): ${reason}`.slice(0, 500),
+          description: `${gift ? "Credit gift" : "Admin adjustment"} (${delta >= 0n ? '+' : ''}${delta}): ${reason}`.slice(0, 500),
           metadata: { adminUserId, deltaCredits, reason },
           idempotencyKey,
         })
 
+        if (!receipt) throw new BillingError(409, 'This confirmation was already used.', 'IDEMPOTENCY_CONFLICT')
+        if (gift) {
+          const totals = await one('UPDATE credit_wallets SET lifetime_gift_credits = lifetime_gift_credits + $2 WHERE id = $1 RETURNING lifetime_gift_credits AS "lifetimeGiftCredits"', [wallet.id, delta.toString()], client)
+          Object.assign(updatedWallet, totals)
+        }
+
         const audit = await one(
           `INSERT INTO billing_admin_audit (id, admin_user_id, action, target_type, target_id, reason, before_state, after_state)
-           VALUES ($1,$2,'wallet.adjust','wallet',$3,$4,$5::jsonb,$6::jsonb)
+           VALUES ($1,$2,$7,'wallet',$3,$4,$5::jsonb,$6::jsonb)
            RETURNING id, admin_user_id AS "adminUserId", action, target_type AS "targetType", target_id AS "targetId", reason, before_state AS "beforeState", after_state AS "afterState", created_at AS "createdAt"`,
           [
             auditId,
@@ -1024,11 +1039,12 @@ export function createPostgresBillingStore(pool) {
             reason,
             JSON.stringify({ availableCredits: availBefore.toString(), reservedCredits: resBefore.toString() }),
             JSON.stringify({ availableCredits: availAfter.toString(), reservedCredits: resBefore.toString(), deltaCredits }),
+            gift ? 'wallet.gift' : 'wallet.adjust',
           ],
           client,
         )
 
-        return { wallet: updatedWallet, audit }
+        return { wallet: updatedWallet, audit, receipt }
       }),
 
     logAdminAudit: ({ adminUserId, action, targetType, targetId, reason, beforeState = null, afterState = null }) =>

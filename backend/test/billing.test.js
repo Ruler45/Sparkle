@@ -690,6 +690,29 @@ test('REST billing API enforces auth, admin role, and hides internal costs/margi
     // 2. Non-admin blocked from admin billing dashboard
     assert.equal((await fetch(`${base}/api/admin/billing/overview`, { headers: { Authorization: 'Bearer member-tok' } })).status, 403)
 
+    const recipient = billingStore.seedUser('gift-fixture', 'sahin.alam@kukufm.com', 'Fixture', 'user')
+    const gift = { amount: 5000, confirmed: true, requestId: 'ba132787-ba89-4b72-b6ca-3f651ce3d838', reason: 'Offline fixture preparation' }
+    const give = (actor, changes = {}) => fetch(`${base}/api/admin/billing/wallets/${recipient.id}/gifts`, {
+      method: 'POST', headers: { Authorization: `Bearer ${actor}-tok`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...gift, ...changes }),
+    })
+    assert.equal((await give('member')).status, 403)
+    for (const invalid of [{ amount: -1 }, { amount: 1.2 }, { amount: 100001 }, { confirmed: false }, { reason: ' ' }]) {
+      assert.equal((await give('boss', invalid)).status, 400)
+    }
+    const responses = await Promise.all([give('boss'), give('boss')])
+    assert.deepEqual(responses.map((r) => r.status), [200, 200])
+    const receipts = await Promise.all(responses.map((r) => r.json()))
+    assert.equal(receipts[0].receipt.id, receipts[1].receipt.id)
+    assert.equal((await give('boss', { amount: 5001 })).status, 409)
+    const wallet = await billing.walletService.getWallet(recipient.id)
+    assert.equal(wallet.availableCredits, 5000)
+    assert.equal(wallet.lifetimeGiftCredits, 5000)
+    assert.equal(wallet.lifetimePurchasedCredits, 0)
+    assert.equal(recipient.role, 'user')
+    assert.equal(billingStore._state.paymentsByOrder.size, 0)
+    assert.equal(billingStore._state.auditLogs.filter((a) => a.action === 'wallet.gift').length, 1)
+
     // 3. Public estimate hides provider cost USD, conversion rates, and margins
     const estRes = await fetch(`${base}/api/billing/estimate`, {
       method: 'POST',
