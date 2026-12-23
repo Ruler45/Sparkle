@@ -244,6 +244,7 @@ function QualityModesPanel({ user, project }) {
         },
       })
       toast.success(`Applied ${mode.label} preset (${mode.preferredResolution}, keeps ${res.data.outputContract.aspectRatio}).`)
+      window.dispatchEvent(new CustomEvent('sparkle:project-updated', { detail: { projectId: project.id } }))
       res.reload()
     } catch (err) {
       setError(err.message || 'Could not apply quality mode.')
@@ -262,7 +263,11 @@ function QualityModesPanel({ user, project }) {
             <article key={mode.id} className="p2-mode-card">
               <div className="p2-mode-head">
                 <strong>{mode.label}</strong>
-                {mode.effectiveResolution && <span className="po-value-pill">{mode.effectiveResolution}</span>}
+                {(mode.preferredResolution || currentRes) && (
+                  <span className="po-value-pill">
+                    {mode.preferredResolution ? `${mode.preferredResolution} preset` : `${currentRes} (custom)`}
+                  </span>
+                )}
               </div>
               <p>{mode.description}</p>
               <ul>
@@ -270,9 +275,9 @@ function QualityModesPanel({ user, project }) {
               </ul>
               <small className="p2-muted">
                 {mode.useReferenceImages ? 'Uses reference images' : 'Text-first (low cost)'} · Keeps {res.data.outputContract.aspectRatio}
-                {mode.preferredResolution && currentRes && currentRes !== mode.preferredResolution && (
-                  <> · Changes {currentRes} → {mode.preferredResolution}</>
-                )}
+                {mode.preferredResolution && currentRes && currentRes !== mode.preferredResolution
+                  ? ` · Current ${currentRes} → ${mode.preferredResolution} on Apply`
+                  : mode.preferredResolution ? ` · Matches current ${currentRes}` : ` · Preserves current ${currentRes || 'auto'}`}
               </small>
               {project.canEdit && mode.preferredResolution && (
                 <div style={{ marginTop: 8 }}>
@@ -497,6 +502,8 @@ function MediaLibraryPanel({ user }) {
 
 function JobCenterPanel({ user, project }) {
   const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/jobs`)
+  const runsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/production/runs`)
+  const txRes = useResource(user, '/billing/transactions?limit=30')
   const [statusFilter, setStatusFilter] = useState('')
   const [receipt, setReceipt] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -527,6 +534,17 @@ function JobCenterPanel({ user, project }) {
   }
 
   const jobs = (res.data?.jobs ?? []).filter((j) => !statusFilter || j.status === statusFilter)
+  const runs = (runsRes.data?.runs ?? []).filter((r) => {
+    if (!statusFilter) return true
+    if (statusFilter === 'succeeded') return r.state === 'RENDER_READY'
+    if (statusFilter === 'running') return r.state === 'RUNNING' || r.state === 'WAITING_PROVIDER'
+    if (statusFilter === 'failed') return r.state === 'FAILED' || r.state === 'BLOCKED'
+    if (statusFilter === 'cancelled') return r.state === 'CANCELED'
+    return r.state === 'PLANNED'
+  })
+  const receipts = txRes.data?.transactions ?? []
+  const loadingAll = !res.data && !runsRes.data
+
   return (
     <div className="p2-panel">
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', marginBottom: 10, flexWrap: 'wrap' }}>
@@ -535,33 +553,80 @@ function JobCenterPanel({ user, project }) {
             <option value="">All statuses</option>
             <option value="queued">Queued</option>
             <option value="running">Running</option>
-            <option value="succeeded">Succeeded</option>
-            <option value="failed">Failed</option>
+            <option value="succeeded">Succeeded / Render-ready</option>
+            <option value="failed">Failed / Blocked</option>
             <option value="cancelled">Cancelled</option>
           </select>
         </label>
-        <button type="button" className="vw-pill-btn" onClick={() => res.reload()}><RefreshCw size={12} /> Refresh</button>
+        <button type="button" className="vw-pill-btn" onClick={() => { res.reload(); runsRes.reload(); txRes.reload() }}>
+          <RefreshCw size={12} /> Refresh
+        </button>
       </div>
-      {!res.data ? <Feedback resource={res} loading="Loading jobs…" /> : jobs.length === 0 ? (
-        <p className="po-empty-note">No workflow jobs match this filter.</p>
-      ) : (
-        <ul className="p2-list">
-          {jobs.map((job) => (
-            <li key={job.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <div>
-                <span className={`billing-status is-${job.status === 'succeeded' ? 'completed' : job.status === 'failed' ? 'failed' : 'pending'}`} style={{ marginRight: 6 }}>{job.status}</span>
-                <strong>{job.taskType}</strong> {job.stage && <span className="p2-muted">({job.stage})</span>}
-                {job.error && <div className="billing-subtext" style={{ color: '#c45b4e' }}>{job.error}</div>}
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => void inspectReceipt(job.id)}>Receipt</button>
-                {project.canEdit && job.status === 'queued' && (
-                  <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => void cancelQueued(job.id)}>Cancel</button>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
+
+      {loadingAll ? <Feedback resource={res} loading="Loading jobs & runs…" /> : (
+        <>
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Autonomous Production Runs ({runs.length})</strong>
+          {runs.length === 0 ? (
+            <p className="po-empty-note" style={{ marginBottom: 10 }}>No autonomous runs match this filter.</p>
+          ) : (
+            <ul className="p2-list" style={{ marginBottom: 12 }}>
+              {runs.map((run) => (
+                <li key={run.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div>
+                    <span className={`billing-status is-${run.state === 'RENDER_READY' ? 'completed' : ['FAILED', 'BLOCKED', 'CANCELED'].includes(run.state) ? 'failed' : 'pending'}`} style={{ marginRight: 6 }}>{run.state}</span>
+                    <strong>{run.mode} run</strong>
+                    <span className="p2-muted" style={{ marginLeft: 6, fontSize: 12 }}>
+                      Prep: {formatCredits(run.prepCaptured)} / {formatCredits(run.maxPrepCredits)} cr
+                      {run.summary?.renderQuote ? ` · Quote: ${formatCredits(run.summary.renderQuote.totalRenderCredits)} cr · 0 video jobs` : ''}
+                    </span>
+                    {run.failureMessage && <div className="billing-subtext" style={{ color: '#c45b4e' }}>{run.failureMessage}</div>}
+                  </div>
+                  <span className="billing-mono p2-muted" style={{ fontSize: 11 }}>{run.id.slice(0, 8)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Workflow Jobs ({jobs.length})</strong>
+          {jobs.length === 0 ? (
+            <p className="po-empty-note" style={{ marginBottom: 12 }}>No workflow jobs match this filter.</p>
+          ) : (
+            <ul className="p2-list" style={{ marginBottom: 12 }}>
+              {jobs.map((job) => (
+                <li key={job.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div>
+                    <span className={`billing-status is-${job.status === 'succeeded' ? 'completed' : job.status === 'failed' ? 'failed' : 'pending'}`} style={{ marginRight: 6 }}>{job.status}</span>
+                    <strong>{job.taskType}</strong> {job.stage && <span className="p2-muted">({job.stage})</span>}
+                    {job.error && <div className="billing-subtext" style={{ color: '#c45b4e' }}>{job.error}</div>}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => void inspectReceipt(job.id)}>Receipt</button>
+                    {project.canEdit && job.status === 'queued' && (
+                      <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => void cancelQueued(job.id)}>Cancel</button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Recent Credit &amp; Ledger Receipts ({receipts.length})</strong>
+          {receipts.length === 0 ? (
+            <p className="po-empty-note">No billing receipts recorded yet.</p>
+          ) : (
+            <ul className="p2-list" style={{ maxHeight: 200, overflowY: 'auto' }}>
+              {receipts.slice(0, 15).map((tx) => (
+                <li key={tx.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                  <span>
+                    <span className={`billing-status is-${String(tx.status || '').toLowerCase()}`} style={{ marginRight: 6 }}>{tx.status}</span>
+                    {tx.label}
+                  </span>
+                  <strong className={`billing-delta is-${tx.direction}`}>{tx.displayCredits}</strong>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
       {receipt && (
         <div className="po-card" style={{ marginTop: 10, padding: 10 }}>

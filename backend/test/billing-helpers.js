@@ -628,6 +628,14 @@ export function createMemoryBillingStore() {
       recentAlerts: balanceSnapshots.filter((s) => s.alertTriggered),
       reviewRefunds: [...paymentsByOrder.values()].filter((p) => p.refundStatus === 'review_required'),
     }),
-    listWallets: async () => [...wallets.values()].map((w) => ({ ...w })),
+    listWallets: async () => [...wallets.values()].map((w) => {
+      const u = users.get(w.userId)
+      return {
+        ...w,
+        userEmail: u?.email ?? w.userEmail ?? null,
+        userName: u?.name ?? w.userName ?? null,
+        userRole: u?.role ?? w.userRole ?? null,
+      }
+    }),
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, CheckCircle2, Film, Layers, Plus, RefreshCw, Save, Scissors, ShieldCheck, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
@@ -6,7 +6,7 @@ import { api } from './auth'
 const formatSec = (ms) => `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)}s`
 
 export function FinishingTimeline({
-  user, project, scriptId, panels, takesFor, assets, aspectRatio = '16:9',
+  user, project, scriptId, panels = [], takesFor, assets = [], aspectRatio = '16:9',
   canEdit, onSelectPanel, onRefreshStale,
 }) {
   const editRoute = `/projects/${encodeURIComponent(project.id)}/production-agent/scripts/${encodeURIComponent(scriptId)}/episode-edit`
@@ -22,25 +22,38 @@ export function FinishingTimeline({
   const [selectedStaleIds, setSelectedStaleIds] = useState(() => new Set())
   const [newOverlay, setNewOverlay] = useState({ kind: 'title', text: '', startSec: 9, endSec: 10, oneFrame: false })
 
+  const safeTakesFor = useCallback((panel) => {
+    if (!panel || typeof takesFor !== 'function') return []
+    const list = takesFor(panel)
+    return Array.isArray(list) ? list : []
+  }, [takesFor])
+
   const takeIndex = useMemo(() => {
     const map = new Map()
     for (const p of panels) {
-      for (const t of takesFor(p.id)) map.set(t.id, { ...t, panelId: p.id, panelNumber: p.number })
+      if (!p) continue
+      for (const t of safeTakesFor(p)) map.set(t.id, { ...t, panelId: p.id, panelNumber: p.number })
     }
     return map
-  }, [panels, takesFor])
+  }, [panels, safeTakesFor])
 
   const buildDefaultClips = useCallback(() => {
     const next = []
     for (const p of panels) {
-      const accepted = takesFor(p.id).find((t) => t.status === 'completed' && t.isSelected && t.videoUrl)
+      if (!p) continue
+      const accepted = safeTakesFor(p).find((t) => t.status === 'completed' && t.isSelected && t.videoUrl)
       if (accepted) {
         const durMs = Math.round((accepted.duration ?? p.duration ?? 5) * 1000)
         next.push({ takeId: accepted.id, panelId: p.id, trimStartMs: 0, trimEndMs: durMs, fullDurationMs: durMs })
       }
     }
     return next
-  }, [panels, takesFor])
+  }, [panels, safeTakesFor])
+
+  const takeIndexRef = useRef(takeIndex)
+  takeIndexRef.current = takeIndex
+  const buildDefaultClipsRef = useRef(buildDefaultClips)
+  buildDefaultClipsRef.current = buildDefaultClips
 
   const loadEdit = useCallback(async () => {
     if (!scriptId) return
@@ -50,9 +63,9 @@ export function FinishingTimeline({
       const edit = data?.edit
       setRevision(edit?.revision ?? 0)
       setFps(edit?.fps ?? 24)
-      if (edit?.clips?.length) {
+      if (Array.isArray(edit?.clips) && edit.clips.length) {
         setClips(edit.clips.map((c) => {
-          const take = takeIndex.get(c.takeId)
+          const take = takeIndexRef.current.get(c.takeId)
           const fullMs = Math.round((take?.duration ?? 5) * 1000)
           return {
             takeId: c.takeId,
@@ -63,7 +76,7 @@ export function FinishingTimeline({
           }
         }))
       } else {
-        setClips(buildDefaultClips())
+        setClips(buildDefaultClipsRef.current())
       }
       setOverlays(Array.isArray(edit?.overlays) ? edit.overlays : [])
       setDirty(false)
@@ -72,7 +85,7 @@ export function FinishingTimeline({
       setError(err.message || 'Could not load finishing timeline.')
       setLoaded(true)
     }
-  }, [user, editRoute, scriptId, takeIndex, buildDefaultClips])
+  }, [user, editRoute, scriptId])
 
   useEffect(() => {
     void loadEdit()
@@ -89,13 +102,13 @@ export function FinishingTimeline({
     [overlays, playheadMs],
   )
 
-  const panelStatuses = useMemo(() => panels.map((p) => {
-    const takes = takesFor(p.id)
+  const panelStatuses = useMemo(() => panels.filter(Boolean).map((p) => {
+    const takes = safeTakesFor(p)
     const accepted = takes.find((t) => t.status === 'completed' && t.isSelected && t.videoUrl)
     const hasStaleRef = (p.references || []).some((r) => !r.imageUrl)
     const status = accepted && !hasStaleRef ? 'accepted' : hasStaleRef || !accepted ? 'stale' : 'ready'
     return { panel: p, accepted, hasStaleRef, status }
-  }), [panels, takesFor])
+  }), [panels, safeTakesFor])
 
   const stalePanels = panelStatuses.filter((item) => item.status !== 'accepted')
 

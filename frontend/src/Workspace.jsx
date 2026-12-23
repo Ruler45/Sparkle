@@ -560,6 +560,15 @@ function ProjectView({ projectId }) {
   const route = `/projects/${encodeURIComponent(projectId)}`
   const resource = useResource(user, route)
   const project = resource.data
+  const reloadProject = resource.reload
+
+  useEffect(() => {
+    const onUpdated = (event) => {
+      if (!event?.detail?.projectId || event.detail.projectId === projectId) reloadProject()
+    }
+    window.addEventListener('sparkle:project-updated', onUpdated)
+    return () => window.removeEventListener('sparkle:project-updated', onUpdated)
+  }, [projectId, reloadProject])
   const independentOnly = Boolean(profile?.independentOnly)
   const backRoute = independentOnly ? '/app/independent-videos' : '/app'
   const backLabel = independentOnly ? 'Independent videos' : 'All projects'

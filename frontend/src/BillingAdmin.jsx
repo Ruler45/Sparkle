@@ -500,9 +500,13 @@ export function BillingAdmin() {
                   <tr><th>User</th><th className="is-num">Available</th><th className="is-num">Reserved</th><th className="is-num">Gifted</th><th className="is-num">Purchased</th><th className="is-num">Consumed</th><th>Status</th><th>Actions</th></tr>
                 </thead>
                 <tbody>
-                  {wallets.map((w) => (
+                  {wallets.map((w) => {
+                    const dirUser = directoryUsers.find((u) => u.id === w.userId)
+                    const displayName = w.userName || dirUser?.name || w.userId
+                    const displayEmail = w.userEmail || dirUser?.email || w.userId
+                    return (
                     <tr key={w.id}>
-                      <td><strong>{w.userName}</strong><div className="billing-subtext">{w.userEmail}</div></td>
+                      <td><strong>{displayName}</strong><div className="billing-subtext">{displayEmail}</div></td>
                       <td className="is-num">{formatCredits(w.availableCredits)}</td>
                       <td className="is-num">{formatCredits(w.reservedCredits)}</td>
                       <td className="is-num">{formatCredits(w.lifetimeGiftCredits ?? 0)}</td>
@@ -510,12 +514,13 @@ export function BillingAdmin() {
                       <td className="is-num">{formatCredits(w.lifetimeConsumedCredits)}</td>
                       <td><span className={`billing-status is-${w.isRestricted ? 'failed' : 'completed'}`}>{w.isRestricted ? 'Restricted' : 'Active'}</span></td>
                       <td className="billing-actions-cell">
-                        <button type="button" className="vw-pill-btn" onClick={() => setAdjustDialog({ ...w, gift: true, requestId: crypto.randomUUID() })}>Give credits</button>
-                        <button type="button" className="vw-pill-btn" onClick={() => setAdjustDialog(w)}><Coins size={12} /> Adjust</button>
+                        <button type="button" className="vw-pill-btn" onClick={() => setAdjustDialog({ ...w, userEmail: displayEmail, userName: displayName, gift: true, requestId: crypto.randomUUID() })}>Give credits</button>
+                        <button type="button" className="vw-pill-btn" onClick={() => setAdjustDialog({ ...w, userEmail: displayEmail, userName: displayName })}><Coins size={12} /> Adjust</button>
                         <button type="button" className="vw-pill-btn" onClick={() => void toggleRestriction(w)}>{w.isRestricted ? <Unlock size={12} /> : <Lock size={12} />} {w.isRestricted ? 'Unrestrict' : 'Restrict'}</button>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

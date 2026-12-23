@@ -60,11 +60,6 @@ export default function VideoProduction() {
   const scriptId = params.get('episodeId') || ''
   const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(params.get('stage')) ? params.get('stage') : 'script'
   const setStage = useCallback((value) => setParams((current) => { const next = new URLSearchParams(current); if (value !== 'script') next.set('stage', value); else next.delete('stage'); return next }), [setParams])
-  const handleAutonomousArtifactsChanged = useCallback(() => {
-    snapshot.reload()
-    setPlanRevision((n) => n + 1)
-    setAssetsRevision((n) => n + 1)
-  }, [snapshot.reload])
   function setScriptId(id) {
     setParams((current) => { const next = new URLSearchParams(current); if (id) next.set('episodeId', id); else next.delete('episodeId'); return next }, { replace: true })
   }
@@ -80,6 +75,12 @@ export default function VideoProduction() {
   const conversation = useResource(user, conversationRoute)
   const activeJob = useResource(user, productionScriptRoute ? `${productionScriptRoute}/jobs/active` : null)
   const snapshot = useResource(user, productionScriptRoute ? `${productionScriptRoute}/snapshot` : null)
+  const reloadSnapshot = snapshot.reload
+  const handleAutonomousArtifactsChanged = useCallback(() => {
+    reloadSnapshot()
+    setPlanRevision((n) => n + 1)
+    setAssetsRevision((n) => n + 1)
+  }, [reloadSnapshot])
   const proposalRoute = productionScriptRoute && project.canEdit ? `${productionScriptRoute}/creative-plan/proposals` : null
   const proposalResource = useResource(user, proposalRoute)
   const pendingProposal = proposalResource.data?.proposal
