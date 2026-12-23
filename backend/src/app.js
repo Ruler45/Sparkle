@@ -4,7 +4,7 @@ import express from 'express'
 import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
 import { AssetGenerationError, defaultImageModel, imageGenerationOptions } from './asset-generation.js'
 import { getAssetImageViews } from './asset-image-views.js'
-import { canEditProject, isIndependentOnlyUser, workspaceRoles } from './project-access.js'
+import { canAccessProjectType, canEditProject, isIndependentOnlyUser, workspaceRoles } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
@@ -257,12 +257,14 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     return cachedHandbookCatalog
   }
 
+  async function readActivePlan(user) {
+    if (!user || workspaceRoles.has(user.role) || !billing?.store?.getUserHighestCapturedPlan) return null
+    return billing.store.getUserHighestCapturedPlan(user.id)
+  }
+
   app.use('/api', async (req, _res, next) => {
     try {
-      let activePlan = null
-      if (!workspaceRoles.has(req.user.role) && billing?.store?.getUserHighestCapturedPlan) {
-        activePlan = await billing.store.getUserHighestCapturedPlan(req.user.id)
-      }
+      const activePlan = await readActivePlan(req.user)
       req.activePlan = activePlan
       req.independentOnly = isIndependentOnlyUser(req.user, activePlan)
       if (billing) {
@@ -374,7 +376,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         job.startedAt = new Date().toISOString()
         const execute = async () => {
           const drafts = readExtractedAssets(await extractAssets(job.script))
-          const result = await store.saveExtractedAssets(job.projectId, job.userId, job.script, drafts)
+          const user = await store.getUser(job.userId)
+          const activePlan = await readActivePlan(user)
+          const result = await store.saveExtractedAssets(job.projectId, job.userId, job.script, drafts, { activePlan })
           if (result.status === 'access-changed') {
             throw new HttpError(403, 'Your project editing access changed. No assets were saved.')
           }
@@ -1012,13 +1016,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     })
   })
 
-  async function completeStoryboardBuild({ project, user, script, message, storyboardRevision }) {
+  async function completeStoryboardBuild({ project, user, script, message, storyboardRevision, activePlan }) {
     if (!project.canEdit) {
       const reply = 'Ask a project editor to build the storyboard.'
       await store.saveProductionAgentExchange(project.id, script.id, user.id, message, reply)
       return { action: 'none', reply }
     }
-    const result = await store.buildStoryboard(project.id, user.id, script.id, storyboardRevision, message)
+    const result = await store.buildStoryboard(project.id, user.id, script.id, storyboardRevision, message, { activePlan })
     if (result.status === 'access-changed') throw new HttpError(403, 'Project edit access changed before the storyboard was built.')
     if (result.status === 'missing-table') throw new HttpError(409, 'Draft the Storyboard Table before building the storyboard.')
     if (result.status === 'stale-table') throw new HttpError(409, 'The script has changed. Update the Storyboard Table before building the storyboard.')
@@ -1073,12 +1077,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const { project, user, script, message, storyboardActive, storyboardRevision } = context
     const scriptId = script.id
     const { history, existingPlan, decisionLedger, contextHistory, currentStoryboard, storyboardAssets, agentResult } = interpretation
-    await readProductionAccess(project, user.id)
+    const access = await readProductionAccess(project, user.id)
     const currentScript = await store.getScript(project.id, scriptId)
     if (!currentScript || currentScript.name !== script.name || currentScript.content !== script.content) {
       throw new HttpError(409, 'The script changed while the production agent was responding. Select the updated script and try again.')
     }
-    if (agentResult?.action === 'build_storyboard') return completeStoryboardBuild(context)
+    if (agentResult?.action === 'build_storyboard') return completeStoryboardBuild({ ...context, activePlan: access.activePlan })
     let reply = typeof agentResult === 'string' ? agentResult : agentResult.reply
     let action = 'none'
     let proposal = null
@@ -1126,7 +1130,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           reply = unchanged
             ? `Storyboard Table revision ${previous.revision} is unchanged.`
             : `Storyboard Table revision ${nextRevision} is ready with ${draft.shots.length} ${draft.shots.length === 1 ? 'shot' : 'shots'}.\n\n${draft.summary}\n\nTell me what you’d like to refine.`
-          const result = await store.saveStoryboardExchange(project.id, user.id, script, previous?.revision ?? null, unchanged ? null : draft.shots, message, reply)
+          const result = await store.saveStoryboardExchange(project.id, user.id, script, previous?.revision ?? null, unchanged ? null : draft.shots, message, reply, { activePlan: access.activePlan })
           if (result.status === 'access-changed') throw new HttpError(403, 'Project edit access changed during storyboard planning.')
           if (result.status === 'script-changed') throw new HttpError(409, 'The script changed during storyboard planning. Try again.')
           if (result.status !== 'saved') throw new HttpError(409, 'The storyboard table changed during planning. Review the latest version and try again.')
@@ -1215,10 +1219,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   async function readProductionAccess(project, userId) {
     const user = await store.getUser(userId)
     const currentProject = await store.getProject(project.id, userId)
-    if (!user || !currentProject || !workspaceRoles.has(user.role) || (project.canEdit && !canEditProject(currentProject, user))) {
+    const activePlan = await readActivePlan(user)
+    if (!user || !currentProject || !canAccessProjectType(currentProject.type, user, activePlan) || (project.canEdit && !canEditProject(currentProject, user))) {
       throw new HttpError(403, 'Your project access changed during the production request.')
     }
-    return { user, project: { ...withAccess(currentProject, user), canEdit: project.canEdit } }
+    return { user, project: { ...withAccess(currentProject, user), canEdit: project.canEdit }, activePlan }
   }
 
   function enqueueProductionJob(context, work) {

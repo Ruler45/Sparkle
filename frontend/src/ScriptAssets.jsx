@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Plus } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from './auth'
 import { Modal } from './Modal'
@@ -11,7 +11,7 @@ const types = [
   { value: 'scene', label: 'Scene' },
 ]
 
-export function ScriptAssets({ user, project, script, scriptRoute, assets }) {
+export function ScriptAssets({ user, project, script, scriptRoute, assets, extractionError = '', onDismissExtractionError }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -52,6 +52,16 @@ export function ScriptAssets({ user, project, script, scriptRoute, assets }) {
           </button>
         )}
       </header>
+      {extractionError && (
+        <div className="form-error sm-assets-error" role="alert">
+          <span><strong>Asset extraction failed:</strong> {extractionError}</span>
+          {onDismissExtractionError && (
+            <button type="button" className="asset-search-clear" aria-label="Dismiss error" onClick={onDismissExtractionError}>
+              <X size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
       {!assets.data ? <Feedback resource={assets} loading="Loading script assets…" /> : entries.length ? (
         <ul className="sm-assets-list">
           {entries.map((asset) => (

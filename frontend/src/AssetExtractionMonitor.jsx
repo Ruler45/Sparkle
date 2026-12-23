@@ -6,6 +6,7 @@ import { api, useAuth } from './auth'
 const storageKey = 'kronicle.asset-extraction-jobs.v1'
 const updateEvent = 'kronicle:asset-extraction-jobs-updated'
 const completeEvent = 'kronicle:asset-extraction-complete'
+const extractionFailedEvent = 'kronicle:asset-extraction-failed'
 const assetGenerationCompleteEvent = 'kronicle:asset-generation-complete'
 export const productionJobSettledEvent = 'kronicle:production-job-settled'
 export const videoTakeUpdatedEvent = 'kronicle:video-take-updated'
@@ -188,15 +189,27 @@ export function AssetExtractionMonitor() {
               }))
             }
           } else {
+            const errorMessage = current.error || 'Try again.'
             const label = job.taskType === 'asset-generation' ? `Image generation failed for ${job.assetName}` : `Asset extraction failed for ${job.scriptName}`
-            toast.error(label, { description: current.error || 'Try again.' })
+            toast.error(label, { description: errorMessage })
+            if (job.taskType === 'script-extraction') {
+              window.dispatchEvent(new CustomEvent(extractionFailedEvent, {
+                detail: { projectId: job.projectId, scriptId: job.scriptId, jobId: job.jobId, error: errorMessage },
+              }))
+            }
           }
         } catch (error) {
           if (!stopped && (error.status === 403 || error.status === 404 || /job not found|project not found|access changed/i.test(error.message))) {
             completedIds.add(job.jobId)
             if (job.taskType === 'video-take') updateVideoTake(job, { id: job.jobId, panelId: job.panelId, status: 'failed', error: error.message })
             else if (job.taskType === 'production-agent') finishProductionJob(job, { status: 'failed', error: error.message })
-            else toast.error(`Could not finish checking ${job.scriptName}`, { description: error.message })
+            else if (job.taskType === 'asset-generation') toast.error(`Could not finish checking ${job.assetName}`, { description: error.message })
+            else {
+              toast.error(`Asset extraction failed for ${job.scriptName}`, { description: error.message })
+              window.dispatchEvent(new CustomEvent(extractionFailedEvent, {
+                detail: { projectId: job.projectId, scriptId: job.scriptId, jobId: job.jobId, error: error.message },
+              }))
+            }
           }
         }
       }))
@@ -227,4 +240,5 @@ export function AssetExtractionMonitor() {
 }
 
 export const assetExtractionCompleteEvent = completeEvent
+export const assetExtractionFailedEvent = extractionFailedEvent
 export { assetGenerationCompleteEvent, updateEvent as assetGenerationJobsUpdatedEvent }

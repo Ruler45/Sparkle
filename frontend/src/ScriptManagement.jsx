@@ -7,7 +7,7 @@ import { ExtractAssets } from './ExtractAssets'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
 import { ScriptAssets } from './ScriptAssets'
-import { assetExtractionCompleteEvent, trackAssetExtractionJobs } from './AssetExtractionMonitor'
+import { assetExtractionCompleteEvent, assetExtractionFailedEvent, trackAssetExtractionJobs } from './AssetExtractionMonitor'
 
 export function ScriptManagement() {
   const { project, user } = useOutletContext()
@@ -20,6 +20,7 @@ export function ScriptManagement() {
   const [dialog, setDialog] = useState(null)
   const [busy, setBusy] = useState(false)
   const [startingExtractions, setStartingExtractions] = useState(false)
+  const [extractionErrors, setExtractionErrors] = useState({})
   const [error, setError] = useState('')
   const scripts = useResource(user, query ? `${route}?q=${encodeURIComponent(query)}` : route)
   const results = scripts.data ?? []
@@ -32,11 +33,32 @@ export function ScriptManagement() {
   const scriptAssets = useResource(user, scriptRoute ? `${scriptRoute}/assets` : null)
 
   useEffect(() => {
+    function clearErrorFor(scriptId) {
+      setExtractionErrors((prev) => {
+        if (!prev[scriptId]) return prev
+        const next = { ...prev }
+        delete next[scriptId]
+        return next
+      })
+    }
     function refreshLinkedAssets(event) {
-      if (event.detail.projectId === project.id && event.detail.scriptId === viewed?.id) scriptAssets.reload()
+      if (event.detail.projectId !== project.id) return
+      clearErrorFor(event.detail.scriptId)
+      if (event.detail.scriptId === viewed?.id) scriptAssets.reload()
+    }
+    function recordExtractionError(event) {
+      if (event.detail.projectId !== project.id) return
+      setExtractionErrors((prev) => ({
+        ...prev,
+        [event.detail.scriptId]: event.detail.error || 'Asset extraction failed. Try again.',
+      }))
     }
     window.addEventListener(assetExtractionCompleteEvent, refreshLinkedAssets)
-    return () => window.removeEventListener(assetExtractionCompleteEvent, refreshLinkedAssets)
+    window.addEventListener(assetExtractionFailedEvent, recordExtractionError)
+    return () => {
+      window.removeEventListener(assetExtractionCompleteEvent, refreshLinkedAssets)
+      window.removeEventListener(assetExtractionFailedEvent, recordExtractionError)
+    }
   }, [project.id, viewed?.id])
   const deleting = dialog?.type === 'delete'
   const editing = dialog?.type === 'edit'
@@ -93,12 +115,18 @@ export function ScriptManagement() {
     if (!checked.length || startingExtractions) return
     setStartingExtractions(true)
     try {
+      const ids = checked.map(({ id }) => id)
       const { jobs } = await api(user, `${route}/bulk-extract-assets`, {
         method: 'POST',
-        body: { ids: checked.map(({ id }) => id) },
+        body: { ids },
+      })
+      setExtractionErrors((prev) => {
+        const next = { ...prev }
+        for (const id of ids) delete next[id]
+        return next
       })
       trackAssetExtractionJobs(user.uid, project.id, jobs)
-      toast.success(`Asset extraction started for ${jobs.length} script${jobs.length === 1 ? '' : 's'}`, {
+      toast.info(`Asset extraction started for ${jobs.length} script${jobs.length === 1 ? '' : 's'}`, {
         description: 'You can keep working while they run.',
       })
       setCheckedIds(new Set())
@@ -230,7 +258,18 @@ export function ScriptManagement() {
                   <Pencil size={13} aria-hidden="true" />
                   <span>Edit</span>
                 </button>
-                <ExtractAssets user={user} script={detail.data} scriptRoute={scriptRoute} projectId={project.id} />
+                <ExtractAssets
+                  user={user}
+                  script={detail.data}
+                  scriptRoute={scriptRoute}
+                  projectId={project.id}
+                  onStarted={(id) => setExtractionErrors((prev) => {
+                    if (!prev[id]) return prev
+                    const next = { ...prev }
+                    delete next[id]
+                    return next
+                  })}
+                />
               </div>
             )}
           </div>
@@ -243,8 +282,22 @@ export function ScriptManagement() {
               <div className="script-reader-empty"><FileText size={24} aria-hidden="true" /><p>{query ? 'Try a different search.' : 'Scripts appear here when added.'}</p></div>
             )}
           </div>
-          {viewed && detail.data && <ScriptAssets user={user} project={project} script={detail.data}
-            scriptRoute={scriptRoute} assets={scriptAssets} />}
+          {viewed && detail.data && (
+            <ScriptAssets
+              user={user}
+              project={project}
+              script={detail.data}
+              scriptRoute={scriptRoute}
+              assets={scriptAssets}
+              extractionError={extractionErrors[viewed.id] || ''}
+              onDismissExtractionError={() => setExtractionErrors((prev) => {
+                if (!prev[viewed.id]) return prev
+                const next = { ...prev }
+                delete next[viewed.id]
+                return next
+              })}
+            />
+          )}
         </section>
       </div>
       {dialog && (

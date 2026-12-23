@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { canEditProject, workspaceRoles } from '../project-access.js'
+import { canAccessProjectType, canEditProject, workspaceRoles } from '../project-access.js'
 
 const videoFields = [['Scene', 'scene'], ['Shot Size', 'shotSize'], ['Camera Movement', 'cameraMovement'],
   ['Character Action', 'characterAction'], ['Orientation', 'orientation'], ['Spatial Relationship', 'spatialRelationship'],
@@ -39,9 +39,17 @@ export function createPostgresPlanningStore(pool) {
     revision, locked, updated_at AS "updatedAt" FROM creative_plans WHERE project_id=$1 AND script_id=$2`, [projectId, scriptId])
   const authorize = async (client, projectId, userId) => {
     const user = await one(client, 'SELECT * FROM users WHERE id=$1', [userId])
-    const project = await one(client, `SELECT id, owner_id AS "ownerId" FROM projects WHERE id=$1 AND
+    const project = await one(client, `SELECT id, owner_id AS "ownerId", type FROM projects WHERE id=$1 AND
       (owner_id=$2 OR EXISTS (SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2))`, [projectId, userId])
-    return user && project && workspaceRoles.has(user.role) && canEditProject(project, user)
+    let activePlan = null
+    if (user && !workspaceRoles.has(user.role)) {
+      activePlan = await one(client, `SELECT plan_id AS "planId", plan_name_snapshot AS "planName", plan_price_paise_snapshot AS "pricePaise"
+        FROM billing_payments
+        WHERE user_id=$1 AND credits_allocated=true AND payment_status IN ('captured','partially_refunded')
+        ORDER BY plan_price_paise_snapshot DESC, credits_allocated_at DESC NULLS LAST
+        LIMIT 1`, [userId])
+    }
+    return Boolean(user && project && canAccessProjectType(project.type, user, activePlan) && canEditProject(project, user))
   }
   return {
     getCreativePlan: (projectId, scriptId) => getPlan(pool, projectId, scriptId),

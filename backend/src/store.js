@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assetImageOptionsSchema, assetImageViewSchema, assetVariantsSchema, createAssetStore, flexibleImageAspectSchema, imageAssetSchema, scriptAssetSchema } from './asset-store.js'
-import { canEditProject, workspaceRoles } from './project-access.js'
+import { canAccessProjectType, canEditProject } from './project-access.js'
 import { createProjectSectionStore, projectSectionSchema } from './project-section-store.js'
 import { createProductionAgentStore, productionAgentSchema } from './production-agent-store.js'
 import { createCreativePlanStore, creativeDecisionSchema, creativePlanSchema } from './creative-plan-store.js'
@@ -296,12 +296,12 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     getStoryboardTable: storyboardTables.getStoryboardTable,
     saveStoryboardTableAudit: storyboardTables.saveStoryboardTableAudit,
     getStoryboard: storyboards.getStoryboard,
-    buildStoryboard(projectId, userId, scriptId, expectedTableRevision, message) {
+    buildStoryboard(projectId, userId, scriptId, expectedTableRevision, message, { activePlan = null } = {}) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const user = getUser.get(userId)
         const project = getProject.get(projectId, userId, userId)
-        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status: 'access-changed' }
+        if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) return { status: 'access-changed' }
 
         const script = scripts.getScript(projectId, scriptId)
         const table = storyboardTables.getStoryboardTable(projectId, scriptId)
@@ -321,12 +321,12 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
         if (db.isTransaction) db.exec('ROLLBACK')
       }
     },
-    saveStoryboardExchange(projectId, userId, script, expectedRevision, shots, message, reply) {
+    saveStoryboardExchange(projectId, userId, script, expectedRevision, shots, message, reply, { activePlan = null } = {}) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const user = getUser.get(userId)
         const project = getProject.get(projectId, userId, userId)
-        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status: 'access-changed' }
+        if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) return { status: 'access-changed' }
 
         const current = scripts.getScript(projectId, script.id)
         if (!current || current.updatedAt !== script.updatedAt || current.name !== script.name || current.content !== script.content) return { status: 'script-changed' }
@@ -368,12 +368,12 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
         return { created, variants: [...new Map(selected.map((item) => [item.id, item])).values()] }
       } finally { if (db.isTransaction) db.exec('ROLLBACK') }
     },
-    saveExtractedAssets(projectId, userId, source, drafts) {
+    saveExtractedAssets(projectId, userId, source, drafts, { activePlan = null } = {}) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const user = getUser.get(userId)
         const project = getProject.get(projectId, userId, userId)
-        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) {
+        if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) {
           return { status: 'access-changed' }
         }
         const current = scripts.getScript(projectId, source.id)

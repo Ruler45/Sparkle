@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { api } from './auth'
 import { trackAssetExtractionJobs } from './AssetExtractionMonitor'
 
-export function ExtractAssets({ user, script, scriptRoute, projectId }) {
+export function ExtractAssets({ user, script, scriptRoute, projectId, onStarted }) {
   const [starting, setStarting] = useState(false)
 
   async function extract() {
@@ -12,8 +12,9 @@ export function ExtractAssets({ user, script, scriptRoute, projectId }) {
     setStarting(true)
     try {
       const { job } = await api(user, `${scriptRoute}/extract-assets`, { method: 'POST' })
+      onStarted?.(script.id)
       trackAssetExtractionJobs(user.uid, projectId, [job])
-      toast.success(`Asset extraction started for ${script.name}`, { description: 'You can keep working while it runs.' })
+      toast.info(`Asset extraction started for ${script.name}`, { description: 'You can keep working while it runs.' })
     } catch (error) {
       toast.error('Could not start asset extraction', { description: error.message })
     } finally {

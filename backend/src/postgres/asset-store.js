@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getAssetImageViews } from '../asset-image-views.js'
-import { canEditProject, workspaceRoles } from '../project-access.js'
+import { canAccessProjectType, canEditProject, workspaceRoles } from '../project-access.js'
 
 const fields = `id,name,description,prompt,asset_type AS "type",image_url AS "imageUrl",project_id AS "projectId",
   base_asset_id AS "baseAssetId",remarks,created_by AS "createdBy",created_at AS "createdAt",updated_at AS "updatedAt"`
@@ -113,9 +113,17 @@ export function createPostgresAssetStore(pool) {
     saveExtractedAssets: (projectId, userId, source, drafts) => tx(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 2))', [projectId])
       const user = await one(client, 'SELECT * FROM users WHERE id=$1', [userId])
-      const project = await one(client, `SELECT id,owner_id AS "ownerId" FROM projects WHERE id=$1 AND
+      const project = await one(client, `SELECT id,owner_id AS "ownerId",type FROM projects WHERE id=$1 AND
         (owner_id=$2 OR EXISTS(SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2))`, [projectId,userId])
-      if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) return { status:'access-changed' }
+      let activePlan = null
+      if (user && !workspaceRoles.has(user.role)) {
+        activePlan = await one(client, `SELECT plan_id AS "planId", plan_name_snapshot AS "planName", plan_price_paise_snapshot AS "pricePaise"
+          FROM billing_payments
+          WHERE user_id=$1 AND credits_allocated=true AND payment_status IN ('captured','partially_refunded')
+          ORDER BY plan_price_paise_snapshot DESC, credits_allocated_at DESC NULLS LAST
+          LIMIT 1`, [userId])
+      }
+      if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) return { status:'access-changed' }
       const script = await one(client, 'SELECT name,content FROM project_scripts WHERE project_id=$1 AND id=$2 FOR UPDATE', [projectId,source.id])
       if (!script || script.name !== source.name || script.content !== source.content) return { status:'script-changed' }
       const known = new Map((await list(client, projectId)).map((asset) => [key(asset),asset]))

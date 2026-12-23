@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { canEditProject, workspaceRoles } from './project-access.js'
+import { canAccessProjectType, canEditProject, workspaceRoles } from './project-access.js'
 import { callArgoLinkText, completionEndpoint, defaultTextModel } from './argolink-client.js'
 import { BillingError } from './billing/errors.js'
 import { isCloudinaryVideoUrl } from './cloudinary-video.js'
@@ -281,9 +281,10 @@ export function startVideoTakeWorker(store, provider, billing = null, videoUploa
         if (!await store.claimVideoTake(take.id)) return
         const user = await store.getUser(take.userId)
         const project = await store.getProject(take.projectId, take.userId)
-        const canRunTake = user && project && canEditProject(project, user) && (
-          workspaceRoles.has(user.role) || project.type === 'independent'
-        )
+        const activePlan = user && !workspaceRoles.has(user.role) && billing?.store?.getUserHighestCapturedPlan
+          ? await billing.store.getUserHighestCapturedPlan(user.id)
+          : null
+        const canRunTake = user && project && canEditProject(project, user) && canAccessProjectType(project.type, user, activePlan)
         if (!canRunTake) {
           throw new VideoGenerationError('Project edit access changed before the take started.', false, 'ACCESS_CHANGED')
         }
