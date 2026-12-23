@@ -17,7 +17,18 @@ Branch `new_changes`. Actual generation and payment spend: **$0**. No remote Git
   - `frontend/vite.fixture.config.js`: standalone opt-in config (`envDir: false` — zero `.env`/`.env.local` loading), redirects relative + `/src/auth.jsx` + absolute auth imports to `fakeAuth.jsx`, hard-blocks `firebase/*` imports, binds strictly to `127.0.0.1:5179`, proxies `/api` strictly to `http://127.0.0.1:3011`. Never imported by `vite.config.js`.
   - `backend/scripts/local-fixture-server.js` enhanced with `--seed-demo` (offline SVG thumbnails, ready base assets, locked manual, 4-shot Moonseed table & built storyboard, seeded `MOONSEED` 9–10s title overlay, CORS for `http://127.0.0.1:5179`, outbound non-localhost `fetch` hard-blocked, `sahin.alam@kukufm.com` gifted **5,000 credits** via real audited gift flow).
 
-### Running offline fixture URLs for EDITH manual browser QA
+### Pass 3b fix (EDITH release-blocking finding on LLM pre-flight cap reservation)
+- Hardened `backend/src/argolink-client.js` & `backend/src/production-run-engine.js` (`enforceReservation: true`):
+  - Before ANY `fetchImpl` network call in a capped run, computes a conservative upper-bound token estimate from exact UTF-8 message bytes (`Math.ceil(bytes / 3) + 64`) + explicit positive integer `maxTokens`, prices it via `billing.pricingEngine.priceCompletedTokenUsage(...)`, and atomically reserves BOTH run budget (`store.reserveRunBudget`) AND wallet credits (`billing.walletService.reserveForGeneration`).
+  - Fails closed BEFORE network on missing pricing (`MODEL_PRICING_MISSING`), missing/invalid `maxTokens` (`UNBOUNDED_MAX_TOKENS`), insufficient remaining cap (`RUN_CAP_EXCEEDED`), or wallet restriction/shortfall.
+  - On confirmed 4xx rejection (including the early `return lastResponse` path caught by our new regression test!), refunds wallet AND releases run budget.
+  - On ambiguous network/5xx error or missing verifiable token usage, marks wallet job `unknown` / `PROVIDER_UNKNOWN` and holds BOTH wallet and run reservations without blind retry.
+  - On actual cost exceeding reserved bound, settles capped debit and raises `CAP_OVERSPEND_DETECTED` (never swallowed).
+  - Tracks real persisted `generation_jobs.id` receipts and prevents double-counting `settleRunBudget` across multi-call tasks (`create_base_prompts`, `audit_and_revise_manual`, `compile_video_prompt`).
+- Added `backend/test/argolink-cap-reservation.test.js` (6 new regression tests).
+- Verified: `node --test backend/test/*.test.js` → **92 passed, 0 failed, 0 skipped** (`5155.6ms`).
+
+## Running offline fixture URLs for EDITH manual browser QA
 - **UI:** `http://127.0.0.1:5179/app`
 - **API:** `http://127.0.0.1:3011` (`OFFLINE_FIXTURE_READY`, zero `.env`, zero live DB/Firebase)
 - **Seeded project:** `c8f9e250-11f5-4512-8fb2-8afc0724a976` (`QA — Moonseed (Offline Fixture)`)

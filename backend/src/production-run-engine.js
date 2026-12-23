@@ -96,9 +96,10 @@ export function createProductionRunEngine({
   }
 
   /**
-   * Executes an LLM provider call inside real billing context so argolink-client.js
-   * records exact token usage to generation_jobs + credit_transactions.
-   * NEVER invents charge deltas or receipt IDs; returns only real persisted ledger entries.
+   * Executes an LLM provider call inside a STRICTLY CAPPED billing context so
+   * argolink-client.js atomically reserves bounded input+maxTokens credits on BOTH
+   * the run cap AND wallet before any network call, then settles exact actual tokens.
+   * Tracks real persisted generation_jobs.id receipts — zero fake IDs or deltas.
    */
   async function runMeteredLlm({ run, project, user, label, fn }) {
     const billingCheck = assertBillingAvailable()
@@ -108,26 +109,26 @@ export function createProductionRunEngine({
       err.status = 503
       throw err
     }
-    const remainingCap = Math.max(0, run.maxPrepCredits - run.prepReserved - run.prepCaptured)
-    if (remainingCap <= 0) {
-      const err = new Error(`Prep cap reached (${run.prepCaptured}/${run.maxPrepCredits} credits captured) before "${label}".`)
-      err.code = 'RUN_CAP_EXCEEDED'
-      err.status = 402
-      throw err
-    }
     const recordedJobs = []
+    let budgetSettledByCalls = false
     const ctx = {
       billing,
       userId: user.id,
       projectId: project.id,
+      runId: run.id,
       label,
-      maxCredits: remainingCap,
+      enforceReservation: true,
+      reserveBudget: (amount) => store.reserveRunBudget(run.id, amount),
+      settleBudget: (reservedAmount, capturedAmount) => {
+        budgetSettledByCalls = true
+        return store.settleRunBudget(run.id, { reservedAmount, capturedAmount })
+      },
       onUsageRecorded: (entry) => recordedJobs.push(entry),
     }
     const value = await runWithBillingContext(ctx, fn)
     const totalCaptured = recordedJobs.reduce((sum, j) => sum + Number(j.consumedCredits || 0), 0)
     const jobIds = recordedJobs.map((j) => j.jobId).filter(Boolean)
-    return { value, totalCaptured, jobIds, receiptIds: [...jobIds], recordedJobs }
+    return { value, totalCaptured, jobIds, receiptIds: [...jobIds], recordedJobs, alreadySettledBudget: budgetSettledByCalls }
   }
 
   async function verifyAccessPolicyAndScript(run, { checkScriptHash = true } = {}) {
@@ -518,6 +519,7 @@ export function createProductionRunEngine({
           receiptIds: metered.receiptIds,
           output: { reused: false, count: candidates.length, candidates },
           chargeDelta: metered.totalCaptured,
+          alreadySettledBudget: metered.alreadySettledBudget,
         }
       }
 
@@ -591,6 +593,7 @@ export function createProductionRunEngine({
           artifactIds, jobIds, receiptIds,
           output: { generated: needPrompts.length, reused: assets.length - needPrompts.length },
           chargeDelta: totalCaptured,
+          alreadySettledBudget: true,
         }
       }
 
@@ -656,6 +659,7 @@ export function createProductionRunEngine({
           receiptIds: metered.receiptIds,
           output: { reused: false, revision: saved.revision },
           chargeDelta: metered.totalCaptured,
+          alreadySettledBudget: metered.alreadySettledBudget,
         }
       }
 
@@ -666,6 +670,7 @@ export function createProductionRunEngine({
         let audit = runDeterministicPlanAudit({ script, plan, assets, outputContract })
         let attempts = 0
         let totalCaptured = 0
+        let anySettledByCall = false
         const jobIds = []
         const receiptIds = []
 
@@ -690,6 +695,7 @@ export function createProductionRunEngine({
             script.updatedAt, plan.revision, `Auto-repair pass ${attempts}: ${fixNote}`,
           )
           totalCaptured += metered.totalCaptured
+          if (metered.alreadySettledBudget) anySettledByCall = true
           jobIds.push(...metered.jobIds)
           receiptIds.push(...metered.receiptIds)
           audit = runDeterministicPlanAudit({ script, plan, assets, outputContract })
@@ -709,6 +715,7 @@ export function createProductionRunEngine({
             issues: audit.issues,
             jobIds, receiptIds,
             chargeDelta: totalCaptured,
+            alreadySettledBudget: anySettledByCall,
             decision: {
               type: 'creative_plan_approval',
               risk: audit.hasHardViolations ? 'high' : 'medium',
@@ -731,6 +738,7 @@ export function createProductionRunEngine({
           jobIds, receiptIds,
           output: { revision: plan.revision, gradeCap: audit.gradeCap, repairAttempts: attempts },
           chargeDelta: totalCaptured,
+          alreadySettledBudget: anySettledByCall,
         }
       }
 
@@ -809,6 +817,7 @@ export function createProductionRunEngine({
           receiptIds: metered.receiptIds,
           output: { count: created.length, notes: metered.value?.notes ?? [] },
           chargeDelta: metered.totalCaptured,
+          alreadySettledBudget: metered.alreadySettledBudget,
         }
       }
 
@@ -904,6 +913,7 @@ export function createProductionRunEngine({
           receiptIds: metered.receiptIds,
           output: { reused: false, revision: saved.revision, shotCount: saved.shots.length },
           chargeDelta: metered.totalCaptured,
+          alreadySettledBudget: metered.alreadySettledBudget,
         }
       }
 
@@ -1032,6 +1042,7 @@ export function createProductionRunEngine({
           jobIds, receiptIds,
           output: { panelCount: compiled.length, panels: compiled },
           chargeDelta: totalCaptured,
+          alreadySettledBudget: true,
         }
       }
 

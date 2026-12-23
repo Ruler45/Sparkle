@@ -218,6 +218,9 @@ export async function callArgoLinkText({
   const cacheKey = `${resolvedBaseUrl}::${model}`
   const billingCtx = getBillingContext()
 
+  let strictReservation = null
+  const strictCapped = Boolean(billingCtx?.billing && billingCtx?.userId && billingCtx?.enforceReservation)
+
   // Pre-flight credit balance check (applies to ALL users, including admins).
   if (billingCtx?.billing && billingCtx?.userId) {
     const wallet = await billingCtx.billing.walletService.getWallet(billingCtx.userId)
@@ -229,15 +232,160 @@ export async function callArgoLinkText({
         availableCredits: wallet.availableCredits,
       })
     }
-    if (typeof billingCtx.maxCredits === 'number' && billingCtx.maxCredits <= 0) {
+    if (strictCapped) {
+      if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
+        throw new BillingError(400, 'Capped LLM call requires a positive integer maxTokens bound.', 'UNBOUNDED_MAX_TOKENS')
+      }
+      if (typeof billingCtx.reserveBudget !== 'function' || typeof billingCtx.settleBudget !== 'function') {
+        throw new BillingError(503, 'Atomic run budget reservation hooks are required for capped LLM calls.', 'BILLING_UNAVAILABLE')
+      }
+      const inputBytes = (messages || []).reduce(
+        (sum, m) => sum + (typeof m?.content === 'string' ? Buffer.byteLength(m.content, 'utf8') : 0),
+        0,
+      )
+      // Conservative upper-bound token estimate: ~3 UTF-8 bytes/token + framing overhead
+      const boundedUsage = {
+        promptTokens: Math.ceil(inputBytes / 3) + 64,
+        completionTokens: maxTokens,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+      }
+      const boundedQuote = await billingCtx.billing.pricingEngine.priceCompletedTokenUsage({ modelId: model, usage: boundedUsage })
+      if (!boundedQuote || !Number.isFinite(boundedQuote.requiredCredits) || boundedQuote.requiredCredits <= 0) {
+        throw new BillingError(409, `Token pricing is missing or inactive for model "${model}". Failing closed before provider call.`, 'MODEL_PRICING_MISSING')
+      }
+      const runReserve = await billingCtx.reserveBudget(boundedQuote.requiredCredits)
+      if (!runReserve?.ok) {
+        throw new BillingError(
+          402,
+          `Production run cap exceeded before LLM call (need ${boundedQuote.requiredCredits} reserved credits, ${runReserve?.remaining ?? 0} remaining).`,
+          runReserve?.code || 'RUN_CAP_EXCEEDED',
+          runReserve || undefined,
+        )
+      }
+      const idemKey = `run-llm:${billingCtx.runId || 'ctx'}:${randomUUID()}`
+      let walletResv
+      try {
+        walletResv = await billingCtx.billing.walletService.reserveForGeneration({
+          userId: billingCtx.userId,
+          projectId: billingCtx.projectId ?? null,
+          jobKind: 'text_agent',
+          aiModel: model,
+          parameters: boundedUsage,
+          estimatedProviderCostUsd: boundedQuote.estimatedCostUSD,
+          quotedCredits: boundedQuote.requiredCredits,
+          pricingVersion: boundedQuote.pricingVersion,
+          configSnapshot: boundedQuote.configSnapshot,
+          payload: { label: billingCtx.label || null, runId: billingCtx.runId || null, boundedUsage },
+          idempotencyKey: idemKey,
+          description: billingCtx.label ? `${billingCtx.label} (${model})` : `AI prompt / agent usage (${model})`,
+        })
+      } catch (walletErr) {
+        await billingCtx.settleBudget(boundedQuote.requiredCredits, 0)
+        throw walletErr
+      }
+      strictReservation = {
+        walletJobId: walletResv.job.id,
+        reservedCredits: boundedQuote.requiredCredits,
+        settled: false,
+      }
+    } else if (typeof billingCtx.maxCredits === 'number' && billingCtx.maxCredits <= 0) {
       throw new BillingError(402, 'Production run preparation credit cap reached before LLM call.', 'RUN_CAP_EXCEEDED', {
         remainingCap: 0,
       })
     }
   }
 
+  async function releaseOrHoldStrict(error, confirmedRejected) {
+    if (!strictReservation || strictReservation.settled) return
+    strictReservation.settled = true
+    if (confirmedRejected) {
+      await billingCtx.billing.walletService.settleFailure({
+        generationJobId: strictReservation.walletJobId,
+        refund: true,
+        errorMessage: error?.message || 'LLM request rejected before completion.',
+      })
+      await billingCtx.settleBudget(strictReservation.reservedCredits, 0)
+    } else {
+      // Ambiguous network/5xx error: keep wallet & run reservations held for reconciliation!
+      await billingCtx.billing.store.updateGenerationJobStatus(strictReservation.walletJobId, {
+        status: 'unknown',
+        lastError: error?.message || 'Ambiguous LLM provider error.',
+        publicStatusMessage: 'Provider status unknown — reservation held for reconciliation',
+      })
+      if (typeof billingCtx.onUsageRecorded === 'function') {
+        billingCtx.onUsageRecorded({
+          jobId: strictReservation.walletJobId,
+          consumedCredits: 0,
+          reservedHeldCredits: strictReservation.reservedCredits,
+          status: 'unknown',
+          model,
+        })
+      }
+    }
+  }
+
   async function meterSuccessfulResponse(response, normalizedPayload, format) {
     if (!billingCtx?.billing || !billingCtx?.userId) return
+    if (strictReservation) {
+      let data = normalizedPayload
+      if (!data) {
+        data = await response.clone().json().catch(() => null)
+      }
+      const rawUsage = data?.usage
+      const promptTokens = Number(rawUsage?.prompt_tokens ?? rawUsage?.input_tokens)
+      const completionTokens = Number(rawUsage?.completion_tokens ?? rawUsage?.output_tokens)
+      if (!Number.isFinite(promptTokens) || promptTokens < 0 || !Number.isFinite(completionTokens) || completionTokens < 0) {
+        const missingErr = new BillingError(502, `Provider response for "${model}" omitted verifiable token usage. Holding reservation for reconciliation.`, 'PROVIDER_UNKNOWN')
+        await releaseOrHoldStrict(missingErr, false)
+        throw missingErr
+      }
+      const cachedInputTokens = Number(rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.cache_read_input_tokens ?? 0)
+      const cacheWriteTokens = Number(rawUsage.cache_creation_input_tokens ?? 0)
+      const usage = {
+        promptTokens: Math.trunc(promptTokens),
+        completionTokens: Math.trunc(completionTokens),
+        cachedInputTokens: Number.isFinite(cachedInputTokens) ? Math.trunc(cachedInputTokens) : 0,
+        cacheWriteTokens: Number.isFinite(cacheWriteTokens) ? Math.trunc(cacheWriteTokens) : 0,
+      }
+      const priced = await billingCtx.billing.pricingEngine.priceCompletedTokenUsage({ modelId: model, usage })
+      if (!priced) {
+        const priceErr = new BillingError(409, `Pricing unavailable when settling "${model}" usage. Holding reservation for reconciliation.`, 'MODEL_PRICING_MISSING')
+        await releaseOrHoldStrict(priceErr, false)
+        throw priceErr
+      }
+      const overspent = priced.requiredCredits > strictReservation.reservedCredits
+      const finalCredits = Math.min(priced.requiredCredits, strictReservation.reservedCredits)
+      const settled = await billingCtx.billing.walletService.settleSuccess({
+        generationJobId: strictReservation.walletJobId,
+        actualProviderCostUsd: priced.estimatedCostUSD,
+        finalCredits,
+        metadata: { apiFormat: format, overspent, actualCredits: priced.requiredCredits, ...usage },
+      })
+      strictReservation.settled = true
+      const consumed = Number(settled.job.consumedCredits ?? finalCredits)
+      await billingCtx.settleBudget(strictReservation.reservedCredits, consumed)
+      if (typeof billingCtx.onUsageRecorded === 'function') {
+        billingCtx.onUsageRecorded({
+          jobId: strictReservation.walletJobId,
+          consumedCredits: consumed,
+          actualCredits: priced.requiredCredits,
+          overspent,
+          pricingVersion: priced.pricingVersion,
+          model,
+          duplicate: Boolean(settled.alreadySettled),
+        })
+      }
+      if (overspent) {
+        throw new BillingError(
+          409,
+          `Actual token cost (${priced.requiredCredits} cr) exceeded reserved cap bound (${strictReservation.reservedCredits} cr) for "${model}". Run halted for review.`,
+          'CAP_OVERSPEND_DETECTED',
+          { actualCredits: priced.requiredCredits, reservedCredits: strictReservation.reservedCredits, jobId: strictReservation.walletJobId },
+        )
+      }
+      return
+    }
     try {
       let data = normalizedPayload
       if (!data) {
@@ -312,13 +460,22 @@ export async function callArgoLinkText({
   for (let index = 0; index < formats.length; index++) {
     const format = formats[index]
     const url = endpointFor(resolvedBaseUrl, format)
-    const response = await fetchImpl(url, {
-      method: 'POST',
-      redirect: 'error',
-      signal,
-      headers: headersFor(format, resolvedKey),
-      body: JSON.stringify(buildPayload(format, { model, messages, maxTokens, responseFormat, reasoningEffort })),
-    })
+    let response
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        headers: headersFor(format, resolvedKey),
+        body: JSON.stringify(buildPayload(format, { model, messages, maxTokens, responseFormat, reasoningEffort })),
+      })
+    } catch (netErr) {
+      if (strictReservation) {
+        await releaseOrHoldStrict(netErr, false)
+        throw new BillingError(502, `LLM call outcome unknown for "${model}" (job ${strictReservation.walletJobId}). Reservation held safely for reconciliation.`, 'PROVIDER_UNKNOWN')
+      }
+      throw netErr
+    }
 
     if (response.ok) {
       modelEndpointCache.set(cacheKey, format)
@@ -341,6 +498,13 @@ export async function callArgoLinkText({
 
     const canFallback = index < formats.length - 1
     if (!canFallback) {
+      if (strictReservation) {
+        const confirmedRejected = response.status >= 400 && response.status < 500
+        await releaseOrHoldStrict(new Error(`Upstream HTTP ${response.status}`), confirmedRejected)
+        if (!confirmedRejected) {
+          throw new BillingError(502, `LLM provider returned HTTP ${response.status} for "${model}" (job ${strictReservation.walletJobId}). Reservation held for reconciliation.`, 'PROVIDER_UNKNOWN')
+        }
+      }
       if (firstErrorResponse && (looksLikeEndpointMismatch(response.status, '') || response.status === 404 || response.status === 401 || response.status === 403)) {
         return firstErrorResponse
       }
@@ -354,6 +518,13 @@ export async function callArgoLinkText({
     if (!firstErrorResponse) firstErrorResponse = lastResponse.clone()
 
     if (!looksLikeEndpointMismatch(response.status, errorText)) {
+      if (strictReservation) {
+        const confirmedRejected = response.status >= 400 && response.status < 500
+        await releaseOrHoldStrict(new Error(`Upstream HTTP ${response.status}`), confirmedRejected)
+        if (!confirmedRejected) {
+          throw new BillingError(502, `LLM provider returned HTTP ${response.status} for "${model}" (job ${strictReservation.walletJobId}). Reservation held for reconciliation.`, 'PROVIDER_UNKNOWN')
+        }
+      }
       return lastResponse
     }
   }
