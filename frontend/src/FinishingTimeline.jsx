@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, CheckCircle2, Film, Layers, Plus, RefreshCw, Save, Scissors, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, CheckCircle2, Download, Film, Layers, Plus, RefreshCw, Save, Scissors, ShieldCheck, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
 
@@ -17,6 +17,7 @@ export function FinishingTimeline({
   const [overlays, setOverlays] = useState([])
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
   const [playheadMs, setPlayheadMs] = useState(0)
   const [selectedStaleIds, setSelectedStaleIds] = useState(() => new Set())
@@ -194,6 +195,33 @@ export function FinishingTimeline({
     }
   }
 
+  async function exportFinishedCut() {
+    if (dirty || exporting || !clips.length) return
+    setExporting(true)
+    setError('')
+    try {
+      const blob = await api(user, `${editRoute}/export`, {
+        method: 'POST',
+        body: { revision },
+        responseType: 'blob',
+      })
+      const safeName = (project.name || 'episode-cut').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'episode-cut'
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${safeName}-rev${revision}-cut.mp4`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+      toast.success(`Finished cut exported (rev ${revision}). Accepted takes preserved.`)
+    } catch (err) {
+      setError(err.status === 409
+        ? (err.message || 'Episode edit or accepted takes changed. Click Reload to sync before exporting.')
+        : (err.message || 'Could not export finished cut.'))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   function selectAllStale() {
     setSelectedStaleIds(new Set(stalePanels.map((item) => item.panel.id)))
   }
@@ -221,14 +249,23 @@ export function FinishingTimeline({
           <span className="production-meta-pill">Rev {revision}</span>
           <span className="production-meta-pill">{fps} fps</span>
           <span className="production-meta-pill">{formatSec(totalDurationMs)} cut</span>
-          <button type="button" className="vw-pill-btn" onClick={() => void loadEdit()} disabled={saving}>
+          <button type="button" className="vw-pill-btn" onClick={() => void loadEdit()} disabled={saving || exporting}>
             <RefreshCw size={12} /> Reload
           </button>
           {canEdit && (
-            <button type="button" className="button button-primary compact" onClick={() => void saveTimeline()} disabled={saving || !dirty}>
+            <button type="button" className="button button-primary compact" onClick={() => void saveTimeline()} disabled={saving || exporting || !dirty}>
               <Save size={13} /> {saving ? 'Saving…' : dirty ? 'Save timeline' : 'Saved'}
             </button>
           )}
+          <button
+            type="button"
+            className="vw-pill-btn is-accent-tint"
+            onClick={() => void exportFinishedCut()}
+            disabled={saving || exporting || dirty || clips.length === 0}
+            title={dirty ? 'Save timeline changes before exporting' : clips.length === 0 ? 'Select accepted completed takes to export a finished cut' : `Export the saved cut (rev ${revision}) with trims, order, and timed overlays`}
+          >
+            <Download size={12} /> {exporting ? 'Exporting…' : 'Export finished cut'}
+          </button>
         </div>
       </header>
 

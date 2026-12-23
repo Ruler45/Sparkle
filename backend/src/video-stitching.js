@@ -1,5 +1,8 @@
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { execFile as execFileCallback } from 'node:child_process'
+import { createWriteStream } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -7,11 +10,154 @@ import ffmpegPath from 'ffmpeg-static'
 
 const execFile = promisify(execFileCallback)
 
+export const MAX_MEDIA_DOWNLOAD_BYTES = 250 * 1024 * 1024
+
 export class VideoStitchError extends Error {
   constructor(status, message) {
     super(message)
     this.status = status
   }
+}
+
+function isDisallowedIp(address) {
+  const ip = String(address || '').trim().toLowerCase()
+  const version = isIP(ip)
+  if (version === 4) {
+    const parts = ip.split('.').map(Number)
+    const [a, b] = parts
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (version === 6) {
+    if (ip === '::' || ip === '::1') return true
+    if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) return true
+    const v4Mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+    if (v4Mapped) return isDisallowedIp(v4Mapped[1])
+    // Node's WHATWG URL parser normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1
+    const v4MappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+    if (v4MappedHex) {
+      const hi = Number.parseInt(v4MappedHex[1], 16)
+      const lo = Number.parseInt(v4MappedHex[2], 16)
+      return isDisallowedIp(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+    }
+    return false
+  }
+  return false
+}
+
+export function validateMediaFetchUrl(rawUrl) {
+  let url
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    throw new VideoStitchError(400, 'One of the selected takes does not have a valid video URL.')
+  }
+  if (url.protocol !== 'https:') {
+    throw new VideoStitchError(400, 'Only HTTPS media URLs are allowed for export.')
+  }
+  if (url.username || url.password) {
+    throw new VideoStitchError(400, 'Media URLs must not contain embedded credentials.')
+  }
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    throw new VideoStitchError(400, 'Private or local media URLs are not allowed for export.')
+  }
+  if (isIP(hostname) && isDisallowedIp(hostname)) {
+    throw new VideoStitchError(400, 'Private or local media URLs are not allowed for export.')
+  }
+  return url
+}
+
+export async function downloadMediaToFile(rawUrl, destPath, {
+  fetchImpl = fetch,
+  lookupImpl = dnsLookup,
+  maxBytes = MAX_MEDIA_DOWNLOAD_BYTES,
+  timeoutMs = 120_000,
+  label = 'take',
+} = {}) {
+  const url = validateMediaFetchUrl(rawUrl)
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (fetchImpl === fetch && !isIP(hostname)) {
+    let records
+    try {
+      records = await lookupImpl(hostname, { all: true, verbatim: true })
+    } catch {
+      throw new VideoStitchError(502, `Could not resolve media host for ${label}.`)
+    }
+    if (!Array.isArray(records) || !records.length || records.some((rec) => isDisallowedIp(rec.address))) {
+      throw new VideoStitchError(400, 'Private or local media URLs are not allowed for export.')
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(url.href, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch {
+    throw new VideoStitchError(502, `Could not download ${label} for export.`)
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new VideoStitchError(502, `Could not download ${label} for export (HTTP ${response.status}).`)
+  }
+  const contentLengthHeader = response.headers?.get?.('content-length')
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {})
+      throw new VideoStitchError(413, `${label} exceeds the maximum allowed video download size.`)
+    }
+  }
+
+  let totalBytes = 0
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const writer = createWriteStream(destPath)
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = Buffer.from(value)
+        totalBytes += chunk.length
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          writer.destroy()
+          await rm(destPath, { force: true }).catch(() => {})
+          throw new VideoStitchError(413, `${label} exceeds the maximum allowed video download size.`)
+        }
+        if (!writer.write(chunk)) {
+          await new Promise((resolve, reject) => {
+            writer.once('drain', resolve)
+            writer.once('error', reject)
+          })
+        }
+      }
+      await new Promise((resolve, reject) => {
+        writer.end((err) => (err ? reject(err) : resolve()))
+      })
+    } catch (error) {
+      writer.destroy()
+      if (error instanceof VideoStitchError) throw error
+      throw new VideoStitchError(502, `Could not save ${label} for export.`)
+    }
+  } else {
+    const bytes = Buffer.from(await response.arrayBuffer())
+    totalBytes = bytes.length
+    if (totalBytes > maxBytes) {
+      throw new VideoStitchError(413, `${label} exceeds the maximum allowed video download size.`)
+    }
+    await writeFile(destPath, bytes)
+  }
+  if (totalBytes <= 0) {
+    await rm(destPath, { force: true }).catch(() => {})
+    throw new VideoStitchError(502, `${label} returned an empty video file.`)
+  }
+  return { filePath: destPath, bytes: totalBytes }
 }
 
 async function probeClip(ffmpegBin, filePath) {
@@ -43,31 +189,8 @@ export async function stitchVideos(videoUrls, { fetchImpl = fetch, ffmpegBin = f
   const workDir = await mkdtemp(join(tmpdir(), 'sparkle-stitch-'))
   try {
     const inputPaths = await Promise.all(videoUrls.map(async (rawUrl, index) => {
-      let url
-      try {
-        url = new URL(rawUrl)
-      } catch {
-        throw new VideoStitchError(400, 'One of the selected takes does not have a valid video URL.')
-      }
-      if (!['https:', 'http:'].includes(url.protocol)) {
-        throw new VideoStitchError(400, 'One of the selected takes uses an unsupported video URL protocol.')
-      }
-      let response
-      try {
-        response = await fetchImpl(url.href, { signal: AbortSignal.timeout(120_000) })
-      } catch {
-        throw new VideoStitchError(502, `Could not download take ${index + 1} for stitching.`)
-      }
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => {})
-        throw new VideoStitchError(502, `Could not download take ${index + 1} for stitching (HTTP ${response.status}).`)
-      }
-      const bytes = Buffer.from(await response.arrayBuffer())
-      if (!bytes.length) {
-        throw new VideoStitchError(502, `Take ${index + 1} returned an empty video file.`)
-      }
       const filePath = join(workDir, `clip-${String(index).padStart(4, '0')}.mp4`)
-      await writeFile(filePath, bytes)
+      await downloadMediaToFile(rawUrl, filePath, { fetchImpl, label: `take ${index + 1}` })
       return filePath
     }))
 

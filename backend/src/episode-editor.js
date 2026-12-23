@@ -44,9 +44,10 @@ export function escapeDrawtext(text = '') {
 /**
  * Validates an EpisodeEditRevision: clips, missing takes, trim bounds, and overlays.
  */
-export function validateEpisodeEdit({ edit, panels = [], takes = [], outputContract = {} }) {
+export function validateEpisodeEdit({ edit, panels = [], takes = [], outputContract = {}, requireSelected = false }) {
   const issues = []
   const takeById = new Map(takes.map((t) => [t.id, t]))
+  const panelIds = new Set(panels.map((p) => p.id))
   const clips = Array.isArray(edit?.clips) ? edit.clips : []
   const overlays = Array.isArray(edit?.overlays) ? edit.overlays : []
   const fps = Number.isInteger(edit?.fps) && edit.fps >= 12 && edit.fps <= 60 ? edit.fps : 24
@@ -69,8 +70,12 @@ export function validateEpisodeEdit({ edit, panels = [], takes = [], outputContr
     const coveredPanels = new Set()
     for (const [index, clip] of clips.entries()) {
       const take = takeById.get(clip.takeId)
-      if (!take || take.status !== 'completed' || !take.videoUrl) {
-        issues.push({ code: 'MISSING_TAKE', index, takeId: clip.takeId, message: `Clip ${index + 1} references a missing or incomplete take.` })
+      if (!take || take.status !== 'completed' || !take.videoUrl || (panels.length && !panelIds.has(take.panelId))) {
+        issues.push({ code: 'MISSING_TAKE', index, takeId: clip.takeId, message: `Clip ${index + 1} references a missing, foreign, or incomplete take.` })
+        continue
+      }
+      if (requireSelected && !take.isSelected) {
+        issues.push({ code: 'TAKE_NOT_SELECTED', index, takeId: clip.takeId, message: `Clip ${index + 1} references a take that is no longer the accepted selection. Refresh and re-save the timeline.` })
         continue
       }
       coveredPanels.add(take.panelId)
@@ -177,6 +182,7 @@ export async function probeMediaFile(filePath, { ffmpegBin = ffmpegPath, expecte
  */
 export async function exportEpisodeMp4({
   clipPaths,
+  clips,
   overlays = [],
   aspectRatio = '16:9',
   resolution = '480p',
@@ -185,12 +191,32 @@ export async function exportEpisodeMp4({
   ffmpegBin = ffmpegPath,
 }) {
   if (!ffmpegBin) throw new Error('FFmpeg binary is unavailable.')
-  if (!Array.isArray(clipPaths) || !clipPaths.length) throw new Error('Provide at least one clip to export.')
+  const rawInputs = Array.isArray(clips) && clips.length
+    ? clips
+    : Array.isArray(clipPaths)
+      ? clipPaths.map((filePath) => ({ filePath }))
+      : []
+  if (!rawInputs.length) throw new Error('Provide at least one clip to export.')
 
   const { width, height } = targetDimensionsFor(aspectRatio, resolution)
   const workDir = await mkdtemp(join(tmpdir(), 'sparkle-episode-export-'))
   try {
-    const probed = await Promise.all(clipPaths.map((p) => probeMediaFile(p, { ffmpegBin })))
+    const probed = await Promise.all(rawInputs.map(async (item, i) => {
+      const clip = await probeMediaFile(item.filePath, { ffmpegBin })
+      if (!clip.playable) throw new Error(`Clip ${i + 1} is not a playable video file.`)
+      const fullMs = Math.round((clip.duration || 0) * 1000)
+      const trimStartMs = Number.isInteger(item.trimStartMs) ? Math.max(0, item.trimStartMs) : 0
+      const trimEndMs = Number.isInteger(item.trimEndMs) ? Math.min(fullMs || item.trimEndMs, item.trimEndMs) : fullMs
+      if (trimEndMs <= trimStartMs) {
+        throw new Error(`Clip ${i + 1} trim end (${trimEndMs}ms) must exceed trim start (${trimStartMs}ms).`)
+      }
+      return {
+        ...clip,
+        trimStartMs,
+        trimEndMs,
+        trimmedDurationSec: (trimEndMs - trimStartMs) / 1000,
+      }
+    }))
     const anyAudio = probed.some((c) => c.hasAudio)
     const inputs = []
     const filterParts = []
@@ -198,14 +224,17 @@ export async function exportEpisodeMp4({
 
     probed.forEach((clip, i) => {
       inputs.push('-i', clip.filePath)
+      const startSec = (clip.trimStartMs / 1000).toFixed(3)
+      const endSec = (clip.trimEndMs / 1000).toFixed(3)
+      const trimVideo = `trim=start=${startSec}:end=${endSec},setpts=PTS-STARTPTS,`
       filterParts.push(
-        `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`,
+        `[${i}:v]${trimVideo}scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`,
       )
       if (anyAudio) {
         if (clip.hasAudio) {
-          filterParts.push(`[${i}:a]aformat=sample_rates=48000:channel_layouts=stereo[a${i}]`)
+          filterParts.push(`[${i}:a]atrim=start=${startSec}:end=${endSec},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[a${i}]`)
         } else {
-          filterParts.push(`anullsrc=channel_layout=stereo:sample_rate=48000:d=${(clip.duration || 1).toFixed(3)}[a${i}]`)
+          filterParts.push(`anullsrc=channel_layout=stereo:sample_rate=48000:d=${clip.trimmedDurationSec.toFixed(3)}[a${i}]`)
         }
         concatStreams.push(`[v${i}][a${i}]`)
       } else {
@@ -231,10 +260,27 @@ export async function exportEpisodeMp4({
       outputPath,
     ], { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 })
 
-    const verification = await probeMediaFile(outputPath, {
+    const rawVerification = await probeMediaFile(outputPath, {
       ffmpegBin,
       expected: { aspectRatio, ...(expectedDurationSeconds ? { duration: expectedDurationSeconds } : {}) },
     })
+    const resolutionMatch = rawVerification.width === width && rawVerification.height === height
+    const durationMatch = expectedDurationSeconds
+      ? Math.abs((rawVerification.duration ?? 0) - expectedDurationSeconds) <= 0.5
+      : true
+    const verification = {
+      ...rawVerification,
+      expectedWidth: width,
+      expectedHeight: height,
+      expectedDurationSeconds,
+      resolutionMatch,
+      durationMatch,
+    }
+    if (!verification.playable || !verification.conformance.conformant || !resolutionMatch || !durationMatch) {
+      throw new Error(
+        `Exported MP4 failed metadata verification (${verification.width}x${verification.height} vs ${width}x${height}, ${verification.duration}s vs ${expectedDurationSeconds ?? 'auto'}s).`,
+      )
+    }
     const buffer = await readFile(outputPath)
     return { buffer, verification, overlayCount: overlays.length }
   } finally {

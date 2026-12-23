@@ -206,7 +206,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -1751,7 +1751,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.locals.videoWorker = registerVideoWorkspace(app, {
-    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo, billing,
+    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo, billing, ...(mediaFetchImpl ? { mediaFetchImpl } : {}),
   })
 
   if (typeof store.recoverInterruptedProductionRuns === 'function') {

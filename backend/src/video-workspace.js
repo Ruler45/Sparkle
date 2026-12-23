@@ -9,14 +9,14 @@ import { randomUUID } from 'node:crypto'
 import { startVideoTakeWorker, VideoGenerationError } from './video-generation.js'
 import { updateBillingContext } from './billing/context.js'
 import { mergeHandbooks, resolveVisualHandbook } from './handbooks.js'
-import { stitchVideos, VideoStitchError } from './video-stitching.js'
+import { downloadMediaToFile, stitchVideos, VideoStitchError } from './video-stitching.js'
 import {
   OutputContractError,
   preflightVideoSubmission,
   resolveEffectiveOutputContract,
 } from './output-contract.js'
 import { validateCompiledGroup, validateShotTimeline } from './group-compiler.js'
-import { validateEpisodeEdit } from './episode-editor.js'
+import { exportEpisodeMp4, validateEpisodeEdit } from './episode-editor.js'
 import { availableResolutions, baseVideoModel, groupVideoShots, maxVideoPrompt, panelReferences, videoModels } from './video-panels.js'
 import { emptyVideoPanel } from './video-workspace-store.js'
 
@@ -111,7 +111,7 @@ function panelDraftData(project, model, panel, draft, assets) {
   }
 }
 
-export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo = null, billing = null }) {
+export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo = null, billing = null, mediaFetchImpl = fetch }) {
   const route = '/api/projects/:projectId/production-agent/scripts/:scriptId/video-workspace'
   const worker = startVideoTakeWorker(store, videoProvider, billing, uploadVideo)
 
@@ -614,6 +614,62 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     res.json({ edit: saved, validation })
   })
 
+  app.post(`${episodeEditRoute}/export`, agentJson, async (req, res) => {
+    const { script, panels } = await workspace(req.project, req.params.scriptId)
+    const takes = await store.listVideoTakes(req.project.id, req.params.scriptId)
+    const effective = resolveEffectiveOutputContract(req.project)
+    const edit = store.getEpisodeEdit ? await store.getEpisodeEdit(req.project.id, req.params.scriptId) : null
+    const currentRevision = edit?.revision ?? 0
+    const body = req.body ?? {}
+    if (body.revision !== undefined && body.revision !== currentRevision) {
+      throw new VideoWorkspaceError(409, 'This episode edit changed. Reload and review the latest revision before exporting.')
+    }
+    const validation = validateEpisodeEdit({ edit, panels, takes, outputContract: effective, requireSelected: true })
+    if (validation.issues.length) {
+      const hasConflict = validation.issues.some((i) => i.code === 'TAKE_NOT_SELECTED' || i.code === 'MISSING_TAKE')
+      throw new VideoWorkspaceError(hasConflict ? 409 : 400, validation.issues[0].message)
+    }
+    if (!validation.resolvedClips.length) {
+      throw new VideoWorkspaceError(400, 'No accepted completed takes are available to export.')
+    }
+
+    const workDir = await mkdtemp(join(tmpdir(), 'sparkle-cut-dl-'))
+    try {
+      const downloadedClips = await Promise.all(validation.resolvedClips.map(async (clip, index) => {
+        const filePath = join(workDir, `clip-${String(index).padStart(4, '0')}.mp4`)
+        await downloadMediaToFile(clip.videoUrl, filePath, { fetchImpl: mediaFetchImpl, label: `clip ${index + 1}` })
+        return {
+          filePath,
+          trimStartMs: clip.trimStartMs,
+          trimEndMs: clip.trimEndMs,
+        }
+      }))
+      const { buffer, verification, overlayCount } = await exportEpisodeMp4({
+        clips: downloadedClips,
+        overlays: validation.overlays,
+        aspectRatio: effective.aspectRatio,
+        resolution: effective.resolution,
+        fps: validation.fps,
+        expectedDurationSeconds: validation.totalDurationMs / 1000,
+      })
+      const safeName = (script.name || 'episode-cut').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'episode-cut'
+      res.set('Content-Type', 'video/mp4')
+      res.set('Content-Disposition', `attachment; filename="${safeName}-rev${currentRevision}-cut.mp4"`)
+      res.set('X-Episode-Edit-Revision', String(currentRevision))
+      res.set('X-Export-Width', String(verification.width ?? ''))
+      res.set('X-Export-Height', String(verification.height ?? ''))
+      res.set('X-Export-Duration-Ms', String(Math.round((verification.duration ?? 0) * 1000)))
+      res.set('X-Export-Overlays', String(overlayCount))
+      res.send(buffer)
+    } catch (error) {
+      if (error instanceof VideoStitchError) throw new VideoWorkspaceError(error.status, error.message)
+      if (error instanceof VideoWorkspaceError) throw error
+      throw new VideoWorkspaceError(502, error?.message || 'Could not export the finished cut.')
+    } finally {
+      await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
   app.put(`${route}/panels/:panelId`, requireEditor, agentJson, async (req, res) => {
     const body = req.body ?? {}
     const { script, model, panel, draft, assets } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
@@ -920,7 +976,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const { clips, script } = await exportSelection(req)
     const orderedUrls = clips.map(({ take }) => take.videoUrl)
     try {
-      const videoBuffer = await stitchVideos(orderedUrls)
+      const videoBuffer = await stitchVideos(orderedUrls, { fetchImpl: mediaFetchImpl })
       const safeName = (script.name || 'stitched-video').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'stitched-video'
       res.set('Content-Type', 'video/mp4')
       res.set('Content-Disposition', `attachment; filename="${safeName}-stitched.mp4"`)
