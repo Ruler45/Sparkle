@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react'
+import { Component, Suspense, useEffect, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronsUpDown, Clapperboard, Coins, CreditCard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -45,6 +45,38 @@ function SidebarAccount({ user, profile, leave }) {
       </div>
     </details>
   )
+}
+
+class WorkspaceErrorBoundary extends Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+  componentDidCatch(error) {
+    console.error('Sparkle UI error boundary caught:', error)
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <section className="po-card" role="alert" style={{ margin: 24, padding: 20 }}>
+          <h1>Something went wrong in this view</h1>
+          <p className="p2-muted">{this.state.error.message || 'An unexpected rendering error occurred.'}</p>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <button type="button" className="button button-primary compact" onClick={() => this.setState({ error: null })}>
+              Try again
+            </button>
+            <button type="button" className="button button-outline compact" onClick={() => window.location.reload()}>
+              Reload page
+            </button>
+          </div>
+        </section>
+      )
+    }
+    return this.props.children
+  }
 }
 
 export function Workspace() {
@@ -111,7 +143,7 @@ export function Workspace() {
       )}
       <main className={`app-main page-width${projectView ? '' : ' has-workspace-sidebar'}`}>
         {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-        {profile.data ? <Outlet context={{ user, profile: profile.data, leave, refreshProfile: profile.reload }} /> : <Feedback resource={profile} loading="Opening your workspace…" />}
+        {profile.data ? <WorkspaceErrorBoundary key={location.pathname + location.search}><Outlet context={{ user, profile: profile.data, leave, refreshProfile: profile.reload }} /></WorkspaceErrorBoundary> : <Feedback resource={profile} loading="Opening your workspace…" />}
       </main>
     </div>
     </BillingProvider>

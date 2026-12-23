@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, Bot, CheckCircle2, Clock, Pause, Play, RefreshCw, ShieldOff, Square, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Bot, CheckCircle2, Clock, Pause, Play, RefreshCw, ShieldOff, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
-import { formatCredits } from './billing'
+import { formatCredits, notifyBillingUpdated } from './billing'
 
 const statusTone = {
   PLANNED: 'pending',
@@ -35,6 +35,12 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
   const [goal, setGoal] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const onArtifactsChangedRef = useRef(onArtifactsChanged)
+  const lastNotifiedStateRef = useRef('')
+
+  useEffect(() => {
+    onArtifactsChangedRef.current = onArtifactsChanged
+  }, [onArtifactsChanged])
 
   const loadRuns = useCallback(async () => {
     if (!script?.id) return
@@ -78,10 +84,16 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
   }, [activeId, detail?.run?.state, loadDetail])
 
   useEffect(() => {
-    if (detail?.run?.state === 'RENDER_READY' || detail?.run?.state === 'WAITING_APPROVAL') {
-      onArtifactsChanged?.()
-    }
-  }, [detail?.run?.state, onArtifactsChanged])
+    const runId = detail?.run?.id
+    const state = detail?.run?.state
+    if (!runId || !state) return
+    const key = `${runId}:${state}`
+    if (!['RENDER_READY', 'WAITING_APPROVAL', 'BLOCKED', 'FAILED', 'CANCELED'].includes(state)) return
+    if (lastNotifiedStateRef.current === key) return
+    lastNotifiedStateRef.current = key
+    notifyBillingUpdated()
+    onArtifactsChangedRef.current?.()
+  }, [detail?.run?.id, detail?.run?.state])
 
   async function startRun(event) {
     event.preventDefault()

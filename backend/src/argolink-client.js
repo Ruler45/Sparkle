@@ -243,10 +243,11 @@ export async function callArgoLinkText({
         (sum, m) => sum + (typeof m?.content === 'string' ? Buffer.byteLength(m.content, 'utf8') : 0),
         0,
       )
-      // Conservative upper-bound token estimate: ~3 UTF-8 bytes/token + framing overhead
+      // Worst-case UTF-8 byte bound: 1 byte = 1 token (conservative for CJK/Indic/emoji/symbols) + overhead + reasoning reserve
+      const reasoningBound = isGptReasoningModel(model) ? maxTokens : 0
       const boundedUsage = {
-        promptTokens: Math.ceil(inputBytes / 3) + 64,
-        completionTokens: maxTokens,
+        promptTokens: inputBytes + 128,
+        completionTokens: maxTokens + reasoningBound,
         cachedInputTokens: 0,
         cacheWriteTokens: 0,
       }

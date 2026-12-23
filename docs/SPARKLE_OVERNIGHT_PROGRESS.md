@@ -28,6 +28,18 @@ Branch `new_changes`. Actual generation and payment spend: **$0**. No remote Git
 - Added `backend/test/argolink-cap-reservation.test.js` (6 new regression tests).
 - Verified: `node --test backend/test/*.test.js` → **92 passed, 0 failed, 0 skipped** (`5155.6ms`).
 
+## Pass 4 fixes (EDITH Chrome E2E findings — all P0s repaired & live-verified)
+- **`VideoWorkspace.jsx` blank screen (`ReferenceError: panels is not defined`):** fixed `<FinishingTimeline panels={data.panels} ... />`.
+- **`AutonomousRunPanel.jsx` `Maximum update depth exceeded` loop + stale snapshot & wallet badge:** moved `onArtifactsChanged` into a ref, fired once per `(run.id, run.state)` transition via `lastNotifiedStateRef`, called `notifyBillingUpdated()` on terminal/checkpoint transitions so wallet header updates immediately (`5,000` → `4,961`), and stabilized callback in `VideoProduction.jsx` with `useCallback` (also added `WorkspaceErrorBoundary` around `<Outlet />` in `Workspace.jsx` so runtime errors show a recoverable card instead of a blank screen).
+- **Preflight falsely showing `Ready` on brand-new template:** `computeStalenessGraph()` in `backend/src/studio-extensions.js` now explicitly flags missing base assets, missing/unlocked Director Manual, missing Storyboard Table, and missing built Storyboard (`readyToRender: false`, `affectedStageCount: 4` on fresh template).
+- **Model routing ignoring chosen project model:** `recommendModelPolicy()` in `backend/src/studio-extensions.js` now respects the user's selected `outputContract.videoModelId` (`happywan`, `respectsSelectedModel: true`) when it supports the requested resolution, listing alternatives separately.
+- **LLM worst-case UTF-8 byte token bound:** tightened `backend/src/argolink-client.js` from `Math.ceil(bytes / 3) + 64` to worst-case `inputBytes + 128` (1 UTF-8 byte = 1 token for CJK/Indic/emoji/symbols) plus `reasoningBound` for GPT-5/6 reasoning models; added emoji UTF-8 regression test in `backend/test/argolink-cap-reservation.test.js`.
+- **Verification evidence:**
+  - `node --test backend/test/*.test.js` → **93 passed, 0 failed, 0 skipped** (`6197.4ms`)
+  - Production Vite build (`envDir: false`, `build.write: false`) → **`VITE_PROD_BUILD_OK`**
+  - Live proxy probe on `http://127.0.0.1:5179` → `CHROME_E2E_FIX_PROBE_OK {"templateReady":false,"templateBlockers":4,"recommendedModel":"happywan","captured":39,"walletAfter":4961,"nextAction":"Review prompts & quote video takes"}`
+- **Live fixture ready on same ports:** UI `http://127.0.0.1:5179/app`, API `http://127.0.0.1:3011` (seeded project `f187c4bc-11c3-463b-9d84-625a2754231c`, script `d59e79d5-0a32-45c3-9523-57bf4d5a7e66`; note probe already executed one `RENDER_READY` run on this instance so wallet is `4,961` and next action is `Review prompts & quote video takes`).
+
 ## Running offline fixture URLs for EDITH manual browser QA
 - **UI:** `http://127.0.0.1:5179/app`
 - **API:** `http://127.0.0.1:3011` (`OFFLINE_FIXTURE_READY`, zero `.env`, zero live DB/Firebase)

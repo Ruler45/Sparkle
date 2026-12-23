@@ -1313,7 +1313,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         user={user}
         project={project}
         scriptId={scriptId}
-        panels={panels}
+        panels={data.panels}
         takesFor={takesFor}
         assets={data.assets ?? []}
         aspectRatio={data.aspectRatio || project.videoAspectRatio || '16:9'}

@@ -144,10 +144,10 @@ test('missing pricing and missing maxTokens fail closed BEFORE network dispatch'
 test('cumulative multi-call cap reserves, settles exact usage, releases excess, and blocks call 2 before network', async () => {
   const { billing, fund } = setupBilling()
   await fund()
-  // Call bounded cost at 1.0/4.0 USD/1M, 2600 cr/USD:
-  // input ~100 tok ($0.0001) + maxTokens=1000 ($0.004) = $0.0041 -> 11 cr bounded reserve!
-  // Give cap=20 so Call 1 succeeds (actual ~10 cr captured), leaving ~10 cr < 11 cr required for Call 2!
-  const budget = makeBudgetTracker(20)
+  // Call bounded cost at 1.0/4.0 USD/1M, 2600 cr/USD (worst-case UTF-8 bytes + 128 + reasoning reserve):
+  // input (5+128=133 tok => $0.000133) + completion+reasoning (2000 tok => $0.008) = $0.008133 -> 22 cr bounded reserve!
+  // Give cap=30 so Call 1 succeeds (actual ~10 cr captured), leaving ~20 cr < 22 cr required for Call 2!
+  const budget = makeBudgetTracker(30)
   const receipts = []
   let calls = 0
 
@@ -283,4 +283,26 @@ test('actual cost exceeding reserved bound raises CAP_OVERSPEND_DETECTED (never 
   )
   assert.equal(budget.state.reserved, 0)
   assert.ok(budget.state.captured > 0)
+})
+
+test('non-English/emoji UTF-8 byte worst-case bound rejects undersized cap before network', async () => {
+  const { billing, fund } = setupBilling()
+  await fund()
+  // 2000 emojis = 8000 UTF-8 bytes (NOT 2000/3 chars!). Worst-case reserve must exceed 20 cr.
+  const budget = makeBudgetTracker(20)
+  let called = 0
+  await assert.rejects(
+    runWithBillingContext({
+      billing, userId: 'u1', projectId: 'p1', runId: 'r-utf8',
+      enforceReservation: true,
+      reserveBudget: (n) => budget.reserveBudget(n),
+      settleBudget: (r, c) => budget.settleBudget(r, c),
+    }, () => callArgoLinkText({
+      apiKey: 'k', model: 'gpt-6.1-terra', maxTokens: 100,
+      messages: [{ role: 'user', content: '🎬'.repeat(2000) }],
+      fetchImpl: async () => { called += 1; return Response.json({}) },
+    })),
+    (err) => err.code === 'RUN_CAP_EXCEEDED',
+  )
+  assert.equal(called, 0)
 })

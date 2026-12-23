@@ -35,15 +35,18 @@ export const STARTER_TEMPLATES = Object.freeze([
 export function recommendModelPolicy(outputContract = {}) {
   const aspect = outputContract.aspectRatio || '16:9'
   const resolution = outputContract.resolution || '480p'
+  const selectedModelId = outputContract.videoModelId || null
   const targetSec = outputContract.targetDurationMs ? Math.round(outputContract.targetDurationMs / 1000) : 10
   const candidates = videoModels.map((model) => {
     const supportsResolution = model.resolutions.includes(resolution)
+    const isSelected = Boolean(selectedModelId && model.id === selectedModelId)
     const maxSec = model.maxSeconds ?? 15
     const panelsNeeded = Math.max(1, Math.ceil(targetSec / maxSec))
-    const baseScore = (supportsResolution ? 50 : 0) + (model.maxImages ? Math.min(20, model.maxImages * 4) : 0) + Math.min(20, maxSec)
+    const baseScore = (isSelected && supportsResolution ? 1000 : 0) + (supportsResolution ? 50 : 0) + (model.maxImages ? Math.min(20, model.maxImages * 4) : 0) + Math.min(20, maxSec)
     return {
       modelId: model.id,
       name: model.name,
+      isSelected,
       supportsResolution,
       supportedResolutions: model.resolutions,
       maxSeconds: maxSec,
@@ -54,14 +57,17 @@ export function recommendModelPolicy(outputContract = {}) {
       maxAudios: model.maxAudios ?? 0,
       fitScore: baseScore,
       neverAutoUpgradeResolution: true,
-      rationale: supportsResolution
-        ? `Supports requested ${resolution} at ${aspect}; splits ${targetSec}s into ${panelsNeeded} panel(s) (max ${maxSec}s/panel).`
-        : `Does not support requested ${resolution}; explicit user confirmation required before switching resolution.`,
+      respectsSelectedModel: isSelected && supportsResolution,
+      rationale: isSelected && supportsResolution
+        ? `Matches your chosen project model (${model.name}) at ${resolution}/${aspect}; splits ${targetSec}s into ${panelsNeeded} panel(s) (max ${maxSec}s/panel).`
+        : supportsResolution
+          ? `Alternative supporting ${resolution} at ${aspect}; splits ${targetSec}s into ${panelsNeeded} panel(s) (max ${maxSec}s/panel).`
+          : `Does not support requested ${resolution}; explicit user confirmation required before switching resolution.`,
     }
   }).sort((a, b) => b.fitScore - a.fitScore)
 
   return {
-    effectiveContract: { aspectRatio: aspect, resolution, targetSeconds: targetSec },
+    effectiveContract: { aspectRatio: aspect, resolution, targetSeconds: targetSec, selectedModelId },
     recommended: candidates[0] ?? null,
     alternatives: candidates.slice(1),
   }
@@ -69,19 +75,38 @@ export function recommendModelPolicy(outputContract = {}) {
 
 export function computeStalenessGraph({ script, assets = [], variants = [], plan = null, table = null, storyboard = null, outputContract = null }) {
   const parsed = parseScript(script?.content || '', { targetDurationMs: outputContract?.targetDurationMs ?? null })
+  const baseAssets = assets.filter((a) => !a.baseAssetId)
   const planStale = Boolean(plan && plan.scriptUpdatedAt !== script?.updatedAt)
   const tableStale = Boolean(table && (table.scriptUpdatedAt !== script?.updatedAt || (plan && planStale)))
   const storyboardStale = Boolean(storyboard && table && (storyboard.tableRevision !== table.revision || tableStale))
-  const unrenderedBases = assets.filter((a) => !a.baseAssetId && !a.imageUrl).map((a) => ({ id: a.id, name: a.name, type: a.type }))
+  const unrenderedBases = baseAssets.filter((a) => !a.imageUrl).map((a) => ({ id: a.id, name: a.name, type: a.type }))
   const unrenderedDerivatives = variants.filter((v) => !v.imageUrl).map((v) => ({ id: v.id, name: v.name, baseAssetId: v.baseAssetId }))
 
   const affectedStages = []
   if (parsed.hasHardErrors) affectedStages.push({ stage: 'script', reason: `${parsed.diagnostics.length} timing/title diagnostic(s) need attention.` })
-  if (unrenderedBases.length) affectedStages.push({ stage: 'assets', reason: `${unrenderedBases.length} base asset(s) missing images.` })
-  if (planStale) affectedStages.push({ stage: 'director', reason: 'Director Manual was created from an older script revision.' })
+  if (baseAssets.length === 0) {
+    affectedStages.push({ stage: 'assets', reason: 'No canonical base assets have been extracted or linked yet.' })
+  } else if (unrenderedBases.length) {
+    affectedStages.push({ stage: 'assets', reason: `${unrenderedBases.length} base asset(s) missing ready images.` })
+  }
+  if (!plan) {
+    affectedStages.push({ stage: 'director', reason: 'Director Manual has not been drafted yet.' })
+  } else if (!plan.locked) {
+    affectedStages.push({ stage: 'director', reason: 'Director Manual is still an unlocked draft.' })
+  } else if (planStale) {
+    affectedStages.push({ stage: 'director', reason: 'Director Manual was created from an older script revision.' })
+  }
   if (unrenderedDerivatives.length) affectedStages.push({ stage: 'asset-variants', reason: `${unrenderedDerivatives.length} derivative(s) missing images.` })
-  if (tableStale) affectedStages.push({ stage: 'storyboard-table', reason: 'Storyboard Table is stale relative to script/plan.' })
-  if (storyboardStale) affectedStages.push({ stage: 'storyboard', reason: 'Built storyboard is behind the latest Storyboard Table revision.' })
+  if (!table) {
+    affectedStages.push({ stage: 'storyboard-table', reason: 'Storyboard Table has not been drafted yet.' })
+  } else if (tableStale) {
+    affectedStages.push({ stage: 'storyboard-table', reason: 'Storyboard Table is stale relative to script/plan.' })
+  }
+  if (!storyboard) {
+    affectedStages.push({ stage: 'storyboard', reason: 'Storyboard has not been built yet.' })
+  } else if (storyboardStale) {
+    affectedStages.push({ stage: 'storyboard', reason: 'Built storyboard is behind the latest Storyboard Table revision.' })
+  }
 
   return {
     scriptId: script?.id ?? null,
@@ -89,7 +114,7 @@ export function computeStalenessGraph({ script, assets = [], variants = [], plan
     preservesAcceptedTakes: true,
     stages: {
       script: { current: !parsed.hasHardErrors, diagnosticCount: parsed.diagnostics.length },
-      assets: { current: unrenderedBases.length === 0, missingCount: unrenderedBases.length, missing: unrenderedBases },
+      assets: { current: baseAssets.length > 0 && unrenderedBases.length === 0, count: baseAssets.length, missingCount: unrenderedBases.length, missing: unrenderedBases },
       director: { exists: Boolean(plan), stale: planStale, locked: Boolean(plan?.locked), revision: plan?.revision ?? null },
       derivatives: { count: variants.length, missingCount: unrenderedDerivatives.length, missing: unrenderedDerivatives },
       storyboardTable: { exists: Boolean(table), stale: tableStale, revision: table?.revision ?? null },

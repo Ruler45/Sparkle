@@ -65,9 +65,11 @@ test('P2 templates, permission-scoped search, model routing, arena quotes, and s
   assert.equal(outsiderSearch.body.scripts.length, 0)
   assert.equal(outsiderSearch.body.assets.length, 0)
 
-  // Model routing never auto-upgrades resolution
+  // Model routing respects chosen HappyWan and never auto-upgrades resolution
   const routing = await req(`/projects/${project.id}/model-routing`)
   assert.equal(routing.status, 200)
+  assert.equal(routing.body.recommended.modelId, 'happywan')
+  assert.equal(routing.body.recommended.respectsSelectedModel, true)
   assert.equal(routing.body.recommended.neverAutoUpgradeResolution, true)
   assert.equal(routing.body.effectiveContract.resolution, '480p')
 
@@ -101,9 +103,12 @@ test('P2 templates, permission-scoped search, model routing, arena quotes, and s
   assert.equal(manifest.body.overlays[0].text, 'MOONSEED')
   assert.equal(manifest.body.overlays[0].deterministicRender, true)
 
-  // Free unified preflight summary
+  // Free unified preflight summary: brand-new project with missing plan/table/storyboard is NOT Ready!
   const preflight = await req(`/projects/${project.id}/scripts/${script.id}/preflight-summary`)
   assert.equal(preflight.status, 200)
   assert.equal(preflight.body.costCredits, 0)
+  assert.equal(preflight.body.readyToRender, false)
+  assert.ok(preflight.body.affectedStageCount >= 3)
+  assert.equal(preflight.body.routing.recommended.modelId, 'happywan')
   assert.equal(preflight.body.routing.recommended.neverAutoUpgradeResolution, true)
 })

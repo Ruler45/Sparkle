@@ -60,6 +60,11 @@ export default function VideoProduction() {
   const scriptId = params.get('episodeId') || ''
   const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(params.get('stage')) ? params.get('stage') : 'script'
   const setStage = useCallback((value) => setParams((current) => { const next = new URLSearchParams(current); if (value !== 'script') next.set('stage', value); else next.delete('stage'); return next }), [setParams])
+  const handleAutonomousArtifactsChanged = useCallback(() => {
+    snapshot.reload()
+    setPlanRevision((n) => n + 1)
+    setAssetsRevision((n) => n + 1)
+  }, [snapshot.reload])
   function setScriptId(id) {
     setParams((current) => { const next = new URLSearchParams(current); if (id) next.set('episodeId', id); else next.delete('episodeId'); return next }, { replace: true })
   }
@@ -410,11 +415,7 @@ export default function VideoProduction() {
                   user={user}
                   project={project}
                   script={script.data}
-                  onArtifactsChanged={() => {
-                    snapshot.reload()
-                    setPlanRevision((n) => n + 1)
-                    setAssetsRevision((n) => n + 1)
-                  }}
+                  onArtifactsChanged={handleAutonomousArtifactsChanged}
                 />
                 <article className="production-script-text" aria-label={`${script.data.name} content`}>
                   <pre>{script.data.content}</pre>
