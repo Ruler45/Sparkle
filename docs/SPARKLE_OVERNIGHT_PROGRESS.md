@@ -1,48 +1,41 @@
 # Sparkle overnight progress
 
-Branch `new_changes`. Actual generation and payment spend: **$0**. No remote Git, AWS, live DB, or real payment operations performed.
+Branch `new_changes`. Actual generation and payment spend: **$0**. No remote Git, AWS, live DB, Firebase, or real payment operations performed.
 
-## Pass 2 checkpoint (EDITH-directed real billing, signature alignment, integrated UI & offline fixture)
+## Pass 3 checkpoint (Visual shot/beat board, Finishing Timeline, Reviews polish & Isolated Frontend+Backend Offline Fixture)
 
-### P0 fixes completed
-- **Removed all fabricated `rcpt-*` IDs, hardcoded `chargeDelta` numbers, and offline fake quotes** from `backend/src/production-run-engine.js`.
-  - Image generation (`generate_base_images`, `generate_derivative_images`) now pre-quotes every asset through `billing.pricingEngine.quote(..., { persist: true })`, enforces `store.reserveRunBudget(run.id, totalQuotedCredits)` before any provider call, creates real wallet reservations via `billing.walletService.reserveForGeneration(...)` with task/asset/view idempotency keys, settles successes with `settleSuccess` (recording real `generation_jobs.id` receipts), refunds confirmed 4xx rejections with `settleFailure`, and preserves reservations in `unknown` / `PROVIDER_UNKNOWN` on ambiguous 5xx/network errors without blind retry.
-  - LLM steps now execute inside `runWithBillingContext({ billing, userId, projectId, label, maxCredits, onUsageRecorded })` (`backend/src/argolink-client.js`), failing closed with `RUN_CAP_EXCEEDED` when remaining cap <= 0 and recording exact persisted `generation_jobs.id` + `consumedCredits`.
-  - `preflight_and_quote` uses real persisted `billing.pricingEngine.quote(...)` and fails closed with `BILLING_UNAVAILABLE` / `MODEL_PRICING_MISSING` when billing/pricing is unavailable.
-- **Aligned EVERY provider call in `production-run-engine.js` with exact production signatures** (verified via spies):
-  - `generateAssetPrompt(asset, { mode: 'regenerate', baseAsset })`
-  - `generateAssetImage(asset, view, { baseAsset, visualHandbook, model, size, quality: 'auto', n: 1 })`
-  - `derivativeAnalyzer({ script, plan, assets, variants, instructions })` → `{ items, notes }` (using `baseId` / `variantId`)
-  - `storyboardPlanner({ script, plan, directorsHandbook, assets, previous, message, decisions, history })` → `shots[]`
-  - `videoPromptPlanner({ modelId, model, maxPromptLength, duration, renderSeconds, aspectRatio, generateAudio, storyName, storyExcerpt, shots, referenceImageCount, references })`
-- **Hardened safety, hash validation, restart recovery & causality audit**:
-  - `recoverInterruptedProductionRuns()` (SQLite + PostgreSQL) now marks potentially charged in-flight tasks (`reserved_credits > 0`, non-empty `job_ids`, or image-gen tasks) as `blocked / PROVIDER_UNKNOWN` instead of blindly resetting them to `ready`; `resumeRun()` blocks blind resume with `409 PROVIDER_UNKNOWN`.
-  - `resumeRun()`, `executeRunLoop()`, and `POST .../decisions/:decisionId` revalidate `script.sourceHash === run.inputScriptHash` and fail closed with `409 STALE_VERSION` if the script changed.
-  - Fixed `production-run-routes.js` `/resume` to map `err.status` (409/403) cleanly instead of turning `Error` into HTTP 500.
-  - `production-snapshot.js` now detects uncorrected Moonseed causality breaks (`CAUSALITY_SHADOW_BEFORE_GLOW`) using `\b(glow\w*|ignit\w*|amber light)\b` and `TITLE_OUTSIDE_RUNTIME`, capping grade at `C`.
+### Implemented
+- **Editable Visual Shot/Beat Board & Finishing Timeline** (`frontend/src/FinishingTimeline.jsx`, mounted inside existing `frontend/src/VideoWorkspace.jsx`, reusing existing `GET/PUT /api/projects/:projectId/production-agent/scripts/:scriptId/episode-edit`):
+  - **Stored Elements & References bar** (LTX Elements-inspired): displays thumbnails, type, and `ready` / `missing` status across project references.
+  - **Visual Shot Board** with **Accepted Take Protection** badge (`Protected` vs `Missing ref` vs `Needs take`) and **Select stale only → Refresh selected** batch action (never overwrites accepted takes).
+  - **Clip Order & Trim controls** (Move earlier/later, In/Out trim seconds per accepted take).
+  - **Interactive Timed Title & Overlay Preview Stage**: playhead range scrubber rendering active `title`/`warning`/`label`/`ui` overlays (including 1-frame overlays) in the project aspect ratio (`16:9` / `9:16`), add/remove overlay form, persisted with optimistic concurrency (`revision` check → friendly `409` reload message on conflict).
+- **Episode-scoped Reviews & Resubmit flow** (`frontend/src/ProjectStudioPanels.jsx`):
+  - Added episode/script selector tied to `scriptId`, clear episode badge per review row, and **Resubmit** action (`changes_requested` → `pending`).
+- **Truly Isolated Offline Frontend + Backend Fixture** (cannot be accidentally deployed or enabled in production):
+  - `frontend/src/fixture/fakeAuth.jsx`: hard-throws if `import.meta.env.PROD` or host is not `127.0.0.1`/`localhost`; zero Firebase imports; includes bottom-right **OFFLINE FIXTURE** switcher (`Creator 5k cr` / `Admin` / `Sign out`); calls only same-origin `/api`.
+  - `frontend/vite.fixture.config.js`: standalone opt-in config (`envDir: false` — zero `.env`/`.env.local` loading), redirects relative + `/src/auth.jsx` + absolute auth imports to `fakeAuth.jsx`, hard-blocks `firebase/*` imports, binds strictly to `127.0.0.1:5179`, proxies `/api` strictly to `http://127.0.0.1:3011`. Never imported by `vite.config.js`.
+  - `backend/scripts/local-fixture-server.js` enhanced with `--seed-demo` (offline SVG thumbnails, ready base assets, locked manual, 4-shot Moonseed table & built storyboard, seeded `MOONSEED` 9–10s title overlay, CORS for `http://127.0.0.1:5179`, outbound non-localhost `fetch` hard-blocked, `sahin.alam@kukufm.com` gifted **5,000 credits** via real audited gift flow).
 
-### P1 integrated UI (no disconnected dashboards)
-- `frontend/src/ProjectStudioPanels.jsx`: added **Preflight & Arena** (zero-credit readiness/staleness map, model routing, side-by-side Model Arena exact quote comparison, deterministic finishing overlay manifest preview with intentional runtime override toggle), **Media Library** (cross-project authorized reusable images), and **Job Center** (status filter, receipt drilldown, cancel queued jobs) right alongside existing Analytics / Continuity Bible / Reviews / Quality Modes tabs.
-- `frontend/src/Workspace.jsx`: integrated **Starter Templates** (one-click zero-credit project + timed script creation) and permission-scoped **Workspace Search** (matching scripts & assets with direct links) into Projects Home.
-- `frontend/src/AutonomousRunPanel.jsx`: displays real persisted receipt IDs per task and explicit `PROVIDER_UNKNOWN` reconciliation warning.
+### Running offline fixture URLs for EDITH manual browser QA
+- **UI:** `http://127.0.0.1:5179/app`
+- **API:** `http://127.0.0.1:3011` (`OFFLINE_FIXTURE_READY`, zero `.env`, zero live DB/Firebase)
+- **Seeded project:** `c8f9e250-11f5-4512-8fb2-8afc0724a976` (`QA — Moonseed (Offline Fixture)`)
+- **Seeded script:** `484bdeb4-9ac8-48a0-b154-84f90a336d5a` (`Moonseed`)
+- **Manual test steps:**
+  1. Open `http://127.0.0.1:5179/app` (starts signed in as `sahin.alam@kukufm.com` with 5,000 gifted credits — use bottom-right **OFFLINE FIXTURE** switcher to jump to **Admin**).
+  2. Test **Starter Templates** & **Workspace Search** on Projects Home.
+  3. Open **QA — Moonseed (Offline Fixture)** → check **Preflight & Arena**, **Media Library**, **Job Center**, **Reviews** (create → Request changes → Resubmit), and **Quality Modes** (Apply preset).
+  4. Open **Video Production** → **Autonomous Production Run** panel (`Prepare automatically` with cap 500 credits) → verify real receipt IDs, 0 video jobs submitted.
+  5. Open **Video Workspace** → scroll to **Finishing Timeline & Shot Board** → scrub playhead to `9.0s–10.0s` to preview `MOONSEED` title overlay, add an overlay, save timeline (rev bumps), and test **Select stale only**.
+  6. Switch to **Admin** in fixture bar → **Billing Admin** → **Wallets** → verify `sahin.alam@kukufm.com` shows `Gifted: 5,000`, `Purchased: 0`, and test **Give credits to user**.
 
-### Isolated offline local fixture (no `.env`, no live DB, outbound network blocked)
-- Added `backend/scripts/local-fixture-server.js`:
-  - Hard-blocks non-localhost `fetch()` (`OFFLINE_GUARD`).
-  - Seeds isolated admin (`admin@sparkle.local`) and `sahin.alam@kukufm.com` (`fixture-sahin-tok`) with **5,000 gifted credits** issued via the real audited `walletService.adminAdjustCredits(..., { gift: true })` flow.
-  - Runnable commands for EDITH:
-    - Self-check smoke: `node backend/scripts/local-fixture-server.js --smoke`
-    - Start local offline fixture API: `node backend/scripts/local-fixture-server.js` (default `http://127.0.0.1:3011`)
-    - Backend tests: `node --test backend/test/*.test.js`
-    - Frontend build (no `.env`): `node --input-type=module -e "import { build } from './frontend/node_modules/vite/dist/node/index.js'; await build({ root: 'frontend', envDir: false, logLevel: 'warn', build: { write: false } });"`
-
-## Verification evidence (Pass 2)
+## Verification evidence (Pass 3)
 - `node backend/scripts/local-fixture-server.js --smoke` → `FIXTURE_SMOKE_OK {"giftCredits":5000,"runState":"RENDER_READY","capturedCredits":156,"renderQuoteCredits":754,"walletAfter":4844,"videoJobsSubmitted":0}`
-- `node --test backend/test/*.test.js` → **86 passed, 0 failed, 0 skipped** (`4969.6ms`)
-- Frontend Vite build (`envDir: false`, `build.write: false`) → **`VITE_BUILD_OK`**.
+- `node --test backend/test/*.test.js` → **86 passed, 0 failed, 0 skipped** (`5250.9ms`)
+- Production Vite build (`envDir: false`, `build.write: false`) → **`VITE_PROD_BUILD_OK`**
+- Live proxy probe through `http://127.0.0.1:5179`: confirmed `/src/auth.jsx` serves `OFFLINE FIXTURE` with zero `firebase/auth`, `/api/billing/wallet` = 5,000 gifted credits, `episode-edit` returns seeded `MOONSEED` overlay, stale revision `999` → `409`, valid save bumps to `rev 2`, and `reviews` transitions `pending` → `changes_requested` → `pending` (`LIVE_FIXTURE_PROXY_PROBE_OK`).
 
-## Remaining honest blockers (for EDITH)
-- No local PostgreSQL binary or Docker installed on this Windows host; PG migrations `019` and `020` and `postgres/production-run-store.js` still need execution on an isolated staging PostgreSQL server.
-- No headless browser runner (Playwright/Puppeteer) executed in this turn against the offline fixture; `AutonomousRunPanel`, `ProjectStudioPanels` new tabs, and `Workspace` templates/search need a live browser walkthrough against a staging/fixture frontend.
-- `submit_render` remains intentionally gated in non-render modes.
-- Editable visual shot/beat board with drag-trim/reorder and live canvas overlay preview in `VideoWorkspace.jsx` remains a follow-up UI slice beyond the finishing overlay manifest preview shipped here.
+## Remaining honest gaps
+- No local PostgreSQL binary or Docker installed on this host; PG migrations `019`/`020` need execution on an isolated staging Postgres instance.
+- No automated Playwright/browser click-through executed by this agent; EDITH has the live offline fixture running on `127.0.0.1:5179` / `127.0.0.1:3011` for manual browser verification.

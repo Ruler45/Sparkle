@@ -14,6 +14,7 @@ import { Modal } from './Modal'
 import { VideoPromptInput } from './VideoPromptInput'
 import { useVideoPanelEdits } from './useVideoPanelEdits'
 import { derivePanelReferences } from './panelReferences'
+import { FinishingTimeline } from './FinishingTimeline'
 import { optimizedVideoUrl, useStableVideoSrc, videoPosterUrl } from './cloudinaryMedia'
 import { assetGenerationCompleteEvent, productionJobSettledEvent, trackProductionJob, trackVideoTakes, usePendingProductionJob, videoTakeUpdatedEvent } from './AssetExtractionMonitor'
 
@@ -1306,6 +1307,19 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         onBatchTakes={() => generateBatch(batchPanels, false)}
         onDownload={download}
         onPlaySequence={setPlaylist}
+      />
+
+      <FinishingTimeline
+        user={user}
+        project={project}
+        scriptId={scriptId}
+        panels={panels}
+        takesFor={takesFor}
+        assets={data.assets ?? []}
+        aspectRatio={data.aspectRatio || project.videoAspectRatio || '16:9'}
+        canEdit={canEdit}
+        onSelectPanel={(target) => choosePanel(target.id)}
+        onRefreshStale={(chosen) => generateBatch(chosen, true)}
       />
 
       {fullscreenTake && (

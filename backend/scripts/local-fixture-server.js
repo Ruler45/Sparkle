@@ -130,11 +130,57 @@ export async function createOfflineFixtureServer() {
     name: 'Moonseed', scriptNumber: 1, content: MOONSEED_SCRIPT,
   })
 
+  // Seed offline SVG data-URI thumbnails and full Moonseed storyboard/edit so every UI tab renders rich data immediately
+  const svgThumb = (label, color) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="${color}"/><text x="50%" y="50%" fill="#f7f7f7" font-family="sans-serif" font-size="18" text-anchor="middle" dominant-baseline="middle">${label}</text></svg>`)}`
+  const seededFlag = process.argv.includes('--seed-demo')
+  if (seededFlag) {
+    store.createMissingAssets(project.id, 'fixture-sahin', script.id, [
+      { name: 'Nia', type: 'character', description: 'Young woman in dark cloak.', prompt: 'Anime character sheet for Nia.' },
+      { name: 'Stone Bridge', type: 'scene', description: 'Rain-soaked stone bridge at night.', prompt: 'Wide rainy stone bridge.' },
+      { name: 'Moonseed Lantern', type: 'prop', description: 'Weathered brass lantern.', prompt: 'Weathered brass lantern.' },
+    ])
+    const baseAssets = store.listScriptAssets(project.id, script.id)
+    const colors = { Nia: '#2a3448', 'Stone Bridge': '#1c2633', 'Moonseed Lantern': '#4a3519' }
+    for (const a of baseAssets) {
+      store.saveAssetImageView(project.id, a.id, a.prompt, { key: 'original', label: 'Primary reference' }, {
+        imageUrl: svgThumb(a.name, colors[a.name] || '#2b2f38'),
+        imageProvider: 'mock-offline',
+        imageStorageKey: `mock/${a.id}`,
+        aspectRatio: '16:9',
+      })
+    }
+    store.saveCreativePlan(
+      project.id, script.id,
+      '# Director Manual\n16:9 anime framing.\nNia\'s shadow clears before the glow begins.\nTitle MOONSEED at 00:09–00:10.',
+      'Grade: A\nAll deterministic checks clean.',
+      script.updatedAt, null, 'Initial seeded fixture manual',
+    )
+    const plan = store.getCreativePlan(project.id, script.id)
+    store.lockCreativePlan(project.id, script.id, plan.revision)
+    const shots = [
+      { number: 1, duration: 3, description: 'Nia steps onto bridge, shadow clears.', lines: "It's me.", assetIds: baseAssets.slice(0, 2).map((a) => a.id) },
+      { number: 2, duration: 3, description: 'Moonseed lantern ignites amber.', lines: '', assetIds: baseAssets.slice(2, 3).map((a) => a.id) },
+      { number: 3, duration: 3, description: 'Slow push-in as rain sparkles.', lines: '', assetIds: baseAssets.map((a) => a.id) },
+      { number: 4, duration: 1, description: 'Title card: MOONSEED.', lines: '', assetIds: [] },
+    ]
+    const ex = store.saveStoryboardExchange(project.id, 'fixture-sahin', script, null, shots, 'Seed table', 'Seeded 4-shot Moonseed table.')
+    if (ex?.table) store.buildStoryboard(project.id, 'fixture-sahin', script.id, ex.table.revision, 'Seed storyboard')
+    if (store.saveEpisodeEdit) {
+      store.saveEpisodeEdit(project.id, script.id, 'fixture-sahin', 0, {
+        fps: 24,
+        clips: [],
+        overlays: [{ id: 'ov-title-moonseed', kind: 'title', text: 'MOONSEED', startMs: 9000, endMs: 10000, oneFrame: false, position: 'center', fontColor: '#ffffff' }],
+        audioSettings: {},
+        outputRevision: 1,
+      })
+    }
+  }
+
   // Deterministic stub providers matching EXACT production signatures
   const app = createApp({
     store,
     billing,
-    frontendOrigin: 'http://localhost:5173',
+    frontendOrigin: 'http://127.0.0.1:5179',
     async verifyIdToken(token) {
       if (token === 'fixture-sahin-tok') {
         return { uid: 'fixture-sahin', email: 'sahin.alam@kukufm.com', name: 'Sahin (Offline Fixture)', email_verified: true, firebase: { sign_in_provider: 'google.com' } }

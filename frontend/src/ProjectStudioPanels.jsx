@@ -124,7 +124,11 @@ function BiblePanel({ user, project }) {
 function ReviewsPanel({ user, project }) {
   const route = `/projects/${encodeURIComponent(project.id)}/reviews`
   const res = useResource(user, route)
+  const scriptsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/sections/script-management`)
+  const scripts = scriptsRes.data ?? []
+  const scriptNameById = new Map(scripts.map((s) => [s.id, `EP ${s.scriptNumber} — ${s.name}`]))
   const [stage, setStage] = useState('storyboard-table')
+  const [scriptId, setScriptId] = useState('')
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -134,7 +138,7 @@ function ReviewsPanel({ user, project }) {
     setBusy(true)
     setError('')
     try {
-      await api(user, route, { method: 'POST', body: { stage, comment } })
+      await api(user, route, { method: 'POST', body: { stage, comment, ...(scriptId ? { scriptId } : {}) } })
       setComment('')
       res.reload()
       toast.success('Review requested')
@@ -151,6 +155,7 @@ function ReviewsPanel({ user, project }) {
     try {
       await api(user, `${route}/${encodeURIComponent(reviewId)}`, { method: 'PATCH', body: { status } })
       res.reload()
+      toast.success(status === 'pending' ? 'Resubmitted for review' : `Review marked ${status.replace('_', ' ')}`)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -167,10 +172,16 @@ function ReviewsPanel({ user, project }) {
               {reviewStages.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
           </label>
-          <label>Comment
-            <input maxLength={4000} placeholder="Note or approval question…" value={comment} onChange={(e) => setComment(e.target.value)} />
+          <label>Episode / script
+            <select value={scriptId} onChange={(e) => setScriptId(e.target.value)}>
+              <option value="">Project-level</option>
+              {scripts.map((s) => <option key={s.id} value={s.id}>EP {s.scriptNumber} — {s.name}</option>)}
+            </select>
           </label>
         </div>
+        <label>Comment / review note
+          <input maxLength={4000} placeholder="Note, timecode, or approval question…" value={comment} onChange={(e) => setComment(e.target.value)} />
+        </label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="form-actions" style={{ justifyContent: 'flex-start' }}>
           <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy}>
@@ -184,13 +195,25 @@ function ReviewsPanel({ user, project }) {
           {res.data.reviews.map((review) => (
             <li key={review.id} className="p2-review-row">
               <div>
-                <strong>{review.stage}</strong> <span className={`asset-studio-count p2-status-${review.status}`}>{review.status.replace('_', ' ')}</span>
+                <strong>{review.stage}</strong>
+                {review.scriptId && scriptNameById.has(review.scriptId) && (
+                  <span className="p2-muted" style={{ marginLeft: 6, fontSize: 12 }}>· {scriptNameById.get(review.scriptId)}</span>
+                )}
+                {' '}
+                <span className={`asset-studio-count p2-status-${review.status}`}>{review.status.replace('_', ' ')}</span>
                 {review.comment && <p>{review.comment}</p>}
               </div>
-              {project.canEdit && review.status === 'pending' && (
+              {project.canEdit && (
                 <div className="p2-review-actions">
-                  <button type="button" className="vw-pill-btn is-accent-tint" disabled={busy} onClick={() => decide(review.id, 'approved')}>Approve</button>
-                  <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => decide(review.id, 'changes_requested')}>Changes</button>
+                  {review.status === 'pending' && (
+                    <>
+                      <button type="button" className="vw-pill-btn is-accent-tint" disabled={busy} onClick={() => decide(review.id, 'approved')}>Approve</button>
+                      <button type="button" className="vw-pill-btn" disabled={busy} onClick={() => decide(review.id, 'changes_requested')}>Request changes</button>
+                    </>
+                  )}
+                  {review.status === 'changes_requested' && (
+                    <button type="button" className="vw-pill-btn is-accent-tint" disabled={busy} onClick={() => decide(review.id, 'pending')}>Resubmit</button>
+                  )}
                 </div>
               )}
             </li>
