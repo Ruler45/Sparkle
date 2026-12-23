@@ -16,6 +16,7 @@ export async function openPostgresStore() {
   }
   const core = createPostgresCoreStore(pool)
   return {
+    pool,
     ...core,
     ...createPostgresAssetStore(pool),
     ...createPostgresPlanningStore(pool),

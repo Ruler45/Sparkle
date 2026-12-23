@@ -9,6 +9,7 @@ import { createDerivativeAnalyzer } from './derivative-analysis.js'
 import { openPostgresStore } from './postgres/store.js'
 import { createStoryboardAuditor, createStoryboardPlanner } from './storyboard-planner.js'
 import { createArgoLinkVideoProvider, createIndependentPromptRefiner, createVideoPromptPlanner } from './video-generation.js'
+import { createBillingSystem } from './billing/index.js'
 
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim()
 if (!projectId) {
@@ -17,6 +18,11 @@ if (!projectId) {
 // ID token verification uses the project ID and Google's public signing keys.
 const auth = getAuth(initializeApp({ projectId }))
 const store = await openPostgresStore()
+const billing = createBillingSystem({
+  pool: store.pool,
+  env: process.env,
+  argoLinkApiKey: process.env.ARGOLINK_API_KEY,
+})
 const textTransport = {
   apiKey: process.env.ARGOLINK_API_KEY,
   apiFormat: process.env.ARGOLINK_API_FORMAT?.trim() || undefined,
@@ -55,11 +61,15 @@ const app = createApp({
   }),
   scriptAssistant: createScriptAssistant(textConfig),
   videoProvider: createArgoLinkVideoProvider({ apiKey: process.env.ARGOLINK_API_KEY }),
+  billing,
 })
+billing.startBackgroundJobs()
+console.log(`[billing] Razorpay mode: ${billing.config.razorpay.mode} (webhooks: ${billing.config.razorpay.webhookConfigured ? 'enabled' : 'disabled'})`)
 const port = Number(process.env.PORT || 3001)
 const host = process.env.HOST || 'localhost'
 const server = app.listen(port, host, () => console.log(`Sparkle API at http://${host}:${port}`))
 server.once('close', () => {
   app.locals.videoWorker?.stop()
+  billing.stopBackgroundJobs()
   void store.close().catch((error) => console.error('Could not close PostgreSQL connections:', error))
 })

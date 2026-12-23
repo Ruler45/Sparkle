@@ -1,5 +1,18 @@
 export const workspaceRoles = new Set(['admin', 'producer', 'writer'])
+export const STARTER_PLAN_MAX_PAISE = 9900
 
 export function canEditProject(project, user) {
   return project.ownerId === user.id || user.role === 'admin' || user.role === 'producer'
+}
+
+export function isIndependentOnlyUser(user, highestPlan = null) {
+  if (!user) return true
+  if (workspaceRoles.has(user.role)) return false
+  if (highestPlan && Number(highestPlan.pricePaise) > STARTER_PLAN_MAX_PAISE) return false
+  return true
+}
+
+export function canAccessProjectType(projectType, user, highestPlan = null) {
+  if (!isIndependentOnlyUser(user, highestPlan)) return true
+  return projectType === 'independent'
 }

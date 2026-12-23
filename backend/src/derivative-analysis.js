@@ -1,4 +1,5 @@
 import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 import { ProductionAgentError, providerError } from './production-agent.js'
 
 export function createDerivativeAnalyzer({ apiKey, model = defaultTextModel, fetchImpl = fetch, apiFormat, baseUrl }) {
@@ -21,7 +22,7 @@ export function createDerivativeAnalyzer({ apiKey, model = defaultTextModel, fet
           { role: 'user', content: JSON.stringify({ script: script.content, manual: plan.content, bases: assets.map(({ id, name, type, description }) => ({ id, name, type, description })), variants: variants.map(({ id, baseAssetId, name, description, remarks }) => ({ id, baseAssetId, name, description, remarks })), instructions }) },
         ],
       })
-    } catch { throw new ProductionAgentError(502, 'Could not reach ArgoLink for derivative analysis.') }
+    } catch (error) { if (error instanceof BillingError) throw error; throw new ProductionAgentError(502, 'Could not reach ArgoLink for derivative analysis.') }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       if ([401, 402, 403, 404, 429].includes(response.status)) throw providerError(response.status)

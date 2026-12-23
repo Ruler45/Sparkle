@@ -6,7 +6,7 @@ export function Brand({ to = '/' }) {
   return (
     <Link className="brand" to={to} aria-label="Sparkle home">
       <img src="/mark.svg" alt="" width="32" height="32" />
-      Sparkle
+      <span className="brand-wordmark project-sidebar-label">Sparkle</span>
     </Link>
   )
 }

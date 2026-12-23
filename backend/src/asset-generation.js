@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 import { getAssetImageViews } from './asset-image-views.js'
 import { buildAssetImagePrompt } from './asset-visual-manual.js'
 
@@ -44,21 +45,22 @@ export const imageGenerationOptions = Object.freeze({
 export const defaultImageModel = imageGenerationOptions.models[0]
 
 export class AssetGenerationError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code = 'ASSET_GENERATION_ERROR') {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
 function providerError(status, modelName, message) {
-  if (status === 401 || status === 403) return new AssetGenerationError(503, 'ArgoLink authentication failed. Check the server API key.')
-  if (status === 402) return new AssetGenerationError(503, 'Check the ArgoLink account balance.')
-  if (status === 429) return new AssetGenerationError(503, 'ArgoLink is rate limited. Try again shortly.')
+  if (status === 401 || status === 403) return new AssetGenerationError(503, 'Generation service is temporarily unavailable.', 'PROVIDER_AUTH_FAILED')
+  if (status === 402) return new AssetGenerationError(503, 'Generation delayed — service temporarily unavailable. Credits have been restored.', 'PROVIDER_INSUFFICIENT_FUNDS')
+  if (status === 429) return new AssetGenerationError(503, 'Generation service is busy. Try again shortly.', 'PROVIDER_RATE_LIMITED')
   if (status === 404) {
     const suffix = [modelName ? `model "${modelName}"` : '', message].filter(Boolean).join(': ')
-    return new AssetGenerationError(503, `The configured ArgoLink model is unavailable${suffix ? ` (${suffix})` : ''}. Check the backend model setting.`)
+    return new AssetGenerationError(503, `The selected model is unavailable${suffix ? ` (${suffix})` : ''}.`, 'PROVIDER_MODEL_UNAVAILABLE')
   }
-  return new AssetGenerationError(502, `ArgoLink could not generate this asset${message ? `: ${message}` : '. Try again.'}`)
+  return new AssetGenerationError(502, `Could not generate this asset${message ? `: ${message}` : '. Try again.'}`, 'PROVIDER_ERROR')
 }
 
 export function createArgoLinkPromptGenerator({ apiKey, model = defaultTextModel, fetchImpl = fetch, apiFormat, baseUrl }) {
@@ -100,7 +102,8 @@ export function createArgoLinkPromptGenerator({ apiKey, model = defaultTextModel
         apiFormat,
         baseUrl,
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error
       throw new AssetGenerationError(502, 'Could not reach ArgoLink. Try again.')
     }
 

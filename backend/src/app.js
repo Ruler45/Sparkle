@@ -4,11 +4,12 @@ import express from 'express'
 import { AssetExtractionError, maxExtractedAssets, maxExtractedDescription } from './asset-extraction.js'
 import { AssetGenerationError, defaultImageModel, imageGenerationOptions } from './asset-generation.js'
 import { getAssetImageViews } from './asset-image-views.js'
-import { canEditProject, workspaceRoles } from './project-access.js'
+import { canEditProject, isIndependentOnlyUser, workspaceRoles } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
 import { baseVideoModel, videoModels } from './video-panels.js'
+import { BillingError, registerAdminBillingRoutes, registerBillingWebhookRoute, registerUserBillingRoutes, runWithBillingContext, updateBillingContext } from './billing/index.js'
 import {
   defaultDirectorsHandbookId,
   defaultVisualHandbookId,
@@ -185,7 +186,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -204,6 +205,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.disable('x-powered-by')
   app.use(cors({ origin: frontendOrigin }))
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
+
+  // Signed Razorpay webhook MUST receive raw body BEFORE JSON parsing or Firebase auth.
+  if (billing) {
+    registerBillingWebhookRoute(app, billing)
+  }
 
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store')
@@ -251,30 +257,59 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     return cachedHandbookCatalog
   }
 
-  app.get('/api/me', (req, res) => res.json(req.user))
+  app.use('/api', async (req, _res, next) => {
+    try {
+      let activePlan = null
+      if (!workspaceRoles.has(req.user.role) && billing?.store?.getUserHighestCapturedPlan) {
+        activePlan = await billing.store.getUserHighestCapturedPlan(req.user.id)
+      }
+      req.activePlan = activePlan
+      req.independentOnly = isIndependentOnlyUser(req.user, activePlan)
+      if (billing) {
+        return runWithBillingContext({ billing, userId: req.user.id, projectId: null, label: null }, () => next())
+      }
+      next()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/me', (req, res) => res.json({
+    ...req.user,
+    activePlan: req.activePlan ? {
+      planId: req.activePlan.planId,
+      planName: req.activePlan.planName,
+      pricePaise: Number(req.activePlan.pricePaise),
+    } : null,
+    independentOnly: req.independentOnly,
+  }))
   app.get('/api/handbooks', async (_req, res) => res.json(await handbookCatalog()))
   app.get('/api/image-options', (_req, res) => res.json({ ...imageGenerationOptions, defaultModel: defaultImageModel.id }))
   app.get('/api/video-options', (_req, res) => res.json({ models: videoModels, defaultModel: baseVideoModel.id }))
 
-  app.use('/api', (req, res, next) => {
-    if (!workspaceRoles.has(req.user.role)) {
-      throw new HttpError(403, "You don't have access to Sparkle. Please contact the Admin")
-    }
-    next()
-  })
+  if (billing) {
+    registerUserBillingRoutes(app, billing)
+  }
 
   app.get('/api/projects', async (req, res) => {
     const projects = await store.listProjects(req.user.id)
-    res.json(projects.map((project) => withAccess(project, req.user)))
+    const visible = req.independentOnly ? projects.filter((p) => p.type === 'independent') : projects
+    res.json(visible.map((project) => withAccess(project, req.user)))
   })
 
   app.post('/api/projects', json, async (req, res) => {
+    const requestedType = req.body?.type === undefined
+      ? (req.independentOnly ? 'independent' : 'video-production')
+      : req.body.type
+    if (req.independentOnly && requestedType !== 'independent') {
+      throw new HttpError(403, 'Your current plan includes access to Independent videos only. Upgrade your plan or contact the Admin.')
+    }
     const requestedVideoModel = req.body?.baseVideoModel === undefined ? baseVideoModel.id : req.body.baseVideoModel
     if (typeof requestedVideoModel !== 'string' || !videoModels.some((item) => item.id === requestedVideoModel)) {
       throw new HttpError(400, 'Choose a valid default video generation model.')
     }
     const project = await store.createProject(req.user.id, {
-      ...readProject(req.body, {}, await handbookCatalog()),
+      ...readProject({ ...req.body, type: requestedType }, {}, await handbookCatalog()),
       baseVideoModel: requestedVideoModel,
     })
     res.status(201).json(withAccess(project, req.user))
@@ -283,7 +318,26 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.param('projectId', async (req, res, next, id) => {
     const project = await store.getProject(id, req.user.id)
     if (!project) throw new HttpError(404, 'Project not found.')
+    if (req.independentOnly && project.type !== 'independent') {
+      throw new HttpError(403, 'Your current plan includes access to Independent videos only. Upgrade your plan or contact the Admin.')
+    }
     req.project = withAccess(project, req.user)
+    updateBillingContext({ projectId: project.id })
+    next()
+  })
+
+  app.use('/api/projects/:projectId', (req, _res, next) => {
+    if (!req.independentOnly) return next()
+    const subPath = req.path || '/'
+    const allowed = (
+      subPath === '/'
+      || subPath.startsWith('/independent-videos')
+      || subPath.startsWith('/independent-images')
+      || subPath.startsWith('/production-agent/video-takes/')
+    )
+    if (!allowed) {
+      throw new HttpError(403, 'Your current plan includes access to Independent videos only. Upgrade your plan or contact the Admin.')
+    }
     next()
   })
 
@@ -318,7 +372,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         const job = extractionQueue.shift()
         job.status = 'running'
         job.startedAt = new Date().toISOString()
-        try {
+        const execute = async () => {
           const drafts = readExtractedAssets(await extractAssets(job.script))
           const result = await store.saveExtractedAssets(job.projectId, job.userId, job.script, drafts)
           if (result.status === 'access-changed') {
@@ -329,11 +383,21 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           }
           job.result = { created: result.created, skipped: result.skipped }
           job.status = 'completed'
+        }
+        try {
+          if (billing) {
+            await runWithBillingContext(
+              { billing, userId: job.userId, projectId: job.projectId, label: 'Asset extraction' },
+              execute,
+            )
+          } else {
+            await execute()
+          }
         } catch (error) {
-          if (!(error instanceof HttpError) && !(error instanceof AssetExtractionError)) {
+          if (!(error instanceof HttpError) && !(error instanceof AssetExtractionError) && !(error instanceof BillingError)) {
             console.error('Asset extraction job failed:', error)
           }
-          job.error = error instanceof HttpError || error instanceof AssetExtractionError
+          job.error = error instanceof HttpError || error instanceof AssetExtractionError || error instanceof BillingError
             ? error.message
             : 'Asset extraction failed. Try again.'
           job.status = 'failed'
@@ -396,13 +460,31 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       completedAt: job.completedAt,
       result: job.result,
       error: job.error,
+      ...(job.generationJobId ? {
+        generationJobId: job.generationJobId,
+        reservedCredits: job.reservedCredits,
+        statusMessage: job.status === 'completed'
+          ? 'Generation completed'
+          : job.status === 'failed'
+            ? (billing?.config?.refundFailedGenerations ? 'Generation failed — credits restored' : 'Generation failed')
+            : job.status === 'running'
+              ? 'Generation in progress'
+              : 'Generation queued',
+      } : {}),
     }
   }
 
   async function runAssetGenerationJob(job) {
     job.status = 'running'
     job.startedAt = new Date().toISOString()
-    try {
+    if (billing && job.generationJobId) {
+      await billing.store.updateGenerationJobStatus(job.generationJobId, {
+        status: 'running',
+        externalJobId: job.id,
+        publicStatusMessage: 'Generation in progress',
+      }).catch(() => {})
+    }
+    const runWork = async () => {
       if (job.kind === 'phase3' && !job.asset.prompt) {
         const current = await store.getAsset(job.projectId, job.asset.id)
         if (!current || current.updatedAt !== job.asset.updatedAt) throw new HttpError(409, 'The asset changed before prompt generation. Try again.')
@@ -444,14 +526,47 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         job.result ??= { assetId: job.asset.id, assetName: job.asset.name, images: updatedImages }
       }
       job.status = 'completed'
+      if (billing && job.generationJobId) {
+        await billing.walletService.settleSuccess({
+          generationJobId: job.generationJobId,
+          metadata: { assetId: job.assetId, jobId: job.id, kind: job.kind },
+        }).catch((err) => console.error('Could not settle successful asset generation credits:', err))
+      }
+    }
+    try {
+      if (billing) {
+        const label = job.kind === 'prompt' ? 'Asset prompt generation' : job.kind === 'phase3' ? 'Derivative prompt & image' : 'Asset image generation'
+        await runWithBillingContext(
+          { billing, userId: job.userId, projectId: job.projectId, label },
+          runWork,
+        )
+      } else {
+        await runWork()
+      }
     } catch (error) {
-      if (!(error instanceof HttpError) && !(error instanceof AssetGenerationError)) {
+      if (!(error instanceof HttpError) && !(error instanceof AssetGenerationError) && !(error instanceof BillingError)) {
         console.error('Asset generation job failed:', error)
       }
-      job.error = error instanceof HttpError || error instanceof AssetGenerationError
+      if (error instanceof AssetGenerationError && error.code === 'PROVIDER_INSUFFICIENT_FUNDS') {
+        billing?.providerMonitor?.recordBalanceExhausted({ assetId: job.assetId, kind: job.kind })
+      }
+      const rawError = error instanceof HttpError || error instanceof AssetGenerationError || error instanceof BillingError
         ? error.message
         : 'Asset generation failed. Try again.'
       job.status = 'failed'
+      if (billing && job.generationJobId) {
+        const refund = billing.config.refundFailedGenerations
+        await billing.walletService.settleFailure({
+          generationJobId: job.generationJobId,
+          refund,
+          errorMessage: rawError,
+          publicStatusMessage: refund ? 'Generation failed — credits restored' : 'Generation failed',
+          metadata: { assetId: job.assetId, jobId: job.id, kind: job.kind },
+        }).catch((err) => console.error('Could not settle failed asset generation credits:', err))
+        job.error = refund ? 'Generation failed — credits restored' : rawError
+      } else {
+        job.error = rawError
+      }
     } finally {
       job.completedAt = new Date().toISOString()
       activeAssetGenerations.delete(job.assetId)
@@ -481,7 +596,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     return options
   }
 
-  async function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate', imageOptions = {}) {
+  async function enqueueAssetGeneration(projectId, userId, assetsToGenerate, kind, mode = 'regenerate', imageOptions = {}, billingMeta = {}) {
     const generator = kind === 'prompt' ? generateAssetPrompt : generateAssetImage
     if (!generator) {
       throw new HttpError(503, kind === 'prompt'
@@ -506,28 +621,116 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       throw new HttpError(409, 'One or more selected assets are already being generated.')
     }
 
+    // Reserve credits atomically for every billable image generation in the batch
+    const reservations = new Map()
+    if (billing && (kind === 'image' || kind === 'phase3')) {
+      const project = await store.getProject(projectId, userId)
+      const modelId = imageOptions.model || project?.baseImageModel || defaultImageModel.id
+      const count = imageOptions.n ?? 1
+      const size = imageOptions.size || '1024x576'
+      const quality = imageOptions.quality || 'auto'
+
+      // Validate total batch cost up front before reserving individual jobs
+      const batchItems = assetsToGenerate.map((asset) => {
+        const viewCount = getAssetImageViews(asset.type).length
+        return {
+          modelId,
+          modelType: 'image',
+          parameters: {
+            size,
+            quality,
+            count: count * viewCount,
+            hasReferenceImage: Boolean(asset.baseAssetId),
+            referenceImageCount: asset.baseAssetId ? 1 : 0,
+          },
+        }
+      })
+      if (billingMeta.pricingVersion) {
+        const freshCheck = await billing.pricingEngine.quote({
+          userId,
+          modelId,
+          modelType: 'image',
+          parameters: batchItems[0].parameters,
+          persist: false,
+        })
+        if (freshCheck.pricingVersion !== billingMeta.pricingVersion) {
+          throw new BillingError(409, 'Pricing has been updated. Review the new credit estimate and try again.', 'PRICING_VERSION_CHANGED')
+        }
+      }
+      const batchQuote = await billing.pricingEngine.quoteBatch({ userId, items: batchItems, persist: false })
+      if (!batchQuote.canGenerate) {
+        if (batchQuote.walletRestricted) {
+          throw new BillingError(403, 'Your credit wallet is temporarily restricted pending review. Please contact support.', 'WALLET_RESTRICTED')
+        }
+        throw new BillingError(
+          402,
+          `Insufficient credits. Required: ${batchQuote.requiredCredits.toLocaleString()} credits. Available: ${batchQuote.availableCredits.toLocaleString()} credits.`,
+          'INSUFFICIENT_CREDITS',
+          { requiredCredits: batchQuote.requiredCredits, availableCredits: batchQuote.availableCredits },
+        )
+      }
+
+      const reservedList = []
+      try {
+        for (let i = 0; i < assetsToGenerate.length; i++) {
+          const asset = assetsToGenerate[i]
+          const itemQuote = batchQuote.items[i]
+          const resv = await billing.walletService.reserveForGeneration({
+            userId,
+            projectId,
+            jobKind: kind === 'phase3' ? 'phase3_image' : 'asset_image',
+            aiModel: modelId,
+            parameters: itemQuote.parameters,
+            estimatedProviderCostUsd: itemQuote.estimatedCostUSD,
+            quotedCredits: itemQuote.requiredCredits,
+            pricingVersion: itemQuote.pricingVersion,
+            configSnapshot: itemQuote.configSnapshot,
+            idempotencyKey: `asset-img:${asset.id}:${randomUUID()}`,
+            description: `Image generation (${asset.name})`,
+          })
+          reservations.set(asset.id, resv)
+          reservedList.push(resv)
+        }
+      } catch (err) {
+        // Roll back any earlier reservations in this batch so partial reservations never strand credits
+        for (const resv of reservedList) {
+          await billing.walletService.settleFailure({
+            generationJobId: resv.job.id,
+            refund: true,
+            errorMessage: 'Batch reservation aborted due to insufficient balance.',
+          }).catch(() => {})
+        }
+        throw err
+      }
+    }
+
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
     for (const [id, job] of assetGenerationJobs) {
       if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) assetGenerationJobs.delete(id)
     }
-    const jobs = assetsToGenerate.map((asset) => ({
-      id: randomUUID(),
-      projectId,
-      userId,
-      kind,
-      mode,
-      assetId: asset.id,
-      assetName: asset.name,
-      asset,
-      baseAsset: asset.baseAssetId ? baseAssets.get(asset.baseAssetId) : null,
-      imageOptions,
-      status: 'queued',
-      createdAt: new Date().toISOString(),
-      startedAt: null,
-      completedAt: null,
-      result: null,
-      error: null,
-    }))
+    const jobs = assetsToGenerate.map((asset) => {
+      const resv = reservations.get(asset.id)
+      return {
+        id: randomUUID(),
+        projectId,
+        userId,
+        kind,
+        mode,
+        assetId: asset.id,
+        assetName: asset.name,
+        asset,
+        baseAsset: asset.baseAssetId ? baseAssets.get(asset.baseAssetId) : null,
+        imageOptions,
+        generationJobId: resv?.job.id ?? null,
+        reservedCredits: resv ? Number(resv.job.reservedCredits) : 0,
+        status: 'queued',
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        completedAt: null,
+        result: null,
+        error: null,
+      }
+    })
     for (const job of jobs) {
       assetGenerationJobs.set(job.id, job)
       activeAssetGenerations.set(job.assetId, job.id)
@@ -1034,7 +1237,15 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     setImmediate(async () => {
       job.status = 'running'
       job.startedAt = new Date().toISOString()
-      try {
+      const stageLabels = {
+        director: 'Director manual agent',
+        assets: 'Derivative analysis agent',
+        'storyboard-table': 'Storyboard table agent',
+        storyboard: 'Storyboard builder',
+        'video-workspace': 'Video prompt generation',
+        script: 'Production agent',
+      }
+      const execute = async () => {
         const access = await readProductionAccess(project, user.id)
         const currentScript = await store.getScript(project.id, script.id)
         if (!currentScript || currentScript.updatedAt !== script.updatedAt || currentScript.name !== script.name || currentScript.content !== script.content) {
@@ -1043,8 +1254,18 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         const result = await work({ ...context, ...access })
         job.result = { action: result.action, reply: result.reply, storyboardRevisionSaved: result.storyboardRevisionSaved, storyboardShotCount: result.storyboardShotCount, generationJobs: result.generationJobs, videoPromptPanelId: result.videoPromptPanelId }
         job.status = 'completed'
+      }
+      try {
+        if (billing) {
+          await runWithBillingContext(
+            { billing, userId: user.id, projectId: project.id, label: stageLabels[stage] || 'Production agent' },
+            execute,
+          )
+        } else {
+          await execute()
+        }
       } catch (error) {
-        if (error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError || error instanceof VideoWorkspaceError) job.error = error.message
+        if (error instanceof HttpError || error instanceof ProductionAgentError || error instanceof AssetGenerationError || error instanceof VideoWorkspaceError || error instanceof BillingError) job.error = error.message
         else {
           console.error('Production agent job failed:', { jobId: job.id, stage, error })
           job.error = panelId ? `The server could not save the video prompt. Request ${job.id}.` : 'The production agent request failed. Try again.'
@@ -1074,7 +1295,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.post('/api/projects/:projectId/independent-images', requireEditor, agentJson, async (req, res) => {
     if (req.project.type !== 'independent') throw new HttpError(404, 'Independent project not found.')
     if (!generateAssetImage) throw new HttpError(503, 'Configure image generation on the backend.')
-    const { prompt, reference, model: requestedModel } = req.body ?? {}
+    const { prompt, reference, model: requestedModel, quoteId, pricingVersion, idempotencyKey } = req.body ?? {}
     if (reference !== undefined) {
       const url = typeof reference === 'string' ? URL.parse(reference) : null
       if (url?.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'Choose a valid image reference.')
@@ -1085,17 +1306,84 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 12000) throw new HttpError(400, 'Enter an image prompt.')
     const id = randomUUID()
     const model = requestedModel || req.project.baseImageModel || defaultImageModel.id
-    const generated = await generateAssetImage({ id, projectId: req.project.id, type: 'scene', name: 'Generated image', description: '', prompt: prompt.trim() }, { key: 'independent' }, {
-      baseAsset: reference ? { imageUrl: reference } : null,
-      model,
+    let reservation = null
+    if (billing) {
+      const quote = await billing.pricingEngine.validateQuoteOrReprice({
+        userId: req.user.id,
+        modelId: model,
+        modelType: 'image',
+        parameters: {
+          size: '1024x576',
+          quality: 'auto',
+          count: 1,
+          hasReferenceImage: Boolean(reference),
+          referenceImageCount: reference ? 1 : 0,
+        },
+        quoteId,
+        pricingVersion,
+      })
+      reservation = await billing.walletService.reserveForGeneration({
+        userId: req.user.id,
+        projectId: req.project.id,
+        jobKind: 'independent_image',
+        aiModel: model,
+        parameters: quote.parameters,
+        estimatedProviderCostUsd: quote.estimatedCostUSD,
+        quotedCredits: quote.requiredCredits,
+        pricingVersion: quote.pricingVersion,
+        configSnapshot: quote.configSnapshot,
+        quoteId: quoteId || null,
+        idempotencyKey: idempotencyKey || `ind-img:${id}`,
+        description: `Image generation (${model})`,
+      })
+    }
+    let generated
+    let asset
+    try {
+      generated = await generateAssetImage({ id, projectId: req.project.id, type: 'scene', name: 'Generated image', description: '', prompt: prompt.trim() }, { key: 'independent' }, {
+        baseAsset: reference ? { imageUrl: reference } : null,
+        model,
+      })
+      asset = await store.createAsset(req.project.id, req.user.id, { name: 'Independent generated image', type: 'scene', description: '', prompt: prompt.trim() })
+      await store.saveAssetImageView(req.project.id, asset.id, asset.prompt, { key: 'reference-sheet', label: 'Reference' }, generated)
+    } catch (error) {
+      if (reservation) {
+        if (error instanceof AssetGenerationError && error.code === 'PROVIDER_INSUFFICIENT_FUNDS') {
+          billing.providerMonitor.recordBalanceExhausted({ projectId: req.project.id, model })
+        }
+        await billing.walletService.settleFailure({
+          generationJobId: reservation.job.id,
+          refund: billing.config.refundFailedGenerations,
+          errorMessage: error?.message || 'Image generation failed.',
+        }).catch(() => {})
+      }
+      throw error
+    }
+    let settledWallet = reservation?.wallet
+    if (reservation) {
+      const settled = await billing.walletService.settleSuccess({
+        generationJobId: reservation.job.id,
+        metadata: { assetId: asset.id, model },
+      }).catch((err) => {
+        console.error('Could not settle successful independent image generation:', err)
+        return null
+      })
+      if (settled?.wallet) settledWallet = settled.wallet
+    }
+    res.status(201).json({
+      image: { id: asset.id, imageUrl: generated.imageUrl, prompt: asset.prompt, model, createdAt: asset.createdAt },
+      ...(reservation ? {
+        billing: {
+          generationJobId: reservation.job.id,
+          consumedCredits: Number(reservation.job.quotedCredits),
+          availableCredits: settledWallet ? Number(settledWallet.availableCredits) : undefined,
+        },
+      } : {}),
     })
-    const asset = await store.createAsset(req.project.id, req.user.id, { name: 'Independent generated image', type: 'scene', description: '', prompt: prompt.trim() })
-    await store.saveAssetImageView(req.project.id, asset.id, asset.prompt, { key: 'reference-sheet', label: 'Reference' }, generated)
-    res.status(201).json({ image: { id: asset.id, imageUrl: generated.imageUrl, prompt: asset.prompt, model, createdAt: asset.createdAt } })
   })
 
   app.locals.videoWorker = registerVideoWorkspace(app, {
-    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider,
+    store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, billing,
   })
 
   app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/jobs/active', (req, res) => {
@@ -1104,6 +1392,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.post('/api/projects/:projectId/script-assistant', requireEditor, agentJson, async (req, res) => {
+    updateBillingContext({ label: 'Script assistant' })
     if (req.project.type !== 'complete') throw new HttpError(404, 'Script assistant is available for Complete projects.')
     if (!scriptAssistant) throw new HttpError(503, 'Configure ArgoLink to use the script assistant.')
     const { mode, brief, draft = '' } = req.body ?? {}
@@ -1226,7 +1515,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const imageOptions = readImageOptions(req.body?.options)
     const selectedAssets = await Promise.all(ids.map((id) => store.getAsset(req.project.id, id)))
     if (selectedAssets.some((asset) => !asset)) throw new HttpError(404, 'Some selected assets are unavailable.')
-    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image', 'regenerate', imageOptions)
+    const jobs = await enqueueAssetGeneration(req.project.id, req.user.id, selectedAssets, 'image', 'regenerate', imageOptions, {
+      pricingVersion: req.body?.pricingVersion,
+    })
     res.status(202).json({ jobs: jobs.map(publicAssetGenerationJob) })
   })
 
@@ -1301,6 +1592,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     next()
   })
 
+  if (billing) {
+    registerAdminBillingRoutes(app, billing)
+  }
+
   app.get('/api/admin/users', async (req, res) => res.json(await store.listUsers()))
 
   function readHandbookBody(body = {}) {
@@ -1347,6 +1642,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }))
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error)
+    if (error instanceof BillingError) {
+      return res.status(error.status).json({
+        error: error.message,
+        code: error.code,
+        ...(error.details ? { details: error.details } : {}),
+      })
+    }
     if (error instanceof HttpError || error instanceof AssetExtractionError || error instanceof AssetGenerationError || error instanceof ProductionAgentError || error instanceof VideoWorkspaceError) {
       return res.status(error.status).json({ error: error.message })
     }

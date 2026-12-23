@@ -8,6 +8,7 @@ import {
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api } from './auth'
+import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useBilling, useCreditEstimate, VideoModelSelect } from './billing'
 import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
 import { VideoPromptInput } from './VideoPromptInput'
@@ -630,6 +631,25 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const pendingPrompt = usePendingProductionJob(user.uid, project.id, scriptId)
   const panelRoute = panel ? `${route}/panels/${panel.id}` : null
   const canEdit = project.canEdit
+  const panelEstimateRefCount = panel ? new Set(panel.references.map(({ imageNumber }) => imageNumber).filter(Boolean)).size : 0
+  const takeEstimatePayload = useMemo(() => {
+    if (!canEdit || !panel || !data?.canGenerateTake) return null
+    return {
+      modelId: panel.renderModel,
+      modelType: 'video',
+      parameters: {
+        duration: panel.renderSeconds,
+        resolution: panel.resolution,
+        generateAudio: Boolean(panel.generateAudio),
+        mode: panelEstimateRefCount > 0 ? 'image_to_video' : 'text_to_video',
+        referenceImageCount: panelEstimateRefCount,
+      },
+    }
+  }, [canEdit, panel?.renderModel, panel?.renderSeconds, panel?.resolution, panel?.generateAudio, panelEstimateRefCount, data?.canGenerateTake])
+  const takeEstimate = useCreditEstimate(user, takeEstimatePayload, { enabled: Boolean(takeEstimatePayload) })
+  const pricingCatalog = useBilling()?.pricingCatalog ?? null
+  const takeQuote = takeEstimate.quote
+  const insufficientTakeCredits = Boolean(takeQuote && !takeQuote.canGenerate)
 
   useEffect(() => {
     if (!data) return
@@ -772,7 +792,15 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   }
 
   function startTake() {
-    return run((revision) => api(user, `${panelRoute}/takes`, { method: 'POST', body: { revision } }), ({ take }) => {
+    return run((revision) => api(user, `${panelRoute}/takes`, {
+      method: 'POST',
+      body: {
+        revision,
+        ...(takeQuote?.quoteId ? { quoteId: takeQuote.quoteId } : {}),
+        ...(takeQuote?.pricingVersion ? { pricingVersion: takeQuote.pricingVersion } : {}),
+      },
+    }), ({ take }) => {
+      notifyBillingUpdated()
       setTakeUpdates((current) => ({ ...current, [take.id]: take }))
       setActiveTakeIndex(0)
       trackVideoTakes(user.uid, project.id, scriptName, [take])
@@ -803,7 +831,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
   const tooManyReferences = renderModel.maxImages !== null && referenceCount > renderModel.maxImages
   const excludedCount = panel.references.filter(({ canInclude, included }) => canInclude && !included).length
   const promptBusy = !!pendingPrompt || busy
-  const canStartTake = canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences
+  const canStartTake = canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences && !insufficientTakeCredits && !(takeEstimate.error && !takeQuote)
   const durations = Array.from({ length: renderModel.maxSeconds - renderModel.minSeconds + 1 }, (_, index) => renderModel.minSeconds + index)
   const firstShot = panel.shots[0]?.shotNumber
   const lastShot = panel.shots.at(-1)?.shotNumber
@@ -1140,6 +1168,15 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
                 )}
                 {tooManyReferences && <p className="vw-notice is-error" role="status">This panel uses {referenceCount} images. Exclude references to stay within {renderModel.name}’s {renderModel.maxImages}-image limit.</p>}
                 {canEdit && !data.canGenerateTake && <p className="vw-notice">Configure ArgoLink on the backend to generate takes.</p>}
+                {canEdit && takeQuote && insufficientTakeCredits && (
+                  <InsufficientCreditsNotice
+                    requiredCredits={takeQuote.requiredCredits}
+                    availableCredits={takeQuote.availableCredits}
+                    walletRestricted={takeQuote.walletRestricted}
+                    compact
+                  />
+                )}
+                {canEdit && takeEstimate.error && !takeQuote && <p className="vw-notice is-error" role="alert">{takeEstimate.error}</p>}
                 {refDraft?.error && <p className="vw-notice is-error" role="alert">{refDraft.error}</p>}
                 {edit?.error && <p className="vw-notice is-error" role="alert">{edit.error}</p>}
                 {promptFailures[panel.id] && <p className="vw-notice is-error" role="alert">{promptFailures[panel.id]}</p>}
@@ -1152,12 +1189,18 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
             <div className="vw-nle-gen-controls">
               <div className="vw-nle-field">
                 <span>Model</span>
-                <label className="vw-control-pill vw-model-pill">
-                  <select value={panel.renderModel} disabled={!canEdit || promptBusy} aria-label="Render model" onChange={(event) => updatePanel({ renderModel: event.target.value })}>
-                    {data.renderModels.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-                  </select>
-                  <ChevronDown size={12} className="vw-select-chevron" aria-hidden="true" />
-                </label>
+                <VideoModelSelect
+                  compact
+                  models={data.renderModels}
+                  value={panel.renderModel}
+                  disabled={!canEdit || promptBusy}
+                  pricingCatalog={pricingCatalog}
+                  resolution={panel.resolution}
+                  generateAudio={panel.generateAudio}
+                  referenceImageCount={panelEstimateRefCount}
+                  ariaLabel="Render model"
+                  onChange={(nextId) => updatePanel({ renderModel: nextId })}
+                />
               </div>
               <div className="vw-nle-field">
                 <span>Resolution</span>
@@ -1207,7 +1250,11 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
             {canEdit && (
               <button type="button" className="vw-generate-btn vw-nle-gen-cta" disabled={!canStartTake} onClick={startTake}>
                 {hasActiveTake ? <LoaderCircle size={15} className="production-spin" /> : <Clapperboard size={15} aria-hidden="true" />}
-                <span>{hasActiveTake ? 'Generating…' : 'Generate take'}</span>
+                <span>
+                  {hasActiveTake
+                    ? 'Generating…'
+                    : `Generate take${takeQuote ? ` · ${formatCredits(takeQuote.requiredCredits)} Credits` : takeEstimate.loading ? ' · …' : ''}`}
+                </span>
               </button>
             )}
           </footer>

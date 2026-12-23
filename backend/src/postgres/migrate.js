@@ -15,6 +15,9 @@ const migrations = [
   { version: 8, file: new URL('./migrations/008_project_base_image_model.sql', import.meta.url) },
   { version: 9, file: new URL('./migrations/009_independent_upload_description.sql', import.meta.url) },
   { version: 10, file: new URL('./migrations/010_video_panel_removed_assets.sql', import.meta.url) },
+  { version: 11, file: new URL('./migrations/011_billing_system.sql', import.meta.url) },
+  { version: 12, file: new URL('./migrations/012_argolink_exact_rates.sql', import.meta.url) },
+  { version: 13, file: new URL('./migrations/013_text_token_pricing.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

@@ -4,6 +4,7 @@ import { Readable } from 'node:stream'
 import express from 'express'
 import { randomUUID } from 'node:crypto'
 import { startVideoTakeWorker, VideoGenerationError } from './video-generation.js'
+import { updateBillingContext } from './billing/context.js'
 import { mergeHandbooks, resolveVisualHandbook } from './handbooks.js'
 import { stitchVideos, VideoStitchError } from './video-stitching.js'
 import { availableResolutions, baseVideoModel, groupVideoShots, maxVideoPrompt, panelReferences, videoModels } from './video-panels.js'
@@ -93,9 +94,9 @@ function panelDraftData(model, panel, draft, assets) {
   }
 }
 
-export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider }) {
+export function registerVideoWorkspace(app, { store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, billing = null }) {
   const route = '/api/projects/:projectId/production-agent/scripts/:scriptId/video-workspace'
-  const worker = startVideoTakeWorker(store, videoProvider)
+  const worker = startVideoTakeWorker(store, videoProvider, billing)
 
   const independentRoute = '/api/projects/:projectId/independent-videos'
   const aspectRatios = ['16:9', '9:16', '1:1']
@@ -191,6 +192,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   }
 
   app.post(`${independentRoute}/refine-prompt`, requireIndependent, requireEditor, agentJson, async (req, res) => {
+    updateBillingContext({ label: 'Prompt refinement' })
     if (!independentPromptRefiner) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to refine prompts.')
     const mode = req.body?.mode === 'image' ? 'image' : 'video'
     const selected = mode === 'video' ? readModel(req.body?.model) : null
@@ -384,12 +386,76 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       const index = Number(number ?? alternateNumber)
       if (index < 1 || index > urls[mediaType].length) throw new VideoWorkspaceError(400, `The prompt references a missing ${mediaType} ${index}.`)
     }
-    const take = await store.queueVideoTake({
-      projectId: req.project.id, scriptId: null, panelId: randomUUID(), userId: req.user.id,
-      modelId: selected.id, duration,
-      settings: { prompt, duration, imageUrls: urls.image, videoUrls: urls.video, audioUrls: urls.audio, aspectRatio, resolution, generateAudio: Boolean(selected.audioRequired || generateAudio) },
+    const generatedAudio = Boolean(selected.audioRequired || generateAudio)
+    let reservation = null
+    if (billing) {
+      const quote = await billing.pricingEngine.validateQuoteOrReprice({
+        userId: req.user.id,
+        modelId: selected.id,
+        modelType: 'video',
+        parameters: {
+          duration,
+          resolution,
+          generateAudio: generatedAudio,
+          mode: urls.image.length > 0 ? 'image_to_video' : 'text_to_video',
+          referenceImageCount: urls.image.length,
+          referenceVideoCount: urls.video.length,
+          referenceAudioCount: urls.audio.length,
+        },
+        quoteId: req.body?.quoteId,
+        pricingVersion: req.body?.pricingVersion,
+      })
+      reservation = await billing.walletService.reserveForGeneration({
+        userId: req.user.id,
+        projectId: req.project.id,
+        jobKind: 'independent_video',
+        aiModel: selected.id,
+        parameters: quote.parameters,
+        estimatedProviderCostUsd: quote.estimatedCostUSD,
+        quotedCredits: quote.requiredCredits,
+        pricingVersion: quote.pricingVersion,
+        configSnapshot: quote.configSnapshot,
+        quoteId: req.body?.quoteId || null,
+        idempotencyKey: req.body?.idempotencyKey || `ind-vid:${randomUUID()}`,
+        description: `Video generation (${selected.name}, ${duration}s, ${resolution})`,
+      })
+    }
+    let take
+    try {
+      take = await store.queueVideoTake({
+        projectId: req.project.id, scriptId: null, panelId: randomUUID(), userId: req.user.id,
+        modelId: selected.id, duration,
+        settings: { prompt, duration, imageUrls: urls.image, videoUrls: urls.video, audioUrls: urls.audio, aspectRatio, resolution, generateAudio: generatedAudio },
+        ...(reservation ? {
+          generationJobId: reservation.job.id,
+          quotedCredits: Number(reservation.job.quotedCredits),
+          reservedCredits: Number(reservation.job.reservedCredits),
+          pricingVersion: reservation.job.pricingVersion,
+          creditSettlementStatus: 'reserved',
+          estimatedProviderCostUsd: reservation.job.estimatedProviderCostUsd,
+        } : {}),
+      })
+    } catch (error) {
+      if (reservation) {
+        await billing.walletService.settleFailure({
+          generationJobId: reservation.job.id,
+          refund: true,
+          errorMessage: 'Failed to enqueue video generation job.',
+        }).catch(() => {})
+      }
+      throw error
+    }
+    res.status(202).json({
+      take: { ...take, prompt },
+      ...(reservation ? {
+        billing: {
+          generationJobId: reservation.job.id,
+          reservedCredits: Number(reservation.job.reservedCredits),
+          availableCredits: Number(reservation.wallet.availableCredits),
+          status: 'Generation queued',
+        },
+      } : {}),
     })
-    res.status(202).json({ take: { ...take, prompt } })
     worker.wake()
   })
 
@@ -582,13 +648,84 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     if (renderModel.maxPromptLength && prompt.length > renderModel.maxPromptLength) throw new VideoWorkspaceError(409, `Shorten the prompt to ${renderModel.maxPromptLength} characters for ${renderModel.name}.`)
     const resolutions = availableResolutions(renderModel, imageUrls.length)
     const resolution = resolutions.includes(draft.resolution) ? draft.resolution : resolutions.includes('720p') ? '720p' : resolutions[0]
-    const take = await store.queueVideoTake({
-      projectId: req.project.id, scriptId: script.id, panelId: panel.id, userId: req.user.id,
-      modelId: renderModel.id, duration: renderSeconds,
-      settings: { prompt, duration: renderSeconds, imageUrls, aspectRatio, resolution, generateAudio: renderModel.audioRequired || draft.generateAudio },
+    const generatedAudio = Boolean(renderModel.audioRequired || draft.generateAudio)
+    let reservation = null
+    if (billing) {
+      const quote = await billing.pricingEngine.validateQuoteOrReprice({
+        userId: req.user.id,
+        modelId: renderModel.id,
+        modelType: 'video',
+        parameters: {
+          duration: renderSeconds,
+          resolution,
+          generateAudio: generatedAudio,
+          mode: imageUrls.length > 0 ? 'image_to_video' : 'text_to_video',
+          referenceImageCount: imageUrls.length,
+        },
+        quoteId: body.quoteId,
+        pricingVersion: body.pricingVersion,
+      })
+      reservation = await billing.walletService.reserveForGeneration({
+        userId: req.user.id,
+        projectId: req.project.id,
+        jobKind: 'video_take',
+        aiModel: renderModel.id,
+        parameters: quote.parameters,
+        estimatedProviderCostUsd: quote.estimatedCostUSD,
+        quotedCredits: quote.requiredCredits,
+        pricingVersion: quote.pricingVersion,
+        configSnapshot: quote.configSnapshot,
+        quoteId: body.quoteId || null,
+        idempotencyKey: body.idempotencyKey || `take:${panel.id}:${randomUUID()}`,
+        description: `Video take (${renderModel.name}, Panel ${panel.number}, ${renderSeconds}s)`,
+      })
+    }
+    let take
+    try {
+      take = await store.queueVideoTake({
+        projectId: req.project.id, scriptId: script.id, panelId: panel.id, userId: req.user.id,
+        modelId: renderModel.id, duration: renderSeconds,
+        settings: { prompt, duration: renderSeconds, imageUrls, aspectRatio, resolution, generateAudio: generatedAudio },
+        ...(reservation ? {
+          generationJobId: reservation.job.id,
+          quotedCredits: Number(reservation.job.quotedCredits),
+          reservedCredits: Number(reservation.job.reservedCredits),
+          pricingVersion: reservation.job.pricingVersion,
+          creditSettlementStatus: 'reserved',
+          estimatedProviderCostUsd: reservation.job.estimatedProviderCostUsd,
+        } : {}),
+      })
+    } catch (error) {
+      if (reservation) {
+        await billing.walletService.settleFailure({
+          generationJobId: reservation.job.id,
+          refund: true,
+          errorMessage: 'Failed to enqueue video take.',
+        }).catch(() => {})
+      }
+      throw error
+    }
+    if (!take) {
+      if (reservation) {
+        await billing.walletService.settleFailure({
+          generationJobId: reservation.job.id,
+          refund: true,
+          errorMessage: 'Panel already has a take in progress.',
+        }).catch(() => {})
+      }
+      throw new VideoWorkspaceError(409, 'This panel already has a take in progress.')
+    }
+    res.status(202).json({
+      take: { ...take, scriptName: script.name },
+      ...(reservation ? {
+        billing: {
+          generationJobId: reservation.job.id,
+          reservedCredits: Number(reservation.job.reservedCredits),
+          availableCredits: Number(reservation.wallet.availableCredits),
+          status: 'Generation queued',
+        },
+      } : {}),
     })
-    if (!take) throw new VideoWorkspaceError(409, 'This panel already has a take in progress.')
-    res.status(202).json({ take: { ...take, scriptName: script.name } })
     worker.wake()
   })
 

@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto'
+import { getBillingContext } from './billing/context.js'
+import { BillingError } from './billing/errors.js'
+
 export const defaultArgoLinkBaseUrl = 'https://argolink.io/v1'
 export const defaultTextModel = 'gpt-6.1-terra'
 export const completionEndpoint = `${defaultArgoLinkBaseUrl}/chat/completions`
@@ -212,6 +216,81 @@ export async function callArgoLinkText({
   const resolvedBaseUrl = normalizeArgoLinkBaseUrl(baseUrl)
   const formats = candidateFormats(resolvedBaseUrl, model, apiFormat)
   const cacheKey = `${resolvedBaseUrl}::${model}`
+  const billingCtx = getBillingContext()
+
+  // Pre-flight credit balance check (applies to ALL users, including admins).
+  if (billingCtx?.billing && billingCtx?.userId) {
+    const wallet = await billingCtx.billing.walletService.getWallet(billingCtx.userId)
+    if (wallet.isRestricted) {
+      throw new BillingError(403, 'Your credit wallet is temporarily restricted pending review. Please contact support.', 'WALLET_RESTRICTED')
+    }
+    if (wallet.availableCredits <= 0) {
+      throw new BillingError(402, 'Insufficient credits. Purchase more credits to continue.', 'INSUFFICIENT_CREDITS', {
+        availableCredits: wallet.availableCredits,
+      })
+    }
+  }
+
+  async function meterSuccessfulResponse(response, normalizedPayload, format) {
+    if (!billingCtx?.billing || !billingCtx?.userId) return
+    try {
+      let data = normalizedPayload
+      if (!data) {
+        data = await response.clone().json().catch(() => null)
+      }
+      const rawUsage = data?.usage || {}
+      let promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.input_tokens)
+      let completionTokens = Number(rawUsage.completion_tokens ?? rawUsage.output_tokens)
+      const cachedInputTokens = Number(
+        rawUsage.prompt_tokens_details?.cached_tokens
+        ?? rawUsage.cache_read_input_tokens
+        ?? 0,
+      )
+      const cacheWriteTokens = Number(rawUsage.cache_creation_input_tokens ?? 0)
+
+      if (!Number.isFinite(promptTokens) || promptTokens < 0) {
+        const inputChars = messages.reduce((sum, m) => sum + (typeof m?.content === 'string' ? m.content.length : 0), 0)
+        promptTokens = Math.ceil(inputChars / 4)
+      }
+      if (!Number.isFinite(completionTokens) || completionTokens < 0) {
+        const outputText = data?.choices?.[0]?.message?.content ?? ''
+        completionTokens = Math.ceil(String(outputText).length / 4)
+      }
+
+      const usage = {
+        promptTokens: Math.trunc(promptTokens),
+        completionTokens: Math.trunc(completionTokens),
+        cachedInputTokens: Number.isFinite(cachedInputTokens) ? Math.trunc(cachedInputTokens) : 0,
+        cacheWriteTokens: Number.isFinite(cacheWriteTokens) ? Math.trunc(cacheWriteTokens) : 0,
+      }
+
+      const priced = await billingCtx.billing.pricingEngine.priceCompletedTokenUsage({ modelId: model, usage })
+      if (!priced || priced.requiredCredits <= 0) return
+
+      const requestId = response.headers.get('x-client-request-id') || null
+      const idempotencyKey = `text:${requestId || randomUUID()}`
+      const description = billingCtx.label
+        ? `${billingCtx.label} (${model})`
+        : `AI prompt / agent usage (${model})`
+
+      await billingCtx.billing.store.recordAndConsumeTextUsage({
+        userId: billingCtx.userId,
+        projectId: billingCtx.projectId ?? null,
+        aiModel: model,
+        parameters: { ...usage, apiFormat: format },
+        estimatedProviderCostUsd: priced.estimatedCostUSD,
+        creditsToDeduct: priced.requiredCredits,
+        pricingVersion: priced.pricingVersion,
+        configSnapshot: priced.configSnapshot,
+        providerRequestId: requestId,
+        description,
+        metadata: { label: billingCtx.label || null, ...usage },
+        idempotencyKey,
+      })
+    } catch (err) {
+      console.error('[billing] Failed to record text/agent token usage:', err?.message || err)
+    }
+  }
 
   let firstErrorResponse = null
   let lastResponse = null
@@ -228,9 +307,20 @@ export async function callArgoLinkText({
 
     if (response.ok) {
       modelEndpointCache.set(cacheKey, format)
-      if (format === 'chat') return response
+      if (format === 'chat') {
+        await meterSuccessfulResponse(response, null, format)
+        return response
+      }
       const data = await response.json().catch(() => null)
       const normalized = format === 'responses' ? normalizeResponsesPayload(data) : normalizeMessagesPayload(data)
+      await meterSuccessfulResponse(response, {
+        ...normalized,
+        usage: normalized.usage ? {
+          ...normalized.usage,
+          ...(data?.usage?.cache_read_input_tokens !== undefined ? { cache_read_input_tokens: data.usage.cache_read_input_tokens } : {}),
+          ...(data?.usage?.cache_creation_input_tokens !== undefined ? { cache_creation_input_tokens: data.usage.cache_creation_input_tokens } : {}),
+        } : undefined,
+      }, format)
       return makeJsonResponse(normalized, response)
     }
 

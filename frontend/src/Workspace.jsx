@@ -1,8 +1,10 @@
 import { Suspense, useEffect, useState } from 'react'
-import { BookOpen, ChevronLeft, ChevronsUpDown, Clapperboard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronsUpDown, Clapperboard, Coins, CreditCard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, useAuth } from './auth'
+import { BillingProvider, CreditBadge, notifyBillingUpdated } from './billing'
+import { assetGenerationCompleteEvent } from './AssetExtractionMonitor'
 import { Brand } from './Landing'
 import { projectPages } from './ProjectSections'
 import { Feedback, useResource } from './Resource'
@@ -51,17 +53,8 @@ export function Workspace() {
   const navigate = useNavigate()
   const location = useLocation()
   const projectView = location.pathname === '/app/project' || location.pathname.startsWith('/app/project/')
-  const accessDenied = profile.data?.role === 'user'
-
-  useEffect(() => {
-    if (!accessDenied) return
-    navigate('/', { replace: true })
-    toast.error("You don't have access to Sparkle. Please contact the Admin", {
-      id: 'workspace-access-denied',
-      duration: 6500,
-    })
-    logout().catch((error) => console.warn('Could not clear the denied sign-in session.', error))
-  }, [accessDenied, logout, navigate])
+  const independentOnly = Boolean(profile.data?.independentOnly)
+  const homeRoute = independentOnly ? '/app/independent-videos' : '/app'
 
   async function leave() {
     setSignOutError('')
@@ -73,39 +66,61 @@ export function Workspace() {
     }
   }
 
+  useEffect(() => {
+    const onGenDone = () => notifyBillingUpdated()
+    window.addEventListener(assetGenerationCompleteEvent, onGenDone)
+    return () => window.removeEventListener(assetGenerationCompleteEvent, onGenDone)
+  }, [])
+
+  useEffect(() => {
+    if (!independentOnly) return
+    const allowedTopLevel = (
+      location.pathname === '/app/independent-videos'
+      || location.pathname === '/app/billing'
+      || location.pathname === '/app/project/independent-videos'
+    )
+    if (!allowedTopLevel && !projectView) {
+      navigate('/app/independent-videos', { replace: true })
+    }
+  }, [independentOnly, location.pathname, projectView, navigate])
+
   if (ready && !user) return <Navigate to="/" replace />
-  if (accessDenied) return null
   return (
+    <BillingProvider user={user} enabled={Boolean(profile.data)}>
     <div className="workspace">
       {!projectView && (
         <nav className="workspace-sidebar" aria-label="Workspace">
-          <div className="sidebar-brand-row"><Brand to="/app" /></div>
+          <div className="sidebar-brand-row"><Brand to={homeRoute} /></div>
           <div className="sidebar-nav-group">
-            <NavLink to="/app" end><LayoutGrid size={15} /><span>Projects</span></NavLink>
+            {!independentOnly && <NavLink to="/app" end><LayoutGrid size={15} /><span>Projects</span></NavLink>}
             <NavLink to="/app/independent-videos"><Film size={15} /><span>Independent videos</span></NavLink>
+            <NavLink to="/app/billing"><CreditCard size={15} /><span>Billing & credits</span></NavLink>
           </div>
           {profile.data?.role === 'admin' && (
             <div className="sidebar-nav-group">
               <span className="sidebar-section-label">Admin</span>
+              <NavLink to="/app/admin/billing"><Coins size={15} /><span>Billing admin</span></NavLink>
               <NavLink to="/app/team"><Shield size={15} /><span>Team</span></NavLink>
               <NavLink to="/app/handbooks"><BookOpen size={15} /><span>Handbooks</span></NavLink>
             </div>
           )}
+          <div className="sidebar-credit-slot"><CreditBadge /></div>
           <SidebarAccount user={user} profile={profile.data} leave={leave} />
         </nav>
       )}
       <main className={`app-main page-width${projectView ? '' : ' has-workspace-sidebar'}`}>
         {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-        {profile.data ? <Outlet context={{ user, profile: profile.data, leave }} /> : <Feedback resource={profile} loading="Opening your workspace…" />}
+        {profile.data ? <Outlet context={{ user, profile: profile.data, leave, refreshProfile: profile.reload }} /> : <Feedback resource={profile} loading="Opening your workspace…" />}
       </main>
     </div>
+    </BillingProvider>
   )
 }
 
-function ProjectForm({ initialType = 'video-production', user, project, saving, error, onSubmit, onCancel }) {
-  const handbooks = useResource(user, '/handbooks')
-  const imageOptionsResource = useResource(user, '/image-options')
-  const videoOptionsResource = useResource(user, '/video-options')
+function ProjectForm({ initialType = 'video-production', lockType = false, simplified = false, user, project, saving, error, onSubmit, onCancel }) {
+  const handbooks = useResource(user, simplified ? null : '/handbooks')
+  const imageOptionsResource = useResource(user, simplified ? null : '/image-options')
+  const videoOptionsResource = useResource(user, simplified ? null : '/video-options')
   const visualOptions = handbooks.data?.visualHandbooks ?? []
   const directorOptions = handbooks.data?.directorsHandbooks ?? []
   const imageModels = imageOptionsResource.data?.models ?? defaultImageModels
@@ -128,6 +143,14 @@ function ProjectForm({ initialType = 'video-production', user, project, saving, 
   function submit(event) {
     event.preventDefault()
     const values = Object.fromEntries(new FormData(event.currentTarget))
+    if (simplified) {
+      onSubmit({
+        title: values.title,
+        description: values.description ?? '',
+        type: initialType,
+      })
+      return
+    }
     onSubmit({
       ...values,
       baseImageModel,
@@ -138,14 +161,31 @@ function ProjectForm({ initialType = 'video-production', user, project, saving, 
       directorsHandbook: customDirectorOpen || directorsHandbookId === 'custom' ? directorsHandbook : '',
     })
   }
+  if (simplified) {
+    return (
+      <form className="project-form" onSubmit={submit}>
+        <label>Project name<input name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" data-initial-focus /></label>
+        <label>Description <span className="optional">(optional)</span><textarea name="description" maxLength={1000} rows={4} defaultValue={project?.description} placeholder="What is this video project about?" /></label>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="form-actions">
+          <button className="button button-outline" type="button" disabled={saving} onClick={onCancel}>Cancel</button>
+          <button className="button button-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : project ? 'Save changes' : 'Create project'}</button>
+        </div>
+      </form>
+    )
+  }
   return (
     <form className="project-form" onSubmit={submit}>
       <label>Project name<input name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" /></label>
       <div className="field-pair">
         <label>Format<select name="format" defaultValue={project?.format || formats[0]}>{formats.map((format) => <option key={format}>{format}</option>)}</select></label>
-        {project ? <label>Type<input value={projectTypes[project.type]} readOnly /></label> : <label>Type<select name="type" defaultValue={initialType}>
-          {Object.entries(projectTypes).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-        </select></label>}
+        {project
+          ? <label>Type<input value={projectTypes[project.type]} readOnly /></label>
+          : lockType
+            ? <label>Type<input value={projectTypes[initialType]} readOnly /><input type="hidden" name="type" value={initialType} /></label>
+            : <label>Type<select name="type" defaultValue={initialType}>
+              {Object.entries(projectTypes).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+            </select></label>}
       </div>
       <div className="field-pair">
         <label>Default image model
@@ -219,7 +259,7 @@ function ProjectForm({ initialType = 'video-production', user, project, saving, 
   )
 }
 
-function ProjectDialog({ user, project, close, save, initialType }) {
+function ProjectDialog({ user, project, close, save, initialType, lockType = false, simplified = false }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -236,7 +276,7 @@ function ProjectDialog({ user, project, close, save, initialType }) {
 
   return (
     <Modal title={project ? 'Edit project' : 'New project'} close={close} busy={saving}>
-      <ProjectForm initialType={initialType} user={user} project={project} saving={saving} error={error} onSubmit={submit} onCancel={close} />
+      <ProjectForm initialType={initialType} lockType={lockType} simplified={simplified} user={user} project={project} saving={saving} error={error} onSubmit={submit} onCancel={close} />
     </Modal>
   )
 }
@@ -261,7 +301,8 @@ function ProjectCard({ project }) {
 }
 
 export function Projects({ independent = false }) {
-  const { user } = useOutletContext()
+  const { user, profile } = useOutletContext()
+  const independentOnly = Boolean(profile?.independentOnly)
   const resource = useResource(user, '/projects')
   const navigate = useNavigate()
   const [filter, setFilter] = useState('all')
@@ -270,8 +311,12 @@ export function Projects({ independent = false }) {
   const projects = resource.data || []
   const search = query.trim().toLowerCase()
   const visible = projects.filter((project) =>
-    (!independent || project.type === 'independent') && (filter === 'all' || project.access === filter) && project.title.toLowerCase().includes(search),
+    (!(independent || independentOnly) || project.type === 'independent') && (filter === 'all' || project.access === filter) && project.title.toLowerCase().includes(search),
   )
+
+  if (independentOnly && !independent) {
+    return <Navigate to="/app/independent-videos" replace />
+  }
 
   async function create(values) {
     const project = await api(user, '/projects', { method: 'POST', body: values })
@@ -324,7 +369,7 @@ export function Projects({ independent = false }) {
         )}
       </div>
 
-      {creating && <ProjectDialog initialType={independent ? 'independent' : 'video-production'} user={user} close={() => setCreating(false)} save={create} />}
+      {creating && <ProjectDialog initialType={independent || independentOnly ? 'independent' : 'video-production'} lockType={independentOnly} simplified={independent || independentOnly} user={user} close={() => setCreating(false)} save={create} />}
     </section>
   )
 }
@@ -394,54 +439,71 @@ export function ProjectDetails() {
 }
 
 function ProjectView({ projectId }) {
-  const { user, profile, leave } = useOutletContext()
+  const { user, profile, leave, refreshProfile } = useOutletContext()
+  const location = useLocation()
   const [sidebarExpanded, setSidebarExpanded] = useState(true)
   const route = `/projects/${encodeURIComponent(projectId)}`
   const resource = useResource(user, route)
   const project = resource.data
+  const independentOnly = Boolean(profile?.independentOnly)
+  const backRoute = independentOnly ? '/app/independent-videos' : '/app'
+  const backLabel = independentOnly ? 'Independent videos' : 'All projects'
   const projectPath = '/app/project'
   const projectQuery = `?projectId=${encodeURIComponent(projectId)}`
 
   if (!project) return (
     <div>
-      <Link className="back-link" to="/app"><ChevronLeft size={18} /> All projects</Link>
+      <Link className="back-link" to={backRoute}><ChevronLeft size={18} /> {backLabel}</Link>
       <Feedback resource={resource} loading="Loading project…" />
     </div>
   )
+
+  if (independentOnly && project.type !== 'independent') {
+    return <Navigate to="/app/independent-videos" replace />
+  }
+  if (
+    independentOnly
+    && location.pathname !== '/app/project'
+    && location.pathname !== '/app/project/independent-videos'
+  ) {
+    return <Navigate to={`${projectPath}/independent-videos${projectQuery}`} replace />
+  }
 
   return (
     <div className={`project-layout${sidebarExpanded ? '' : ' is-sidebar-collapsed'}`}>
       <nav className={`project-sidebar${sidebarExpanded ? '' : ' is-collapsed'}`} aria-label="Project pages">
         <div className="sidebar-brand-row">
-          <Brand to="/app" />
+          <Brand to={backRoute} />
           <button className="project-sidebar-toggle" type="button" aria-label={sidebarExpanded ? 'Collapse project sidebar' : 'Expand project sidebar'} aria-expanded={sidebarExpanded} title={sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'} onClick={() => setSidebarExpanded((expanded) => !expanded)}>
             {sidebarExpanded ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
           </button>
         </div>
         <div className="sidebar-nav-group">
-          <Link className="project-back" to="/app" title="All projects"><ChevronLeft size={14} aria-hidden="true" /><span className="project-sidebar-label">All projects</span></Link>
+          <Link className="project-back" to={backRoute} title={backLabel}><ChevronLeft size={14} aria-hidden="true" /><span className="project-sidebar-label">{backLabel}</span></Link>
         </div>
         <div className="sidebar-nav-group">
           <span className="sidebar-section-label project-sidebar-label">Project</span>
           <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={15} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
           {project.type === 'independent' && <NavLink to={`${projectPath}/independent-videos${projectQuery}`} title="Independent videos"><Film size={15} /><span className="project-sidebar-label">Independent videos</span></NavLink>}
-          {project.type === 'complete' && <NavLink to={`${projectPath}/script-assistant${projectQuery}`} title="Script assistant"><Clapperboard size={15} /><span className="project-sidebar-label">Script assistant</span></NavLink>}
-          {project.type !== 'independent' && projectPages.map(({ path, title, Icon }) => (
+          {!independentOnly && project.type === 'complete' && <NavLink to={`${projectPath}/script-assistant${projectQuery}`} title="Script assistant"><Clapperboard size={15} /><span className="project-sidebar-label">Script assistant</span></NavLink>}
+          {!independentOnly && project.type !== 'independent' && projectPages.map(({ path, title, Icon }) => (
             <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={15} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
           ))}
         </div>
         {profile.role === 'admin' && (
           <div className="sidebar-nav-group">
             <span className="sidebar-section-label project-sidebar-label">Admin</span>
+            <NavLink to="/app/admin/billing" title="Billing admin"><Coins size={15} aria-hidden="true" /><span className="project-sidebar-label">Billing admin</span></NavLink>
             <NavLink to="/app/team" title="Team"><Shield size={15} aria-hidden="true" /><span className="project-sidebar-label">Team</span></NavLink>
             <NavLink to="/app/handbooks" title="Handbooks"><BookOpen size={15} aria-hidden="true" /><span className="project-sidebar-label">Handbooks</span></NavLink>
           </div>
         )}
+        <div className="sidebar-credit-slot"><CreditBadge compact={!sidebarExpanded} /></div>
         <SidebarAccount user={user} profile={profile} leave={leave} />
       </nav>
       <div className="project-page">
         <Suspense fallback={<p className="feedback" role="status">Loading project page…</p>}>
-          <Outlet context={{ user, project, reloadProject: resource.reload, setProject: resource.setData }} />
+          <Outlet context={{ user, profile, project, reloadProject: resource.reload, setProject: resource.setData, refreshProfile }} />
         </Suspense>
       </div>
     </div>
@@ -449,16 +511,19 @@ function ProjectView({ projectId }) {
 }
 
 export function ProjectOverview() {
-  const { user, project, setProject } = useOutletContext()
-  const handbooks = useResource(user, '/handbooks')
-  const imageOptionsResource = useResource(user, '/image-options')
-  const videoOptionsResource = useResource(user, '/video-options')
+  const { user, profile, project, setProject } = useOutletContext()
+  const isIndependent = project.type === 'independent'
+  const independentOnly = Boolean(profile?.independentOnly)
+  const handbooks = useResource(user, isIndependent ? null : '/handbooks')
+  const imageOptionsResource = useResource(user, isIndependent ? null : '/image-options')
+  const videoOptionsResource = useResource(user, isIndependent ? null : '/video-options')
   const [editing, setEditing] = useState(false)
 
   const visualLabel = handbooks.data?.visualHandbooks?.find((item) => item.id === project.visualHandbookId)?.name ?? project.visualHandbookId ?? 'US Drama'
   const directorLabel = handbooks.data?.directorsHandbooks?.find((item) => item.id === project.directorsHandbookId)?.name ?? project.directorsHandbookId ?? 'Classical Drama'
   const imageModelLabel = (imageOptionsResource.data?.models ?? defaultImageModels).find((item) => item.id === project.baseImageModel)?.name ?? project.baseImageModel ?? defaultImageModels[0].name
   const videoModelLabel = videoOptionsResource.data?.models?.find((item) => item.id === project.baseVideoModel)?.name ?? project.baseVideoModel ?? 'Seedance 2.0'
+  const showSharing = project.canShare && !independentOnly
 
   async function save(values) {
     const updated = await api(user, `/projects/${encodeURIComponent(project.id)}`, { method: 'PATCH', body: values })
@@ -471,18 +536,28 @@ export function ProjectOverview() {
       <header className="asset-studio-topbar">
         <div className="asset-studio-row-main">
           <div className="po-title-group">
-            <span className="po-format-badge"><Film size={12} aria-hidden="true" /> {project.format}</span>
+            <span className="po-format-badge">
+              <Film size={12} aria-hidden="true" /> {isIndependent ? 'Independent' : project.format}
+            </span>
             <h1 id="po-title">{project.title}</h1>
             <span className="asset-studio-count">{project.access === 'owned' ? 'Owned by you' : `Shared by ${project.ownerName}`}</span>
           </div>
-          {project.canEdit && (
-            <button className="vw-pill-btn" type="button" onClick={() => setEditing(true)}>Edit project</button>
-          )}
+          <div className="asset-studio-actions">
+            {isIndependent && (
+              <Link className="vw-generate-btn asset-primary-btn" to={`/app/project/independent-videos?projectId=${encodeURIComponent(project.id)}`}>
+                <Film size={14} aria-hidden="true" />
+                <span>Open studio</span>
+              </Link>
+            )}
+            {project.canEdit && (
+              <button className="vw-pill-btn" type="button" onClick={() => setEditing(true)}>Edit project</button>
+            )}
+          </div>
         </div>
       </header>
 
       <div className="po-scroll">
-        <div className={`po-grid${project.canShare ? '' : ' is-single'}`}>
+        <div className={`po-grid${showSharing ? '' : ' is-single'}`}>
           <div className="po-main-col">
             <section className="po-card" aria-labelledby="po-desc-heading">
               <header className="po-card-head">
@@ -493,25 +568,42 @@ export function ProjectOverview() {
 
             <section className="po-card" aria-labelledby="po-config-heading">
               <header className="po-card-head">
-                <h2 id="po-config-heading">Configuration</h2>
+                <h2 id="po-config-heading">{isIndependent ? 'Project details' : 'Configuration'}</h2>
                 <span className="po-updated">Updated {date.format(new Date(project.updatedAt))}</span>
               </header>
-              <dl className="po-facts">
-                <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
-                <div><dt>Video aspect ratio</dt><dd><span className="po-value-pill">{project.videoAspectRatio}</span></dd></div>
-                <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
-                <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
-                <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
-                <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
-              </dl>
+              {isIndependent ? (
+                <dl className="po-facts">
+                  <div><dt>Type</dt><dd>Independent</dd></div>
+                  <div><dt>Created</dt><dd>{date.format(new Date(project.createdAt))}</dd></div>
+                  <div><dt>Last updated</dt><dd>{date.format(new Date(project.updatedAt))}</dd></div>
+                </dl>
+              ) : (
+                <dl className="po-facts">
+                  <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
+                  <div><dt>Video aspect ratio</dt><dd><span className="po-value-pill">{project.videoAspectRatio}</span></dd></div>
+                  <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
+                  <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>
+                  <div><dt>Visual Handbook</dt><dd>{visualLabel}{project.visualHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
+                  <div><dt>Director’s Handbook</dt><dd>{directorLabel}{project.directorsHandbook && <span className="po-custom-badge">Customized</span>}</dd></div>
+                </dl>
+              )}
             </section>
           </div>
 
-          {project.canShare && <Sharing user={user} project={project} />}
+          {showSharing && <Sharing user={user} project={project} />}
         </div>
       </div>
 
-      {editing && <ProjectDialog user={user} project={project} close={() => setEditing(false)} save={save} />}
+      {editing && (
+        <ProjectDialog
+          initialType={project.type}
+          simplified={isIndependent}
+          user={user}
+          project={project}
+          close={() => setEditing(false)}
+          save={save}
+        />
+      )}
     </section>
   )
 }

@@ -1,4 +1,5 @@
 import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 import { ProductionAgentError, providerError } from './production-agent.js'
 
 const maxShots = 250
@@ -115,7 +116,8 @@ export function createStoryboardPlanner({ apiKey, model = defaultTextModel, fetc
           { role: 'user', content: JSON.stringify(input) },
         ],
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error
       throw new ProductionAgentError(502, 'Could not reach ArgoLink for storyboard planning. Try again.')
     }
     if (!response.ok) {
@@ -196,7 +198,8 @@ export function createStoryboardAuditor({ apiKey, model = defaultTextModel, fetc
           },
         ],
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error
       throw new ProductionAgentError(502, 'Could not reach ArgoLink to audit the storyboard table. Try again.')
     }
     if (!response.ok) {

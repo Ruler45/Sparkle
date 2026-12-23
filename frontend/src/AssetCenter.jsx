@@ -3,6 +3,7 @@ import { Download, ExternalLink, ImageIcon, LoaderCircle, Plus, Search, Sparkles
 import { toast } from 'sonner'
 import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
+import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useCreditEstimate } from './billing'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
 import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
@@ -86,6 +87,36 @@ export default function AssetCenter() {
   const asset = dialog?.asset ? (assets.data ?? []).find(({ id }) => id === dialog.asset.id) ?? dialog.asset : null
   const viewing = Boolean(asset) && !project.canEdit
   const editing = Boolean(asset) && !viewing && !deleting
+  const batchImageEstimatePayload = project.canEdit && imageEligible.length > 0 ? {
+    items: imageEligible.map((item) => ({
+      modelId: imageOptions.model,
+      modelType: 'image',
+      parameters: {
+        size: imageOptions.size,
+        quality: imageOptions.quality,
+        count: imageOptions.n,
+        hasReferenceImage: Boolean(item.baseAssetId),
+        referenceImageCount: item.baseAssetId ? 1 : 0,
+      },
+    })),
+  } : null
+  const modalImageEstimatePayload = project.canEdit && editing ? {
+    modelId: imageOptions.model,
+    modelType: 'image',
+    parameters: {
+      size: imageOptions.size,
+      quality: imageOptions.quality,
+      count: imageOptions.n,
+      hasReferenceImage: Boolean(asset?.baseAssetId),
+      referenceImageCount: asset?.baseAssetId ? 1 : 0,
+    },
+  } : null
+  const batchImageEstimate = useCreditEstimate(user, batchImageEstimatePayload, { enabled: Boolean(batchImageEstimatePayload) })
+  const modalImageEstimate = useCreditEstimate(user, modalImageEstimatePayload, { enabled: Boolean(modalImageEstimatePayload) })
+  const batchQuote = batchImageEstimate.quote
+  const modalQuote = modalImageEstimate.quote
+  const insufficientBatchCredits = Boolean(batchQuote && !batchQuote.canGenerate)
+  const insufficientModalCredits = Boolean(modalQuote && !modalQuote.canGenerate)
 
   useEffect(() => {
     setGeneratingPromptIds(getGeneratingAssetIds(user.uid, project.id, 'prompt'))
@@ -131,11 +162,16 @@ export default function AssetCenter() {
     try {
       const endpoint = kind === 'image' ? 'generate-images' : mode === 'refine' ? 'refine-prompts' : 'generate-prompts'
       const body = kind === 'image'
-        ? { ids: candidates.map(({ id }) => id), options: imageOptions }
+        ? {
+            ids: candidates.map(({ id }) => id),
+            options: imageOptions,
+            ...(candidates.length === 1 && modalQuote ? { pricingVersion: modalQuote.pricingVersion } : batchQuote?.items?.[0]?.pricingVersion ? { pricingVersion: batchQuote.items[0].pricingVersion } : {}),
+          }
         : { ids: candidates.map(({ id }) => id) }
       const response = await api(user, `${route}/${endpoint}`, {
         method: 'POST', body,
       })
+      if (kind === 'image') notifyBillingUpdated()
       trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
       setSelectedIds(new Set())
       toast.success(`${kind === 'prompt' ? 'Prompt' : 'Image'} generation started for ${response.jobs.length} asset${response.jobs.length === 1 ? '' : 's'}.`)
@@ -367,10 +403,13 @@ export default function AssetCenter() {
                   {startingGeneration ? <LoaderCircle className="asset-spinner" size={13} /> : <Sparkles size={13} aria-hidden="true" />}
                   <span>{selected.some((record) => record.prompt) ? 'Regen prompt' : 'Gen prompt'}{promptEligible.length ? ` (${promptEligible.length})` : ''}</span>
                 </button>
-                <button className="vw-pill-btn is-accent-tint" type="button" disabled={!imageEligible.length || startingGeneration}
+                <button className="vw-pill-btn is-accent-tint" type="button" disabled={!imageEligible.length || startingGeneration || insufficientBatchCredits}
                   title="Uses each selected asset's saved prompt as-is to generate its 16:9 image" onClick={() => generate('image')}>
                   {startingGeneration ? <LoaderCircle className="asset-spinner" size={13} /> : <ImageIcon size={13} aria-hidden="true" />}
-                  <span>Gen image{imageEligible.length ? ` (${imageEligible.length})` : ''}</span>
+                  <span>
+                    Gen image{imageEligible.length ? ` (${imageEligible.length})` : ''}
+                    {batchQuote ? ` · ${formatCredits(batchQuote.requiredCredits)} Credits` : ''}
+                  </span>
                 </button>
               </>
             )}
@@ -379,6 +418,11 @@ export default function AssetCenter() {
       </header>
 
       <div className="asset-studio-scroll">
+        {project.canEdit && batchQuote && insufficientBatchCredits && (
+          <div style={{ marginBottom: '12px' }}>
+            <InsufficientCreditsNotice requiredCredits={batchQuote.requiredCredits} availableCredits={batchQuote.availableCredits} walletRestricted={batchQuote.walletRestricted} compact />
+          </div>
+        )}
         {!assets.data ? <Feedback resource={assets} loading="Loading assets…" /> : results.length ? (
           <ul className="asset-studio-grid" aria-label="Project assets">
             {results.map((record) => {
@@ -482,11 +526,15 @@ export default function AssetCenter() {
                             onClick={() => runModalGeneration('prompt', 'regenerate')}>
                             {modalAction === 'regenerate' || generatingPromptIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />} Regenerate
                           </button>
-                          <button className="button button-primary" type="button" disabled={!asset.prompt || Boolean(modalAction) || startingGeneration || generatingAssetIds.has(asset.id)}
+                          <button className="button button-primary" type="button" disabled={!asset.prompt || Boolean(modalAction) || startingGeneration || generatingAssetIds.has(asset.id) || insufficientModalCredits}
                             onClick={() => runModalGeneration('image')}>
-                            {modalAction === 'image' || generatingAssetIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={14} /> : <ImageIcon size={14} />} Generate image
+                            {modalAction === 'image' || generatingAssetIds.has(asset.id) ? <LoaderCircle className="asset-spinner" size={14} /> : <ImageIcon size={14} />}
+                            {` Generate Image${modalQuote ? ` · ${formatCredits(modalQuote.requiredCredits)} Credits` : ''}`}
                           </button>
                         </div>
+                        {modalQuote && insufficientModalCredits && (
+                          <InsufficientCreditsNotice requiredCredits={modalQuote.requiredCredits} availableCredits={modalQuote.availableCredits} walletRestricted={modalQuote.walletRestricted} compact />
+                        )}
                         <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={Boolean(modalAction) || startingGeneration} models={imageModels} />
                       </div>
                       <section className="asset-image-options" aria-labelledby="asset-image-options-title">

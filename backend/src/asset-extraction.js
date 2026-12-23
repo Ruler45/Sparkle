@@ -1,4 +1,5 @@
 import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 
 export const maxExtractedAssets = 120
 export const maxExtractedDescription = 480
@@ -49,7 +50,8 @@ export function createArgoLinkAssetExtractor({ apiKey, model = defaultTextModel,
         apiFormat,
         baseUrl,
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error
       if (signal.aborted) throw new AssetExtractionError(504, 'ArgoLink took too long to extract the assets. Try again.')
       throw new AssetExtractionError(502, 'Could not reach ArgoLink. Try again.')
     }

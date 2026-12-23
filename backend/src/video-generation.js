@@ -1,15 +1,17 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { canEditProject, workspaceRoles } from './project-access.js'
 import { callArgoLinkText, completionEndpoint, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 import { ProductionAgentError, providerError } from './production-agent.js'
 import { maxVideoPrompt } from './video-panels.js'
 
 const videosEndpoint = 'https://argolink.io/v1/videos'
 
 export class VideoGenerationError extends Error {
-  constructor(message, transient = false) {
+  constructor(message, transient = false, code = 'PROVIDER_ERROR') {
     super(message)
     this.transient = transient
+    this.code = code
   }
 }
 
@@ -28,16 +30,32 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
         body: body ? JSON.stringify(body) : undefined,
       })
     } catch {
-      throw new VideoGenerationError(body ? 'ArgoLink did not confirm the take submission. Check Generation Tasks before trying again.' : 'Could not check the take with ArgoLink.', !body)
+      throw new VideoGenerationError(
+        body ? 'Generation delayed — awaiting confirmation.' : 'Generation status check temporarily unavailable.',
+        !body,
+        body ? 'AMBIGUOUS_TIMEOUT' : 'POLL_TRANSIENT',
+      )
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
-      if (response.status === 402) throw new VideoGenerationError('Check the ArgoLink account balance before generating a take.')
-      if (response.status === 401 || response.status === 403) throw new VideoGenerationError('ArgoLink authentication failed. Check the backend API key.')
-      if (response.status === 429 || response.status >= 500) {
-        throw new VideoGenerationError(body ? 'ArgoLink could not confirm the submission. Check Generation Tasks before trying again.' : 'ArgoLink is temporarily unavailable.', !body)
+      if (response.status === 402) {
+        throw new VideoGenerationError('Generation delayed — queued for processing.', true, 'PROVIDER_INSUFFICIENT_FUNDS')
       }
-      throw new VideoGenerationError(body ? 'ArgoLink rejected the take request. Check the selected model, prompt, and references.' : 'ArgoLink could not find this take.')
+      if (response.status === 401 || response.status === 403) {
+        throw new VideoGenerationError('Generation service is temporarily unavailable.', false, 'PROVIDER_AUTH_FAILED')
+      }
+      if (response.status === 429 || response.status >= 500) {
+        throw new VideoGenerationError(
+          body ? 'Generation delayed — awaiting confirmation.' : 'Generation status check temporarily unavailable.',
+          !body,
+          body ? 'AMBIGUOUS_TIMEOUT' : 'POLL_TRANSIENT',
+        )
+      }
+      throw new VideoGenerationError(
+        body ? 'Generation request could not be accepted. Check the selected model, prompt, and references.' : 'Generation record could not be found.',
+        false,
+        'PROVIDER_REJECTED',
+      )
     }
     return response.json().catch(() => null)
   }
@@ -99,33 +117,146 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
   }
 }
 
-export function startVideoTakeWorker(store, provider) {
+export function startVideoTakeWorker(store, provider, billing = null) {
   if (!provider) return null
   const active = new Set()
   const pollInterval = provider.pollIntervalMs ?? 12_000
+
+  async function settleTakeSuccess(take, result) {
+    if (billing && take.generationJobId) {
+      await billing.walletService.settleSuccess({
+        generationJobId: take.generationJobId,
+        actualProviderCostUsd: result.actualCostUsd ?? null,
+        metadata: { takeId: take.id, requestId: take.requestId },
+      }).catch((err) => console.error('Could not settle successful video take credits:', err))
+    }
+  }
+
+  async function settleTakeFailure(take, errorMessage, providerExpenseUsd = '0') {
+    const refund = billing ? billing.config.refundFailedGenerations : true
+    const publicError = refund
+      ? 'Generation failed — credits restored'
+      : (errorMessage || 'Generation failed.')
+    if (billing && take.generationJobId) {
+      await billing.walletService.settleFailure({
+        generationJobId: take.generationJobId,
+        refund,
+        errorMessage,
+        publicStatusMessage: publicError,
+        providerExpenseUsd,
+        metadata: { takeId: take.id, requestId: take.requestId },
+      }).catch((err) => console.error('Could not settle failed video take credits:', err))
+      return publicError
+    }
+    return errorMessage
+  }
+
+  async function deferForProviderFunds(take, reason) {
+    const maxRetries = billing?.config?.maxGenerationRetries ?? 3
+    const nextRetryCount = (take.retryCount ?? 0) + 1
+    if (nextRetryCount > maxRetries) {
+      const publicMsg = await settleTakeFailure(take, `Provider funding unavailable after ${maxRetries} retries: ${reason}`)
+      await store.updateVideoTake(take.id, { status: 'failed', error: publicMsg })
+      return
+    }
+    const delayMs = billing?.providerMonitor?.computeRetryDelayMs(nextRetryCount - 1) ?? 30_000
+    const nextRetryAt = new Date(Date.now() + delayMs).toISOString()
+    if (billing && take.generationJobId) {
+      await billing.store.updateGenerationJobStatus(take.generationJobId, {
+        status: 'waiting_for_provider_funds',
+        publicStatusMessage: 'Generation delayed',
+        lastError: reason,
+        retryCount: nextRetryCount,
+        nextRetryAt,
+      }).catch(() => {})
+    }
+    if (store.deferVideoTakeForRetry) {
+      await store.deferVideoTakeForRetry(take.id, {
+        retryCount: nextRetryCount,
+        nextRetryAt,
+        error: 'Generation delayed',
+      })
+    } else {
+      await store.updateVideoTake(take.id, { status: 'failed', error: 'Generation delayed' })
+    }
+  }
 
   async function advance(take) {
     active.add(take.id)
     try {
       if (take.status === 'queued') {
+        if (billing && take.generationJobId && take.estimatedProviderCostUsd !== undefined) {
+          const capacity = await billing.providerMonitor.hasCapacityFor(take.estimatedProviderCostUsd)
+          if (!capacity.ok) {
+            await deferForProviderFunds(take, capacity.reason || 'Insufficient provider capacity')
+            return
+          }
+        }
         if (!await store.claimVideoTake(take.id)) return
         const user = await store.getUser(take.userId)
         const project = await store.getProject(take.projectId, take.userId)
-        if (!user || !project || !workspaceRoles.has(user.role) || !canEditProject(project, user)) {
-          throw new VideoGenerationError('Project edit access changed before the take started.')
+        const canRunTake = user && project && canEditProject(project, user) && (
+          workspaceRoles.has(user.role) || project.type === 'independent'
+        )
+        if (!canRunTake) {
+          throw new VideoGenerationError('Project edit access changed before the take started.', false, 'ACCESS_CHANGED')
+        }
+        if (billing && take.generationJobId) {
+          await billing.store.updateGenerationJobStatus(take.generationJobId, {
+            status: 'submitting',
+            publicStatusMessage: 'Generation in progress',
+          }).catch(() => {})
         }
         const requestId = await provider.submit({ ...JSON.parse(take.settings), model: take.model })
         await store.confirmVideoSubmission(take.id, requestId)
+        if (billing && take.generationJobId) {
+          await billing.store.updateGenerationJobStatus(take.generationJobId, {
+            status: 'running',
+            providerRequestId: requestId,
+            publicStatusMessage: 'Generation in progress',
+          }).catch(() => {})
+        }
       } else {
-        await store.updateVideoTake(take.id, await provider.poll(take.requestId))
+        const result = await provider.poll(take.requestId)
+        if (result.status === 'completed') {
+          await store.updateVideoTake(take.id, result)
+          await settleTakeSuccess(take, result)
+        } else if (result.status === 'failed') {
+          const publicMsg = await settleTakeFailure(take, result.error || 'Generation failed.')
+          await store.updateVideoTake(take.id, { ...result, error: publicMsg })
+        } else {
+          await store.updateVideoTake(take.id, result)
+        }
       }
     } catch (error) {
       if (error instanceof VideoGenerationError) {
+        if (error.code === 'PROVIDER_INSUFFICIENT_FUNDS') {
+          billing?.providerMonitor?.recordBalanceExhausted({ takeId: take.id, model: take.model })
+          await deferForProviderFunds(take, 'Upstream balance temporarily insufficient')
+          return
+        }
+        if (error.code === 'AMBIGUOUS_TIMEOUT' && billing && take.generationJobId) {
+          // Do NOT release credits or resubmit on ambiguous submission timeout!
+          // Leave for reconciliation to verify upstream outcome first.
+          await billing.store.updateGenerationJobStatus(take.generationJobId, {
+            status: 'unknown',
+            publicStatusMessage: 'Generation delayed',
+            lastError: error.message,
+          }).catch(() => {})
+          await store.updateVideoTake(take.id, { status: 'running', error: 'Generation delayed' })
+          return
+        }
         const retry = take.status === 'running' && error.transient
-        await store.updateVideoTake(take.id, retry ? { status: 'running' } : { status: 'failed', error: error.message })
+        if (retry) {
+          await store.updateVideoTake(take.id, { status: 'running' })
+        } else {
+          const publicMsg = await settleTakeFailure(take, error.message)
+          await store.updateVideoTake(take.id, { status: 'failed', error: publicMsg })
+        }
       } else {
         console.error('Video take worker failed:', error)
-        await store.updateVideoTake(take.id, { status: 'failed', error: 'The take could not be processed. Check Generation Tasks before trying again.' })
+        const publicMsg = await settleTakeFailure(take, 'Unexpected generation processing error.')
+        await store.updateVideoTake(take.id, { status: 'failed', error: publicMsg })
       }
     } finally {
       active.delete(take.id)
@@ -302,6 +433,7 @@ export function createVideoPromptPlanner({ apiKey, model = videoPromptModel, fet
         ],
       })
     } catch (error) {
+      if (error instanceof BillingError) throw error
       if (error.name === 'TimeoutError') throw new ProductionAgentError(504, 'ArgoLink timed out while writing the video prompt. Try again.')
       throw new ProductionAgentError(502, 'Could not reach ArgoLink for the video prompt. Try again.')
     }
@@ -429,6 +561,7 @@ export function createIndependentPromptRefiner({ apiKey, model: imageModel = def
         ],
       })
     } catch (error) {
+      if (error instanceof BillingError) throw error
       if (error.name === 'TimeoutError') throw new ProductionAgentError(504, 'ArgoLink timed out while refining the prompt. Try again.')
       throw new ProductionAgentError(502, 'Could not reach ArgoLink to refine the prompt. Try again.')
     }

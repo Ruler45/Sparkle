@@ -1,4 +1,5 @@
 import { callArgoLinkText, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 import { ProductionAgentError, providerError } from './production-agent.js'
 
 export function createScriptAssistant({ apiKey, model = defaultTextModel, fetchImpl = fetch, apiFormat, baseUrl }) {
@@ -24,7 +25,8 @@ export function createScriptAssistant({ apiKey, model = defaultTextModel, fetchI
           { role: 'user', content: JSON.stringify({ projectTitle, brief, draft }) },
         ],
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error
       throw new ProductionAgentError(502, 'Could not reach ArgoLink for script assistance.')
     }
     if (!response.ok) throw providerError(response.status)

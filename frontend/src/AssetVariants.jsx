@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, ImageIcon, LoaderCircle, Pencil, Plus, Searc
 import { toast } from 'sonner'
 import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
+import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useCreditEstimate } from './billing'
 import { Modal } from './Modal'
 import { Feedback, useResource } from './Resource'
 import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
@@ -70,6 +71,37 @@ export default function AssetVariants() {
     ? bases.flatMap((base) => [base, ...base.variants]).find((variant) => variant.id === generationDialog.asset.id) ?? generationDialog.asset
     : null
   const generationUsesBaseReference = generationDialog?.mode === 'create' || Boolean(generationDialog?.asset?.baseAssetId)
+  const batchImgTargets = selectedVariants.filter(({ prompt }) => Boolean(prompt))
+  const batchVarEstimatePayload = project.canEdit && batchImgTargets.length > 0 ? {
+    items: batchImgTargets.map(() => ({
+      modelId: imageOptions.model,
+      modelType: 'image',
+      parameters: {
+        size: imageOptions.size,
+        quality: imageOptions.quality,
+        count: imageOptions.n,
+        hasReferenceImage: true,
+        referenceImageCount: 1,
+      },
+    })),
+  } : null
+  const modalVarEstimatePayload = project.canEdit && generationDialog && draft ? {
+    modelId: imageOptions.model,
+    modelType: 'image',
+    parameters: {
+      size: imageOptions.size,
+      quality: imageOptions.quality,
+      count: imageOptions.n,
+      hasReferenceImage: generationUsesBaseReference,
+      referenceImageCount: generationUsesBaseReference ? 1 : 0,
+    },
+  } : null
+  const batchVarEstimate = useCreditEstimate(user, batchVarEstimatePayload, { enabled: Boolean(batchVarEstimatePayload) })
+  const modalVarEstimate = useCreditEstimate(user, modalVarEstimatePayload, { enabled: Boolean(modalVarEstimatePayload) })
+  const batchVarQuote = batchVarEstimate.quote
+  const modalVarQuote = modalVarEstimate.quote
+  const insufficientBatchVar = Boolean(batchVarQuote && !batchVarQuote.canGenerate)
+  const insufficientModalVar = Boolean(modalVarQuote && !modalVarQuote.canGenerate)
   latest.current = { resource, generationDialog }
 
   useEffect(() => {
@@ -181,8 +213,9 @@ export default function AssetVariants() {
       const target = await persistGenerationAsset()
       if (!target) return
       const endpoint = kind === 'image' ? 'generate-images' : mode === 'refine' ? 'refine-prompts' : 'generate-prompts'
-      const body = kind === 'image' ? { ids: [target.id], options: imageOptions } : { ids: [target.id] }
+      const body = kind === 'image' ? { ids: [target.id], options: imageOptions, ...(modalVarQuote ? { pricingVersion: modalVarQuote.pricingVersion } : {}) } : { ids: [target.id] }
       const response = await api(user, `${assetsRoute}/${endpoint}`, { method: 'POST', body })
+      if (kind === 'image') notifyBillingUpdated()
       trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
       setSelectedIds(new Set())
       toast.success(`${kind === 'image' ? 'Image' : 'Prompt'} generation started for ${target.name}.`)
@@ -257,6 +290,7 @@ export default function AssetVariants() {
         const response = await api(user, `${assetsRoute}/${endpoint}`, {
           method: 'POST', body,
         })
+        if (kind === 'image') notifyBillingUpdated()
         trackAssetGenerationJobs(user.uid, project.id, response.jobs.map((job) => ({ ...job, kind })))
         started += response.jobs.length
       }
@@ -358,9 +392,12 @@ export default function AssetVariants() {
                   <Trash2 size={13} />
                   <span>Delete{selectedVariants.length ? ` (${selectedVariants.length})` : ''}</span>
                 </button>
-                <button className="vw-generate-btn asset-primary-btn" type="button" disabled={!selectedVariants.length || startingGeneration} onClick={() => generate(selectedVariants)}>
+                <button className="vw-generate-btn asset-primary-btn" type="button" disabled={!selectedVariants.length || startingGeneration || insufficientBatchVar} onClick={() => generate(selectedVariants)}>
                   {startingGeneration ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />}
-                  <span>Batch generate{selectedVariants.length ? ` (${selectedVariants.length})` : ''}</span>
+                  <span>
+                    Batch generate{selectedVariants.length ? ` (${selectedVariants.length})` : ''}
+                    {batchVarQuote ? ` · ${formatCredits(batchVarQuote.requiredCredits)} Credits` : ''}
+                  </span>
                 </button>
               </>
             )}
@@ -465,10 +502,14 @@ export default function AssetVariants() {
                 <button className="button button-outline" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingPrompts.has(modalAsset.id)) || !draft.description.trim()} onClick={() => runVariantGeneration('prompt', 'regenerate')}>
                   {modalAction === 'regenerate' || (modalAsset && generatingPrompts.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={14} /> : <Sparkles size={14} />} Regenerate
                 </button>
-                <button className="button button-primary" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingImages.has(modalAsset.id)) || !draft.prompt.trim() || (generationUsesBaseReference && !generationDialog.base.imageUrl)} onClick={() => runVariantGeneration('image')}>
-                  {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={14} /> : <ImageIcon size={14} />} Generate image
+                <button className="button button-primary" type="button" disabled={busy || startingGeneration || Boolean(modalAction) || (modalAsset && generatingImages.has(modalAsset.id)) || !draft.prompt.trim() || (generationUsesBaseReference && !generationDialog.base.imageUrl) || insufficientModalVar} onClick={() => runVariantGeneration('image')}>
+                  {modalAction === 'image' || (modalAsset && generatingImages.has(modalAsset.id)) ? <LoaderCircle className="asset-spinner" size={14} /> : <ImageIcon size={14} />}
+                  {` Generate Image${modalVarQuote ? ` · ${formatCredits(modalVarQuote.requiredCredits)} Credits` : ''}`}
                 </button>
               </div>
+              {modalVarQuote && insufficientModalVar && (
+                <InsufficientCreditsNotice requiredCredits={modalVarQuote.requiredCredits} availableCredits={modalVarQuote.availableCredits} walletRestricted={modalVarQuote.walletRestricted} compact />
+              )}
               <ImageGenerationOptions options={imageOptions} onChange={setImageOptions} disabled={busy || startingGeneration || Boolean(modalAction)} models={imageModels} />
               {generationUsesBaseReference && !generationDialog.base.imageUrl && <p className="vw-notice is-warn">Generate or upload an image for the base asset before creating an image derivative.</p>}
             </div>

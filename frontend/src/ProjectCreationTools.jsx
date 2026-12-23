@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Modal } from './Modal'
 import { StudioLibrary } from './StudioLibrary'
 import { api } from './auth'
+import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useBilling, useCreditEstimate, VideoModelSelect } from './billing'
 import { Feedback, useResource } from './Resource'
 import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
 
@@ -289,7 +290,7 @@ function IndependentVideoStudio() {
   const fileInput = useRef(null)
   const splitRef = useRef(null)
   const resizeFrame = useRef(null)
-  const [panelWidth, setPanelWidth] = useState(320)
+  const [panelWidth, setPanelWidth] = useState(390)
   const [stacked, setStacked] = useState(false)
   useEffect(() => {
     const element = splitRef.current
@@ -376,6 +377,40 @@ function IndependentVideoStudio() {
   const exceedsLimits = useMemo(() => (
     Object.keys(limits).some((type) => references[type].length > limits[type])
   ), [limits, references])
+  const estimatePayload = useMemo(() => {
+    if (!project.canEdit) return null
+    if (isImage) {
+      return {
+        modelId: imageModelId,
+        modelType: 'image',
+        parameters: {
+          size: '1024x576',
+          quality: 'auto',
+          count: 1,
+          hasReferenceImage: references.image.length > 0,
+          referenceImageCount: references.image.length,
+        },
+      }
+    }
+    if (!model) return null
+    return {
+      modelId: model.id,
+      modelType: 'video',
+      parameters: {
+        duration,
+        resolution,
+        generateAudio: Boolean(model.audioRequired || audio),
+        mode: references.image.length > 0 ? 'image_to_video' : 'text_to_video',
+        referenceImageCount: references.image.length,
+        referenceVideoCount: references.video.length,
+        referenceAudioCount: references.audio.length,
+      },
+    }
+  }, [project.canEdit, isImage, imageModelId, model, duration, resolution, audio, references.image.length, references.video.length, references.audio.length])
+  const estimate = useCreditEstimate(user, estimatePayload, { enabled: Boolean(data && estimatePayload) })
+  const pricingCatalog = useBilling()?.pricingCatalog ?? null
+  const quote = estimate.quote
+  const insufficientCredits = Boolean(quote && !quote.canGenerate)
 
   const closeLibrary = useCallback(() => setLibraryOpen(false), [])
   const openUploadFromLibrary = useCallback(() => {
@@ -590,7 +625,17 @@ function IndependentVideoStudio() {
     setError('')
     try {
       if (mode === 'image') {
-        const { image } = await api(user, imagesRoute, { method: 'POST', body: { prompt, reference: references.image[0]?.url, model: imageModelId } })
+        const { image } = await api(user, imagesRoute, {
+          method: 'POST',
+          body: {
+            prompt,
+            reference: references.image[0]?.url,
+            model: imageModelId,
+            ...(quote?.quoteId ? { quoteId: quote.quoteId } : {}),
+            ...(quote?.pricingVersion ? { pricingVersion: quote.pricingVersion } : {}),
+          },
+        })
+        notifyBillingUpdated()
         setImages((current = []) => [image, ...current])
         library.setData((current) => [
           { type: 'image', url: image.imageUrl, name: image.prompt, createdAt: image.createdAt, source: 'generated' },
@@ -599,12 +644,25 @@ function IndependentVideoStudio() {
         library.reload()
         return
       }
-      const { take } = await api(user, route, { method: 'POST', body: {
-        prompt, references: Object.fromEntries(Object.entries(references).map(([type, items]) => [type, items.map(({ url }) => url)])), model: model.id, duration, resolution, aspectRatio: ratio, generateAudio: Boolean(model.audioRequired || audio),
-      } })
+      const { take } = await api(user, route, {
+        method: 'POST',
+        body: {
+          prompt,
+          references: Object.fromEntries(Object.entries(references).map(([type, items]) => [type, items.map(({ url }) => url)])),
+          model: model.id,
+          duration,
+          resolution,
+          aspectRatio: ratio,
+          generateAudio: Boolean(model.audioRequired || audio),
+          ...(quote?.quoteId ? { quoteId: quote.quoteId } : {}),
+          ...(quote?.pricingVersion ? { pricingVersion: quote.pricingVersion } : {}),
+        },
+      })
+      notifyBillingUpdated()
       setData((current) => ({ ...current, takes: [take, ...current.takes] }))
       reload()
     } catch (failure) {
+      notifyBillingUpdated()
       setError(failure.message)
     } finally {
       setBusy(false)
@@ -790,19 +848,50 @@ function IndependentVideoStudio() {
       </div>
       <div className="independent-composer-footer">
         {mode === 'video' ? <div className="creation-controls">
-          <label>Model<select value={model.id} disabled={Boolean(uploading) || busy} onChange={selectModel}>{data.models.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}</select></label>
-          <label className="creation-audio"><input role="switch" type="checkbox" checked={Boolean(model.audioRequired || audio)} disabled={model.audioRequired} onChange={(event) => setAudio(event.target.checked)} />Audio</label>
+          <div className="vm-select-field creation-model-row">
+            <span className="vm-select-label">Model</span>
+            <VideoModelSelect
+              models={data.models}
+              value={model.id}
+              disabled={Boolean(uploading) || busy}
+              pricingCatalog={pricingCatalog}
+              resolution={resolution}
+              generateAudio={audio}
+              referenceImageCount={references.image.length}
+              referenceVideoCount={references.video.length}
+              ariaLabel="Model"
+              onChange={(nextId) => selectModel({ target: { value: nextId } })}
+            />
+          </div>
           <label>Duration (s)<select value={duration} onChange={(event) => setDuration(Number(event.target.value))}>
             {Array.from({ length: model.maxSeconds - model.minSeconds + 1 }, (_, index) => model.minSeconds + index).map((seconds) =>
               <option key={seconds} value={seconds}>{seconds} s</option>)}
           </select></label>
           <label>Resolution<select value={resolution} onChange={(event) => setResolution(event.target.value)}>{resolutions.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Aspect ratio<select value={ratio} onChange={(event) => setRatio(event.target.value)}>{data.aspectRatios.map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label className={`creation-audio${(model.audioRequired || audio) ? ' is-on' : ''}`}>
+            <input role="switch" type="checkbox" checked={Boolean(model.audioRequired || audio)} disabled={model.audioRequired} onChange={(event) => setAudio(event.target.checked)} />
+            <span>{model.audioRequired ? 'Audio required' : (audio ? 'Audio on' : 'Audio off')}</span>
+          </label>
         </div> : <div className="creation-controls">
           <label style={{ gridColumn: '1 / -1' }}>Model<select value={imageModelId} disabled={Boolean(uploading) || busy} onChange={(event) => setImageModelId(event.target.value)}><ImageModelOptions models={imageModels} /></select></label>
         </div>}
-        <button className="button button-primary independent-generate" disabled={mediaDisabled || exceedsLimits || !prompt.trim()}>
-          <Sparkles size={17} aria-hidden="true" />{busy ? 'Submitting…' : isImage ? 'Generate image' : 'Generate video'}
+        {quote && insufficientCredits && (
+          <InsufficientCreditsNotice
+            requiredCredits={quote.requiredCredits}
+            availableCredits={quote.availableCredits}
+            walletRestricted={quote.walletRestricted}
+            compact
+          />
+        )}
+        {estimate.error && !quote && (
+          <p className="form-error" role="alert">{estimate.error}</p>
+        )}
+        <button className="button button-primary independent-generate" disabled={mediaDisabled || exceedsLimits || !prompt.trim() || insufficientCredits || Boolean(estimate.error && !quote)}>
+          <Sparkles size={17} aria-hidden="true" />
+          {busy
+            ? 'Submitting…'
+            : `${isImage ? 'Generate Image' : 'Generate Video'}${quote ? ` · ${formatCredits(quote.requiredCredits)} Credits` : estimate.loading ? ' · …' : ''}`}
         </button>
       </div>
     </form>}

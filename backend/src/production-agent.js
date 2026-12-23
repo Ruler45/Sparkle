@@ -1,4 +1,5 @@
 import { callArgoLinkText, completionEndpoint, defaultTextModel } from './argolink-client.js'
+import { BillingError } from './billing/errors.js'
 export { completionEndpoint }
 const maxReplyLength = 20_000
 const actions = ['none', 'create_creative_plan', 'revise_creative_plan', 'analyze_derivatives', 'generate_derivatives', 'create_storyboard_table', 'revise_storyboard_table', 'build_storyboard']
@@ -64,7 +65,8 @@ export function createArgoLinkProductionAgent({ apiKey, model = defaultTextModel
             { role: 'user', content: message },
         ],
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error
       throw new ProductionAgentError(502, 'Could not reach ArgoLink. Try again.')
     }
 
@@ -105,7 +107,7 @@ export function createCreativePlanner({ apiKey, model = defaultTextModel, fetchI
         apiFormat,
         baseUrl,
       })
-    } catch { throw new ProductionAgentError(502, 'Could not reach ArgoLink. Try again.') }
+    } catch (error) { if (error instanceof BillingError) throw error; throw new ProductionAgentError(502, 'Could not reach ArgoLink. Try again.') }
     if (!response.ok) { await response.body?.cancel().catch(() => {}); throw providerError(response.status) }
     try {
       const result = await response.json()

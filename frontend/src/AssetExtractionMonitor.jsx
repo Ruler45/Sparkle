@@ -163,6 +163,9 @@ export function AssetExtractionMonitor() {
           if (job.taskType === 'video-take') updateVideoTake(job, current)
           if (current.status === 'queued' || current.status === 'running') return
           completedIds.add(job.jobId)
+          if (job.taskType === 'video-take' || job.taskType === 'asset-generation') {
+            window.dispatchEvent(new CustomEvent('sparkle:billing-updated'))
+          }
           if (job.taskType === 'video-take') return
           if (job.taskType === 'production-agent') finishProductionJob(job, current)
           else if (current.status === 'completed') {
