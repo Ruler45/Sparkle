@@ -484,7 +484,7 @@ function ProjectView({ projectId }) {
         <div className="sidebar-nav-group">
           <span className="sidebar-section-label project-sidebar-label">Project</span>
           <NavLink to={`${projectPath}${projectQuery}`} end title="Overview"><LayoutGrid size={15} aria-hidden="true" /><span className="project-sidebar-label">Overview</span></NavLink>
-          {project.type === 'independent' && <NavLink to={`${projectPath}/independent-videos${projectQuery}`} title="Independent videos"><Film size={15} /><span className="project-sidebar-label">Independent videos</span></NavLink>}
+          {project.type === 'independent' && <NavLink to={`${projectPath}/independent-videos${projectQuery}`} title="Generations"><Film size={15} /><span className="project-sidebar-label">Generations</span></NavLink>}
           {!independentOnly && project.type === 'complete' && <NavLink to={`${projectPath}/script-assistant${projectQuery}`} title="Script assistant"><Clapperboard size={15} /><span className="project-sidebar-label">Script assistant</span></NavLink>}
           {!independentOnly && project.type !== 'independent' && projectPages.map(({ path, title, Icon }) => (
             <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={15} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
