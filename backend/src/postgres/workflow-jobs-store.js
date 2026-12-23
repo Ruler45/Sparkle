@@ -87,6 +87,11 @@ export function createPostgresWorkflowJobsStore(pool) {
       }
     },
 
+    async claimWorkflowJob(id) {
+      const result = await pool.query("UPDATE workflow_jobs SET status='running', started_at=now(), updated_at=now() WHERE id=$1 AND status='queued'", [id])
+      return result.rowCount === 1
+    },
+
     getWorkflowJob: (id) => one(`SELECT ${jobColumns} FROM workflow_jobs WHERE id=$1`, [id]),
 
     async listWorkflowJobs(projectId, userId, { taskType = null, scriptId = null, activeOnly = false, limit = 50 } = {}) {

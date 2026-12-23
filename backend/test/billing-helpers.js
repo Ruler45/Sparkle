@@ -610,6 +610,7 @@ export function createMemoryBillingStore() {
         walletCount: wallets.size,
         totalAvailableCredits: String([...wallets.values()].reduce((a, w) => a + w.availableCredits, 0)),
         totalReservedCredits: String([...wallets.values()].reduce((a, w) => a + w.reservedCredits, 0)),
+        totalLifetimeGifts: String([...wallets.values()].reduce((a, w) => a + Number(w.lifetimeGiftCredits || 0), 0)),
         totalLifetimePurchased: String([...wallets.values()].reduce((a, w) => a + w.lifetimePurchasedCredits, 0)),
         totalLifetimeConsumed: String([...wallets.values()].reduce((a, w) => a + w.lifetimeConsumedCredits, 0)),
         restrictedWallets: [...wallets.values()].filter((w) => w.isRestricted).length,

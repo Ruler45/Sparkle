@@ -477,7 +477,10 @@ function IndependentVideoStudio() {
   const applyRefinedPrompt = useCallback((nextPrompt, addedAssets = []) => {
     promptSelection.current = null
     setShowTags(false)
-    setPrompt(nextPrompt)
+    const cleaned = String(nextPrompt || '')
+      .replace(/(@(?:Image|Video|Audio)\s*\d+)\b(?:\s*[,/]?\s*\1\b)+/gi, '$1')
+      .trim()
+    setPrompt(cleaned)
     if (addedAssets.length) {
       setReferences((current) => {
         const next = { ...current }
@@ -770,12 +773,12 @@ function IndependentVideoStudio() {
             <select aria-label="Link media type" value={effectiveLinkType} onChange={(event) => setLinkType(event.target.value)}>
               {availableLinkTypes.map(([type, media]) => <option value={type} key={type}>{media.label}</option>)}
             </select>
-            <input aria-label="Reference URL" placeholder="Public HTTPS link" value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); if (!mediaDisabled) addLink() } }} />
+            <input aria-label="Reference URL" placeholder="Public HTTPS link" value={linkUrl} aria-invalid={Boolean(linkUrl.trim() && !validLink)} onChange={(event) => setLinkUrl(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); if (!mediaDisabled && validLink) addLink() } }} />
             <button type="button" className="button button-outline compact" onClick={addLink}
               disabled={mediaDisabled || !validLink || references[effectiveLinkType].length >= limits[effectiveLinkType]}>Add link</button>
           </div>
-          {linkUrl.trim() && !validLink && <small role="status">Enter a public HTTPS media link.</small>}
+          {linkUrl.trim() && !validLink && <small className="form-error" role="alert">Enter a public HTTPS media link.</small>}
           <div className="video-reference-links-meta">
             <input aria-label="Asset name (optional)" placeholder="Name (optional)" maxLength={255} value={linkName} onChange={(event) => setLinkName(event.target.value)} />
             <input aria-label="Asset description (optional)" placeholder="Description — what is in this asset? (helps Refine tag accurately)" maxLength={2000} value={linkDescription} onChange={(event) => setLinkDescription(event.target.value)} />
@@ -874,7 +877,10 @@ function IndependentVideoStudio() {
         </div>
         {exceedsLimits && <p className="form-error" role="alert">Remove the media references or choose a model that supports them.</p>}
         {mode === 'video' && !data.canGenerate && <p className="independent-note">Configure ArgoLink to generate videos.</p>}
-        {error && <p className="form-error" role="alert">{error}</p>}
+        <p className="refine-description-hint" role="note">
+        <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
+      </p>
+      {error && <p className="form-error" role="alert">{error}</p>}
       </div>
       <div className="independent-composer-footer">
         {mode === 'video' ? <div className="creation-controls">
@@ -1130,6 +1136,9 @@ function RefinePromptModal({
           </small>
         </span>
       </label>
+      <p className="refine-description-hint" role="note">
+        <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
+      </p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <button type="button" className="button button-outline" disabled={refining} onClick={close}>Cancel</button>

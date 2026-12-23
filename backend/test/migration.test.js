@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { openStore } from '../src/store.js'
+import { projectSectionSchema } from '../src/project-section-store.js'
 
 function temporaryDatabase(t) {
   const folder = mkdtempSync(join(tmpdir(), 'kronicle-migration-'))
@@ -76,31 +77,33 @@ test('migrations preserve existing accounts, projects and memberships and add pe
 
 test('existing script titles and summaries migrate to names and content', (t) => {
   const path = temporaryDatabase(t)
-  const store = openStore(path)
-  const project = (() => {
-    try {
-      store.upsertUser('owner', 'owner@example.test', 'Owner')
-      return store.createProject('owner', { title: 'Project', description: '', format: 'Feature film', status: 'Development' })
-    } finally {
-      store.close()
-    }
-  })()
-
   const old = new DatabaseSync(path)
   const date = '2026-01-01T00:00:00.000Z'
+  const project = { id: 'project-v2' }
   try {
     old.exec(`
-      DROP TABLE project_scripts;
-      DROP TABLE project_assets;
-      ALTER TABLE legacy_project_asset_links RENAME TO project_assets;
-      CREATE TABLE project_scripts (
-        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
-        created_by TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
-        summary TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'producer', 'writer'))
       );
-      CREATE INDEX project_scripts_order ON project_scripts(project_id, created_at DESC, id);
+      CREATE INDEX users_email ON users(email);
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id),
+        title TEXT NOT NULL, description TEXT NOT NULL, format TEXT NOT NULL,
+        status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE project_members (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        PRIMARY KEY (project_id, user_id)
+      );
+      ${projectSectionSchema}
       PRAGMA user_version = 2;
     `)
+    old.prepare('INSERT INTO users VALUES (?, ?, ?, ?)').run('owner', 'owner@example.test', 'Owner', 'writer')
+    old.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      project.id, 'owner', 'Project', '', 'Feature film', 'Development', date, date,
+    )
     const insert = old.prepare('INSERT INTO project_scripts VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     insert.run(
       'next-script', project.id, 'owner', 'Later title', 'Later summary', 'approved', '2026-01-02T00:00:00.000Z', date,

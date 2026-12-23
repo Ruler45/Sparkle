@@ -989,7 +989,11 @@ export function createPostgresBillingStore(pool) {
           return { wallet, receipt: previous, audit: { id: previous.referenceId } }
         }
         const delta = BigInt(deltaCredits)
+        if (gift && delta <= 0n) {
+          throw new BillingError(400, 'Gift credits must be a positive whole number.', 'INVALID_GIFT')
+        }
         const availAfter = availBefore + delta
+        const giftBefore = BigInt(wallet.lifetimeGiftCredits ?? 0)
 
         if (availAfter < 0n) {
           throw new BillingError(409, `Adjustment would make wallet negative (available: ${availBefore}, delta: ${delta}).`, 'NEGATIVE_BALANCE_PREVENTED')
@@ -1037,8 +1041,8 @@ export function createPostgresBillingStore(pool) {
             adminUserId,
             wallet.id,
             reason,
-            JSON.stringify({ availableCredits: availBefore.toString(), reservedCredits: resBefore.toString() }),
-            JSON.stringify({ availableCredits: availAfter.toString(), reservedCredits: resBefore.toString(), deltaCredits }),
+            JSON.stringify({ availableCredits: availBefore.toString(), reservedCredits: resBefore.toString(), lifetimeGiftCredits: giftBefore.toString() }),
+            JSON.stringify({ availableCredits: availAfter.toString(), reservedCredits: resBefore.toString(), lifetimeGiftCredits: (gift ? giftBefore + delta : giftBefore).toString(), deltaCredits, gift }),
             gift ? 'wallet.gift' : 'wallet.adjust',
           ],
           client,
@@ -1142,6 +1146,7 @@ export function createPostgresBillingStore(pool) {
             COUNT(*)::int AS "walletCount",
             COALESCE(SUM(available_credits), 0)::text AS "totalAvailableCredits",
             COALESCE(SUM(reserved_credits), 0)::text AS "totalReservedCredits",
+            COALESCE(SUM(lifetime_gift_credits), 0)::text AS "totalLifetimeGifts",
             COALESCE(SUM(lifetime_purchased_credits), 0)::text AS "totalLifetimePurchased",
             COALESCE(SUM(lifetime_consumed_credits), 0)::text AS "totalLifetimeConsumed",
             COUNT(*) FILTER (WHERE is_restricted)::int AS "restrictedWallets"

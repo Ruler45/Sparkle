@@ -24,12 +24,16 @@ function formatPublicTransaction(row) {
   else if (row.transactionType === 'ADMIN_ADJUSTMENT') {
     const delta = BigInt(row.availableAfter) - BigInt(row.availableBefore)
     sign = delta >= 0n ? '+' : '-'
-    status = 'Completed'
+    status = row.referenceType === 'admin_gift' ? 'Gifted' : 'Completed'
   }
+  const defaultLabel = row.referenceType === 'admin_gift'
+    ? 'Credit gift'
+    : (transactionLabels[row.transactionType] || row.transactionType)
   return {
     id: row.id,
     type: row.transactionType,
-    label: row.description || transactionLabels[row.transactionType] || row.transactionType,
+    category: row.referenceType === 'admin_gift' ? 'gift' : row.transactionType === 'PURCHASE' ? 'purchase' : 'usage',
+    label: row.description || defaultLabel,
     credits: Number(row.creditAmount),
     displayCredits: `${sign}${Number(row.creditAmount).toLocaleString('en-IN')}`,
     direction: sign === '+' ? 'credit' : sign === '-' ? 'debit' : 'hold',
@@ -226,6 +230,7 @@ export function registerAdminBillingRoutes(app, billing) {
           refundsCount: metrics.payments.refundsCount,
           refundsNeedingReview: metrics.payments.refundsNeedingReview,
           totalCreditsPurchased: Number(metrics.payments.totalCreditsPurchased || 0),
+          totalCreditsGifted: Number(metrics.wallets.totalLifetimeGifts || 0),
           totalCreditsConsumed: Number(metrics.wallets.totalLifetimeConsumed || 0),
           totalAvailableCredits: totalAvailable,
           totalReservedCredits: totalReserved,
@@ -433,6 +438,7 @@ export function registerAdminBillingRoutes(app, billing) {
           ...w,
           availableCredits: Number(w.availableCredits),
           reservedCredits: Number(w.reservedCredits),
+          lifetimeGiftCredits: Number(w.lifetimeGiftCredits ?? 0),
           lifetimePurchasedCredits: Number(w.lifetimePurchasedCredits),
           lifetimeConsumedCredits: Number(w.lifetimeConsumedCredits),
         })),
@@ -451,7 +457,24 @@ export function registerAdminBillingRoutes(app, billing) {
         adminUserId: req.user.id, targetUserId: req.params.userId, gift: true, deltaCredits: amount, reason,
         idempotencyKey: `admin-gift:${req.user.id}:${requestId.toLowerCase()}`,
       })
-      res.json({ receipt: result.receipt, wallet: result.wallet })
+      res.json({
+        receipt: {
+          ...result.receipt,
+          creditAmount: Number(result.receipt.creditAmount),
+          availableBefore: Number(result.receipt.availableBefore),
+          availableAfter: Number(result.receipt.availableAfter),
+          reservedBefore: Number(result.receipt.reservedBefore),
+          reservedAfter: Number(result.receipt.reservedAfter),
+        },
+        wallet: {
+          ...result.wallet,
+          availableCredits: Number(result.wallet.availableCredits),
+          reservedCredits: Number(result.wallet.reservedCredits),
+          lifetimeGiftCredits: Number(result.wallet.lifetimeGiftCredits ?? 0),
+          lifetimePurchasedCredits: Number(result.wallet.lifetimePurchasedCredits ?? 0),
+          lifetimeConsumedCredits: Number(result.wallet.lifetimeConsumedCredits ?? 0),
+        },
+      })
     } catch (error) { next(error) }
   })
 

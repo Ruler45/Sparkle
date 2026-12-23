@@ -739,7 +739,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       })
       if (duplicate) {
         const existingLocal = extractionJobs.get(record.id)
-        if (existingLocal) {
+        if (existingLocal?.userId === userId) {
           jobs.push(existingLocal)
           continue
         }
@@ -1171,7 +1171,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const decisions = req.body?.decisions ?? ''
     if (typeof decisions !== 'string' || decisions.length > 8000 || decisions.includes('\0')) throw new HttpError(400, 'Use 8,000 characters or fewer for decisions.')
     const context = { project: req.project, user: req.user, script, stage: 'director', message: 'Create and audit the Phase 1 creative plan.' }
-    res.status(202).json({ job: enqueueProductionJob(context, (current) => completeProductionChat(current, {
+    res.status(202).json({ job: await enqueueProductionJob(context, (current) => completeProductionChat(current, {
       agentResult: { action: 'create_creative_plan', decisions: decisions.trim() },
     })) })
   })
@@ -1255,7 +1255,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const decisions = req.body?.instructions ?? ''
     if (typeof decisions !== 'string' || decisions.length > 4000 || decisions.includes('\0')) throw new HttpError(400, 'Use 4,000 characters or fewer for instructions.')
     const context = { project: req.project, user: req.user, script, stage: 'assets', message: 'Run Phase 2 derivative asset analysis.' }
-    res.status(202).json({ job: enqueueProductionJob(context, (current) => completeProductionChat(current, {
+    res.status(202).json({ job: await enqueueProductionJob(context, (current) => completeProductionChat(current, {
       agentResult: { action: 'analyze_derivatives', decisions },
     })) })
   })
@@ -1312,7 +1312,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (!table) throw new HttpError(409, 'Draft a storyboard table before auditing it.')
     const context = { project: req.project, user: req.user, script, stage: 'storyboard-table' }
     res.status(202).json({
-      job: enqueueProductionJob(context, async (current) => {
+      job: await enqueueProductionJob(context, async (current) => {
         const plan = await store.getCreativePlan(current.project.id, script.id)
         const assets = storyboardAssetContext(await listStoryboardAssets(current.project.id, script.id))
         const audit = await storyboardAuditor({
@@ -1367,7 +1367,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       throw new HttpError(400, 'Use a valid Storyboard Table revision.')
     }
     const context = { project: req.project, user: req.user, script, stage: 'storyboard', message: 'Build the storyboard from the Storyboard Table.', storyboardRevision }
-    res.status(202).json({ job: enqueueProductionJob(context, completeStoryboardBuild) })
+    res.status(202).json({ job: await enqueueProductionJob(context, completeStoryboardBuild) })
   })
 
   async function interpretProductionChat({ project, script, stage, storyboardActive, message }) {
@@ -1555,7 +1555,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     return { user, project: { ...withAccess(currentProject, user), canEdit: project.canEdit }, activePlan }
   }
 
-  function enqueueProductionJob(context, work) {
+  async function enqueueProductionJob(context, work) {
     const { project, user, script, stage, panelId } = context
     if (activeProductionJobs.has(script.id)) throw new HttpError(409, 'A production agent request is already running for this script.')
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
@@ -1568,25 +1568,19 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       status: 'queued', totalItems: 1, completedItems: 0, failedItems: 0, itemStates: [],
       createdAt: new Date().toISOString(), startedAt: null, completedAt: null, result: null, error: null,
     }
-    productionJobs.set(job.id, job)
     activeProductionJobs.set(script.id, job)
-    const persisted = store.createOrGetWorkflowJob
-      ? Promise.resolve(store.createOrGetWorkflowJob({
-          id: job.id,
-          projectId: project.id,
-          scriptId: script.id,
-          scriptName: script.name,
-          userId: user.id,
-          taskType: 'production-agent',
-          stage,
-          panelId: panelId ?? null,
-          idempotencyKey: `prod:${script.id}:${stage}:${panelId || ''}:${sha256(context.message || '')}`,
-          totalItems: 1,
-        })).catch((err) => { console.error('Could not persist production job:', err); return null })
-      : Promise.resolve(null)
+    try {
+      const persisted = await persistJobCreate({
+        ...job,
+        idempotencyKey: `prod:${script.id}:${stage}:${panelId || ''}:${sha256(context.message || '')}`,
+      })
+      if (persisted.duplicate) throw new HttpError(409, 'This production request is already queued.')
+    } catch (error) {
+      activeProductionJobs.delete(script.id)
+      throw error
+    }
+    productionJobs.set(job.id, job)
     setImmediate(async () => {
-      await persisted
-      await persistJobUpdate(job, { status: 'running', startedAt: new Date().toISOString() })
       const stageLabels = {
         director: 'Director manual agent',
         assets: 'Derivative analysis agent',
@@ -1612,6 +1606,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         })
       }
       try {
+        if (store.claimWorkflowJob) {
+          if (!await store.claimWorkflowJob(job.id)) return
+          Object.assign(job, { status: 'running', startedAt: new Date().toISOString() })
+        } else {
+          if (job.status === 'cancelled') return
+          await persistJobUpdate(job, { status: 'running', startedAt: new Date().toISOString() })
+        }
         if (billing) {
           await runWithBillingContext(
             { billing, userId: user.id, projectId: project.id, label: stageLabels[stage] || 'Production agent' },
@@ -1638,7 +1639,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         })
       } finally {
         if (!job.completedAt) job.completedAt = new Date().toISOString()
-        activeProductionJobs.delete(script.id)
+        if (activeProductionJobs.get(script.id) === job) activeProductionJobs.delete(script.id)
       }
     })
     return productionJobData(job)
@@ -1781,7 +1782,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (!script) throw new HttpError(404, 'The selected script is no longer available. Choose another script.')
     const activeStage = ['assets', 'director', 'storyboard-table', 'storyboard'].includes(stage) ? stage : 'script'
     const context = { project: req.project, user: req.user, script, stage: activeStage, message: message.trim(), storyboardActive: activeStage === 'storyboard-table', storyboardRevision }
-    res.status(202).json({ job: enqueueProductionJob(context, async (current) => completeProductionChat(current, await interpretProductionChat(current))) })
+    res.status(202).json({ job: await enqueueProductionJob(context, async (current) => completeProductionChat(current, await interpretProductionChat(current))) })
   })
 
   app.get(`${scripts}/:scriptId/assets`, async (req, res) => {

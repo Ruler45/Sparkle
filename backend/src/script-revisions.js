@@ -2,6 +2,7 @@
  * SPK-101: Deterministic screenplay beat, timing, dialogue, and on-screen text parser & diff.
  * Preserves exact original source text and explicit timestamps without modifying user scripts.
  */
+import { createHash } from 'node:crypto'
 
 const timestamp = String.raw`(?:\d+:)?\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?`
 const timecodeBeatRegex = new RegExp(
@@ -106,9 +107,26 @@ export function parseScriptBeats(content = '') {
         text: kind === 'warning' && !value.endsWith('.') && rawLine.includes(`${value}.`) ? `${value}.` : value,
         oneFrame: /one-frame/i.test(sm[0]),
         line: lineIndex + 1,
+        allocated: Boolean(activeBeat && activeBeat.startMs !== null && activeBeat.endMs !== null && activeBeat.endMs > activeBeat.startMs),
       }
       screenText.push(entry)
       if (activeBeat) activeBeat.screenText.push(entry)
+    }
+
+    const standaloneTitle = line.replace(/\*\*/g, '').match(/^(?:TITLE(?:\s+CARD)?|END\s+TITLE)\s*:\s*(.+)$/i)
+    if (standaloneTitle && !match) {
+      const value = standaloneTitle[1].trim().replace(/^["“]|["”]$/g, '')
+      if (value) {
+        const entry = {
+          beatId: null,
+          kind: 'title',
+          text: value,
+          oneFrame: false,
+          line: lineIndex + 1,
+          allocated: false,
+        }
+        screenText.push(entry)
+      }
     }
   })
 
@@ -142,6 +160,76 @@ export function parseScriptBeats(content = '') {
     screenText,
     totalDurationMs: totalDurationMs && totalDurationMs > 0 ? totalDurationMs : null,
     warnings,
+  }
+}
+
+/**
+ * SP-04 canonical parser returning structured diagnostics, scenes, beats, dialogues,
+ * textOverlays, and sourceHash without altering the original user script.
+ */
+export function parseScript(source = '', expectedOutput = {}) {
+  const text = typeof source === 'string' ? source.replace(/\r\n/g, '\n') : ''
+  const parsed = parseScriptBeats(text)
+  const targetDurationMs = Number.isFinite(Number(expectedOutput?.targetDurationMs)) && Number(expectedOutput.targetDurationMs) > 0
+    ? Number(expectedOutput.targetDurationMs)
+    : null
+  const diagnostics = parsed.warnings.map((w) => ({
+    code: w.code,
+    severity: w.code === 'INVALID_BEAT_TIMING' || w.code === 'OVERLAPPING_BEAT' ? 'error' : 'warning',
+    line: w.line ?? null,
+    span: { line: w.line ?? null },
+    expected: w.code === 'OVERLAPPING_BEAT' ? 'Non-overlapping sequential beat intervals' : 'Valid start < end timestamp range',
+    actual: w.message,
+    fixSuggestion: 'Adjust the beat start/end timecodes so ranges are contiguous and non-overlapping.',
+  }))
+
+  // Check strict title allocation when a target runtime is declared
+  for (const overlay of parsed.screenText) {
+    if (overlay.kind === 'title' && overlay.allocated === false && targetDurationMs !== null) {
+      diagnostics.push({
+        code: 'UNALLOCATED_TITLE_CARD',
+        severity: 'error',
+        line: overlay.line ?? null,
+        span: { line: overlay.line ?? null },
+        expected: `Title "${overlay.text}" allocated inside 0–${(targetDurationMs / 1000).toFixed(1)}s`,
+        actual: `Title card "${overlay.text}" on line ${overlay.line} has no allocated time range.`,
+        fixSuggestion: `Assign an explicit timecode window inside ${targetDurationMs / 1000}s (for example 00:09–00:10) for "${overlay.text}".`,
+      })
+    }
+  }
+
+  if (targetDurationMs && parsed.totalDurationMs && parsed.totalDurationMs !== targetDurationMs) {
+    diagnostics.push({
+      code: 'TARGET_DURATION_MISMATCH',
+      severity: parsed.totalDurationMs > targetDurationMs ? 'error' : 'warning',
+      line: null,
+      span: null,
+      expected: `${targetDurationMs / 1000}s`,
+      actual: `${parsed.totalDurationMs / 1000}s`,
+      fixSuggestion: `Adjust beat timecodes to end at ${targetDurationMs / 1000}s (or document an intentional runtime override).`,
+    })
+  }
+
+  const sceneHeadingRegex = /^\s*(?:INT\.|EXT\.|INT\/EXT\.|I\/E\.)\s+.+$/gim
+  const scenes = [...text.matchAll(sceneHeadingRegex)].map((m, idx) => ({
+    index: idx + 1,
+    heading: m[0].trim(),
+    offset: m.index ?? 0,
+  }))
+
+  const hasHardErrors = diagnostics.some((d) => d.severity === 'error' || d.severity === 'critical')
+  return {
+    scenes,
+    beats: parsed.beats,
+    dialogues: parsed.dialogue,
+    dialogue: parsed.dialogue,
+    textOverlays: parsed.screenText,
+    screenText: parsed.screenText,
+    totalDurationMs: parsed.totalDurationMs,
+    warnings: parsed.warnings,
+    diagnostics,
+    hasHardErrors,
+    sourceHash: createHash('sha256').update(text).digest('hex'),
   }
 }
 

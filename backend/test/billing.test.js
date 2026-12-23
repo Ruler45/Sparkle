@@ -713,6 +713,27 @@ test('REST billing API enforces auth, admin role, and hides internal costs/margi
     assert.equal(billingStore._state.paymentsByOrder.size, 0)
     assert.equal(billingStore._state.auditLogs.filter((a) => a.action === 'wallet.gift').length, 1)
 
+    // Verify admin wallets, admin overview, and user transaction history expose gifts separately
+    const walletsRes = await fetch(`${base}/api/admin/billing/wallets`, { headers: { Authorization: 'Bearer boss-tok' } })
+    assert.equal(walletsRes.status, 200)
+    const walletsData = await walletsRes.json()
+    const giftedWallet = walletsData.wallets.find((w) => w.userId === recipient.id)
+    assert.equal(giftedWallet.lifetimeGiftCredits, 5000)
+    assert.equal(giftedWallet.lifetimePurchasedCredits, 0)
+
+    const giftAdmRes = await fetch(`${base}/api/admin/billing/overview`, { headers: { Authorization: 'Bearer boss-tok' } })
+    const giftAdmData = await giftAdmRes.json()
+    assert.equal(giftAdmData.summary.totalCreditsGifted, 5000)
+    assert.equal(giftAdmData.summary.totalCreditsPurchased, 0)
+
+    await assert.rejects(
+      billing.walletService.adminAdjustCredits({ adminUserId: 'boss', targetUserId: recipient.id, gift: true, deltaCredits: -10, reason: 'Invalid negative gift' }),
+      (err) => err instanceof BillingError && err.code === 'INVALID_GIFT',
+    )
+    const recipientTxs = await billingStore.listUserTransactions(recipient.id)
+    assert.equal(recipientTxs.length, 1)
+    assert.equal(recipientTxs[0].referenceType, 'admin_gift')
+
     // 3. Public estimate hides provider cost USD, conversion rates, and margins
     const estRes = await fetch(`${base}/api/billing/estimate`, {
       method: 'POST',

@@ -736,7 +736,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
 
   app.post(`${route}/panels/:panelId/prompt`, requireEditor, agentJson, async (req, res) => {
     const { context, generate } = await preparePrompt(req, req.params.panelId, req.body ?? {})
-    res.status(202).json({ job: enqueueProductionJob(context, generate) })
+    res.status(202).json({ job: await enqueueProductionJob(context, generate) })
   })
 
   app.post(`${route}/batch-prompts`, requireEditor, agentJson, async (req, res) => {
@@ -746,7 +746,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     }
     const plans = []
     for (const item of items) plans.push(await preparePrompt(req, item.id, { revision: item.revision }))
-    const job = enqueueProductionJob(plans[0].context, async (current) => {
+    const job = await enqueueProductionJob(plans[0].context, async (current) => {
       const failures = []
       for (const plan of plans) {
         await readProductionAccess(current.project, current.user.id)

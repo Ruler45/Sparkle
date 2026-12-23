@@ -126,6 +126,9 @@ export function createWalletService({ billingStore }) {
     if (!Number.isInteger(deltaCredits) || deltaCredits === 0) {
       throw new BillingError(400, 'Enter a non-zero whole number of credits.', 'INVALID_ADJUSTMENT')
     }
+    if (gift && (!Number.isSafeInteger(deltaCredits) || deltaCredits < 1 || deltaCredits > 100000)) {
+      throw new BillingError(400, 'Gift credits must be a whole number between 1 and 100,000.', 'INVALID_GIFT')
+    }
     const cleanReason = typeof reason === 'string' ? reason.trim() : ''
     if (!cleanReason || cleanReason.length > 1000) {
       throw new BillingError(400, 'Provide a reason for this credit adjustment (1–1,000 characters).', 'REASON_REQUIRED')

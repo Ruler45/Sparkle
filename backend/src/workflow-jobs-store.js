@@ -172,6 +172,10 @@ export function createWorkflowJobsStore(db) {
         throw error
       }
     },
+    claimWorkflowJob(id) {
+      const now = new Date().toISOString()
+      return db.prepare("UPDATE workflow_jobs SET status='running', started_at=?, updated_at=? WHERE id=? AND status='queued'").run(now, now, id).changes === 1
+    },
     getWorkflowJob: (id) => formatJob(getById.get(id)),
     listWorkflowJobs: (projectId, userId, { taskType = null, scriptId = null, activeOnly = false, limit = 50 } = {}) => {
       const rows = listByProject.all(projectId, userId, Math.min(200, Math.max(1, limit))).map(formatJob)

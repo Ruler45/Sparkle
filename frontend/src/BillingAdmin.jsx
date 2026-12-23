@@ -32,6 +32,7 @@ export function BillingAdmin() {
   const [plans, setPlans] = useState([])
   const [models, setModels] = useState([])
   const [wallets, setWallets] = useState([])
+  const [directoryUsers, setDirectoryUsers] = useState([])
   const [payments, setPayments] = useState([])
   const [jobs, setJobs] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
@@ -57,8 +58,9 @@ export function BillingAdmin() {
         api(user, '/admin/billing/payments'),
         api(user, '/admin/billing/generation-jobs'),
         api(user, '/admin/billing/audit'),
+        api(user, '/admin/users'),
       ])
-      const labels = ['Overview', 'Plans', 'Model pricing', 'Wallets', 'Payments', 'Generation jobs', 'Audit log']
+      const labels = ['Overview', 'Plans', 'Model pricing', 'Wallets', 'Payments', 'Generation jobs', 'Audit log', 'Users']
       const failures = []
       const pick = (index) => {
         const res = results[index]
@@ -73,6 +75,7 @@ export function BillingAdmin() {
       const pa = pick(4)
       const jb = pick(5)
       const au = pick(6)
+      const us = pick(7)
       if (ov) setOverview(ov)
       if (pl) setPlans(pl.plans ?? [])
       if (mp) setModels(mp.models ?? [])
@@ -80,6 +83,7 @@ export function BillingAdmin() {
       if (pa) setPayments(pa.payments ?? [])
       if (jb) setJobs(jb.jobs ?? [])
       if (au) setAuditLogs(au.logs ?? [])
+      if (Array.isArray(us)) setDirectoryUsers(us)
       if (failures.length) setError(failures.join(' · '))
     } catch (err) {
       setError(err.message || 'Could not load admin billing dashboard.')
@@ -178,14 +182,21 @@ export function BillingAdmin() {
     const fields = Object.fromEntries(new FormData(event.currentTarget))
     setSaving(true)
     try {
-      await api(user, `/admin/billing/wallets/${encodeURIComponent(adjustDialog.userId)}/${adjustDialog.gift ? 'gifts' : 'adjust'}`, {
+      const targetUserId = adjustDialog.userId || fields.userId
+      if (!targetUserId) {
+        toast.error('Select a recipient user first.')
+        setSaving(false)
+        return
+      }
+      await api(user, `/admin/billing/wallets/${encodeURIComponent(targetUserId)}/${adjustDialog.gift ? 'gifts' : 'adjust'}`, {
         method: 'POST',
         body: adjustDialog.gift
           ? { amount: Number(fields.deltaCredits), reason: fields.reason, confirmed: fields.confirmed === 'on', requestId: adjustDialog.requestId }
           : { deltaCredits: Number(fields.deltaCredits), reason: fields.reason },
       })
-      toast.success('Credit balance adjusted and audited')
+      toast.success(adjustDialog.gift ? 'Credit gift issued and audited' : 'Credit balance adjusted and audited')
       setAdjustDialog(null)
+      notifyBillingUpdated()
       await loadAll()
     } catch (err) {
       toast.error('Adjustment failed', { description: err.message })
@@ -304,7 +315,7 @@ export function BillingAdmin() {
               <article className="billing-stat-card">
                 <span className="billing-stat-label">Credits purchased</span>
                 <strong className="billing-stat-value">{formatCredits(s.totalCreditsPurchased)}</strong>
-                <span className="billing-stat-sub">Across {s.walletCount} wallet(s)</span>
+                <span className="billing-stat-sub">Gifted separately: {formatCredits(s.totalCreditsGifted ?? 0)} · {s.walletCount} wallet(s)</span>
               </article>
               <article className="billing-stat-card">
                 <span className="billing-stat-label">Credits consumed</span>
@@ -471,11 +482,22 @@ export function BillingAdmin() {
 
         {tab === 'wallets' && (
           <div className="billing-section">
-            <div className="billing-section-head"><div><h2>User Wallets & Adjustments</h2><p>Manual adjustments require a reason and write immutable ledger and audit records.</p></div></div>
+            <div className="billing-section-head">
+              <div><h2>User Wallets &amp; Adjustments</h2><p>Gifted credits are tracked separately from purchases and require confirmation, reason, and an immutable audit record.</p></div>
+              {directoryUsers.length > 0 && (
+                <button
+                  type="button"
+                  className="button button-primary compact"
+                  onClick={() => setAdjustDialog({ gift: true, pickUser: true, userId: '', userEmail: '', availableCredits: 0, lifetimeGiftCredits: 0, requestId: crypto.randomUUID() })}
+                >
+                  <Plus size={14} /> Give credits to user
+                </button>
+              )}
+            </div>
             <div className="billing-table-wrap">
               <table className="billing-table">
                 <thead>
-                  <tr><th>User</th><th className="is-num">Available</th><th className="is-num">Reserved</th><th className="is-num">Purchased</th><th className="is-num">Consumed</th><th>Status</th><th>Actions</th></tr>
+                  <tr><th>User</th><th className="is-num">Available</th><th className="is-num">Reserved</th><th className="is-num">Gifted</th><th className="is-num">Purchased</th><th className="is-num">Consumed</th><th>Status</th><th>Actions</th></tr>
                 </thead>
                 <tbody>
                   {wallets.map((w) => (
@@ -483,6 +505,7 @@ export function BillingAdmin() {
                       <td><strong>{w.userName}</strong><div className="billing-subtext">{w.userEmail}</div></td>
                       <td className="is-num">{formatCredits(w.availableCredits)}</td>
                       <td className="is-num">{formatCredits(w.reservedCredits)}</td>
+                      <td className="is-num">{formatCredits(w.lifetimeGiftCredits ?? 0)}</td>
                       <td className="is-num">{formatCredits(w.lifetimePurchasedCredits)}</td>
                       <td className="is-num">{formatCredits(w.lifetimeConsumedCredits)}</td>
                       <td><span className={`billing-status is-${w.isRestricted ? 'failed' : 'completed'}`}>{w.isRestricted ? 'Restricted' : 'Active'}</span></td>
@@ -639,15 +662,29 @@ export function BillingAdmin() {
       )}
 
       {adjustDialog && (
-        <Modal title={`${adjustDialog.gift ? 'Give credits' : 'Adjust credits'} — ${adjustDialog.userEmail}`} close={() => setAdjustDialog(null)} busy={saving}>
+        <Modal title={`${adjustDialog.gift ? 'Give credits' : 'Adjust credits'}${adjustDialog.userEmail ? ` — ${adjustDialog.userEmail}` : ''}`} close={() => setAdjustDialog(null)} busy={saving}>
           <form className="project-form" onSubmit={submitAdjust}>
-            <p className="description">Current available balance: <strong>{formatCredits(adjustDialog.availableCredits)} credits</strong></p>
+            {adjustDialog.pickUser ? (
+              <label>Recipient user
+                <select name="userId" required defaultValue="">
+                  <option value="" disabled>Select an existing user…</option>
+                  {directoryUsers.map((u) => (
+                    <option key={u.id} value={u.id}>{u.email} ({u.name || u.role})</option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p className="description">
+                Current available: <strong>{formatCredits(adjustDialog.availableCredits)} credits</strong>
+                {adjustDialog.gift && <> · Lifetime gifted: <strong>{formatCredits(adjustDialog.lifetimeGiftCredits ?? 0)} credits</strong></>}
+              </p>
+            )}
             <label>{adjustDialog.gift ? 'Gift amount (1–100,000 credits)' : 'Credit delta (positive to add, negative to deduct)'}<input min={adjustDialog.gift ? 1 : undefined} max={adjustDialog.gift ? 100000 : undefined} name="deltaCredits" type="number" step={1} required placeholder="500" /></label>
             <label>Reason (required for audit log)<textarea name="reason" rows={3} required maxLength={1000} placeholder="Explain why this balance adjustment is being made…" /></label>
-            {adjustDialog.gift && <label><input type="checkbox" name="confirmed" required /> I confirm the gift amount and recipient above.</label>}
+            {adjustDialog.gift && <label className="billing-checkbox"><input type="checkbox" name="confirmed" required /> I confirm this one-time credit gift amount and recipient (tracked separately from purchases).</label>}
             <div className="form-actions">
               <button className="button button-outline" type="button" onClick={() => setAdjustDialog(null)}>Cancel</button>
-              <button className="button button-primary" type="submit" disabled={saving}>{adjustDialog.gift ? 'Give credits' : 'Apply adjustment'}</button>
+              <button className="button button-primary" type="submit" disabled={saving}>{saving ? <LoaderCircle size={14} className="asset-spinner" /> : null} {adjustDialog.gift ? 'Give credits' : 'Apply adjustment'}</button>
             </div>
           </form>
         </Modal>

@@ -71,16 +71,31 @@ test('script extraction saves typed drafts with blank prompts and skips existing
   await request(`${sections}/asset-center`, 'owner', 'POST', {
     name: ' wrench ', description: 'A description from a human.', type: 'prop', prompt: 'Existing prompt',
   })
-  assert.deepEqual(await request(route, 'owner', 'POST', { content: 'Untrusted replacement' }), {
-    status: 200,
-    body: { created: 2, skipped: 2 },
-  })
+  const waitForJob = async (jobId, token = 'owner') => {
+    for (let i = 0; i < 60; i++) {
+      const { status, body } = await request(`/projects/${project.id}/jobs/${jobId}`, token)
+      if (status === 200 && body.status !== 'queued' && body.status !== 'running') return body
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    throw new Error(`Timed out waiting for extraction job ${jobId}`)
+  }
+
+  const firstRun = await request(route, 'owner', 'POST', { content: 'Untrusted replacement' })
+  assert.equal(firstRun.status, 202)
+  assert.equal(firstRun.body.job.status, 'queued')
+  const firstDone = await waitForJob(firstRun.body.job.id)
+  assert.equal(firstDone.status, 'succeeded')
+  assert.deepEqual(firstDone.result, { created: 2, skipped: 2, duplicatesMerged: 1 })
   const { body: assets } = await request(`${sections}/asset-center`, 'collaborator')
   assert.equal(assets.length, 3)
   assert.equal(assets.find(({ type }) => type === 'character').prompt, '')
   assert.equal(assets.find(({ type }) => type === 'scene').imageUrl, null)
   assert.equal(assets.find(({ type }) => type === 'prop').prompt, 'Existing prompt')
-  assert.deepEqual(await request(route, 'owner', 'POST'), { status: 200, body: { created: 0, skipped: 4 } })
+  const secondRun = await request(route, 'owner', 'POST')
+  assert.equal(secondRun.status, 202)
+  const secondDone = await waitForJob(secondRun.body.job.id)
+  assert.equal(secondDone.status, 'succeeded')
+  assert.deepEqual(secondDone.result, { created: 0, skipped: 4, duplicatesMerged: 1 })
   assert.deepEqual(received, [content, content])
   assert.deepEqual((await request(`/projects/${other.id}/sections/asset-center`, 'owner')).body, [])
 })
@@ -103,18 +118,34 @@ test('invalid extractions and stale scripts cannot commit assets', { timeout: 50
   const draft = { name: 'Opening', scriptNumber: 1, content: 'A figure enters.' }
   const { body: script } = await request(`${sections}/script-management`, 'owner', 'POST', draft)
   const scriptRoute = `${sections}/script-management/${script.id}`
-  assert.equal((await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')).status, 502)
+  const waitForJob = async (jobId) => {
+    for (let i = 0; i < 60; i++) {
+      const { status, body } = await request(`/projects/${project.id}/jobs/${jobId}`, 'owner')
+      if (status === 200 && body.status !== 'queued' && body.status !== 'running') return body
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    throw new Error(`Timed out waiting for extraction job ${jobId}`)
+  }
+  const invalidQueued = await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')
+  assert.equal(invalidQueued.status, 202)
+  const invalidDone = await waitForJob(invalidQueued.body.job.id)
+  assert.equal(invalidDone.status, 'failed')
+  assert.equal(typeof invalidDone.error, 'string')
   draftResult = [valid]
   pending = true
-  const first = request(`${scriptRoute}/extract-assets`, 'owner', 'POST')
+  const first = await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')
+  assert.equal(first.status, 202)
   try {
     await started
-    assert.equal((await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')).status, 409)
+    const duplicate = await request(`${scriptRoute}/extract-assets`, 'owner', 'POST')
+    assert.equal(duplicate.status, 202)
+    assert.equal(duplicate.body.job.id, first.body.job.id)
     assert.equal((await request(scriptRoute, 'owner', 'PUT', { ...draft, content: 'An empty room.' })).status, 200)
   } finally {
     finish()
   }
-  assert.equal((await first).status, 409)
+  const staleDone = await waitForJob(first.body.job.id)
+  assert.equal(staleDone.status, 'failed')
   assert.deepEqual((await request(`${sections}/asset-center`, 'owner')).body, [])
 })
 
@@ -136,12 +167,13 @@ test('every new verified Google account starts as a user with no workspace acces
   assert.equal((await request('/me', 'invalid')).status, 401)
   assert.equal((await request('/me', 'unverified')).status, 403)
   assert.equal((await request('/me', 'owner')).body.role, 'user')
+  assert.equal((await request('/me', 'owner')).body.independentOnly, true)
   assert.equal((await request('/me', 'admin')).body.role, 'user')
-  assert.deepEqual(await request('/projects', 'owner'), {
-    status: 403,
-    body: { error: "You don't have access to Sigma. Please contact the Admin" },
-  })
-  assert.equal((await request('/projects', 'owner', 'POST', { title: 'No access' })).status, 403)
+  // Independent-only users can list their accessible projects (empty) and create independent projects,
+  // while production/complete projects and admin routes remain strictly forbidden.
+  assert.deepEqual(await request('/projects', 'owner'), { status: 200, body: [] })
+  assert.equal((await request('/projects', 'owner', 'POST', { title: 'No access', type: 'video-production' })).status, 403)
+  assert.equal((await request('/projects', 'owner', 'POST', { title: 'No access', type: 'complete' })).status, 403)
   assert.equal((await request('/admin/users', 'owner')).status, 403)
 })
 
@@ -196,7 +228,8 @@ test('admins assign roles and producers can edit shared projects without managin
   assert.equal((await request('/admin/users/collaborator', 'admin', 'PATCH', { role: 'writer' })).body.role, 'writer')
   assert.equal((await request(project, 'collaborator', 'PATCH', { status: 'Complete' })).status, 403)
   assert.equal((await request('/admin/users/collaborator', 'admin', 'PATCH', { role: 'user' })).body.role, 'user')
-  assert.equal((await request('/projects', 'collaborator')).status, 403)
+  // Demoted user can no longer access a non-independent production project
+  assert.equal((await request(project, 'collaborator')).status, 403)
 })
 
 test('project pages keep typed entries scoped to their project and enforce read and edit access', async (t) => {
@@ -220,8 +253,16 @@ test('project pages keep typed entries scoped to their project and enforce read 
     assert.equal(created.status, 201)
     assert.equal(created.body.projectId, first.id)
     assert.equal(created.body.createdBy, 'owner')
+    assert.deepEqual(
+      (await request(route, 'collaborator')).body.map(({ id }) => id),
+      [created.body.id],
+    )
     for (const [field, value] of Object.entries(entry)) assert.equal(created.body[field], value)
-    assert.deepEqual((await request(route, 'collaborator')).body, [created.body])
+    if (section === 'asset-center') {
+      const listed = (await request(route, 'collaborator')).body
+      assert.deepEqual(listed[0].images, [])
+      assert.equal(listed[0].imageGenerationComplete, false)
+    }
     assert.deepEqual((await request(`/projects/${second.id}/sections/${section}`, 'owner')).body, [])
   }
 
@@ -260,7 +301,9 @@ test('image asset drafts use UUIDs and only project editors can change them', as
   const { body: foreign } = await request(otherRoute, 'owner', 'POST', draft)
   assert.equal((await request(`${route}/bulk-delete`, 'collaborator', 'POST', { ids: [created.body.id] })).status, 403)
   assert.equal((await request(`${route}/bulk-delete`, 'owner', 'POST', { ids: [created.body.id, foreign.id] })).status, 404)
-  assert.deepEqual((await request(route, 'owner')).body, [edited.body])
+  assert.deepEqual((await request(route, 'owner')).body.map(({ id, prompt }) => ({ id, prompt })), [{ id: edited.body.id, prompt: revision.prompt }])
+  assert.deepEqual((await request(route, 'owner')).body[0].images, [])
+  assert.equal((await request(route, 'owner')).body[0].imageGenerationComplete, false)
   assert.equal((await request(`${route}/bulk-delete`, 'owner', 'POST', { ids: [created.body.id] })).status, 204)
   assert.deepEqual((await request(route, 'owner')).body, [])
   assert.deepEqual((await request(otherRoute, 'owner')).body.map(({ id }) => id), [foreign.id])

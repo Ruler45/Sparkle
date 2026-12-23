@@ -692,6 +692,13 @@ function parseRefinerOutput(raw) {
   return { prompt: trimmed, attachIds: [] }
 }
 
+export function dedupeAdjacentReferenceTags(text = '') {
+  if (typeof text !== 'string') return ''
+  // Collapse immediate duplicate tags like "@Image 1 @Image 1" or "@Image 1, @Image 1"
+  // without altering unrelated surrounding whitespace.
+  return text.replace(/(@(?:Image|Video|Audio)\s*\d+)\b(?:\s*[,/]?\s*\1\b)+/gi, '$1')
+}
+
 export function createIndependentPromptRefiner({ apiKey, model: imageModel = defaultTextModel, fetchImpl = fetch, wait = delay, apiFormat, baseUrl }) {
   const key = apiKey?.trim()
   if (!key) return null
@@ -766,7 +773,7 @@ export function createIndependentPromptRefiner({ apiKey, model: imageModel = def
       } else if (parsed.prompt.length > (editing ? limit : limit + 500)) {
         issue = 'length'
       } else {
-        return parsed
+        return { ...parsed, prompt: dedupeAdjacentReferenceTags(parsed.prompt) }
       }
       if (attempt === maxVideoPromptAttempts) break
     }

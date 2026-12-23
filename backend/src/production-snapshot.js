@@ -3,13 +3,18 @@
  * and next-action cards. Never conflates asset records with ready media.
  */
 
-import { parseScriptBeats } from './script-revisions.js'
+import { parseScript, parseScriptBeats } from './script-revisions.js'
 import { resolveEffectiveOutputContract } from './output-contract.js'
 
 const norm = (value) => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 
+function isTextOnlyAsset(item) {
+  const type = String(item?.type || '').toLowerCase()
+  return type === 'text' || type === 'overlay' || Boolean(item?.isTextOnly)
+}
+
 function countReadyMedia(items = []) {
-  return items.filter((item) => Boolean(item?.imageUrl)).length
+  return items.filter((item) => isTextOnlyAsset(item) || Boolean(item?.imageUrl)).length
 }
 
 /**
@@ -70,22 +75,23 @@ export function runDeterministicPlanAudit({ script, plan, assets = [], outputCon
     })
   }
 
-  const parsed = parseScriptBeats(script?.content || '')
-  if (parsed.warnings.length) {
-    for (const w of parsed.warnings) {
-      issues.push({
-        severity: 'warning',
-        code: w.code,
-        location: `Script line ${w.line}`,
-        evidence: w.message,
-        suggestion: 'Confirm script beat timestamps before locking the storyboard.',
-      })
-    }
+  const parsed = parseScript(script?.content || '', { targetDurationMs: outputContract?.targetDurationMs ?? null })
+  for (const diag of parsed.diagnostics) {
+    issues.push({
+      severity: diag.severity === 'error' ? 'critical' : 'warning',
+      code: diag.code,
+      location: diag.line ? `Script line ${diag.line}` : 'Script timing',
+      evidence: diag.actual,
+      suggestion: diag.fixSuggestion,
+    })
   }
 
+  const hasHardViolations = issues.some((i) => i.severity === 'critical' || i.severity === 'error')
   return {
     checkedAt: new Date().toISOString(),
     assetCounts: { totalRecords: assets.length, readyImages: readyAssets, missingImages },
+    hasHardViolations,
+    gradeCap: hasHardViolations ? 'C' : 'A',
     issues,
   }
 }
@@ -162,12 +168,15 @@ export function runDeterministicStoryboardAudit({ script, table, assets = [], ou
     }
   }
 
+  const hasHardViolations = issues.some((i) => i.severity === 'critical' || i.severity === 'error')
   return {
     checkedAt: new Date().toISOString(),
     shotCount: shots.length,
     totalDurationMs,
     targetDurationMs: targetDurationMs ?? null,
     dialogueChecked: parsed.dialogue.length,
+    hasHardViolations,
+    gradeCap: hasHardViolations ? 'C' : 'A',
     issues,
   }
 }

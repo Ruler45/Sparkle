@@ -28,9 +28,30 @@ Backend script-revisions.js, billing/routes.js, billing/store.js, billing/wallet
 
 Verify PostgreSQL migration registration and exercise a fresh isolated database. Build frontend with environment file loading disabled. Verify browser draft recovery, resolve production defaults, then implement the run graph before claiming baseline readiness. Keep existing manual routes and accepted takes.
 
-## Second checkpoint
+## Third checkpoint (Antigravity takeover)
 
-- Fixed first production prompt generation copying 720p from the empty panel. The planner and saved draft now use the same effective settings. In the normal workspace endpoint fixture, the original 720p default and explicit 1080p override remain covered, and a fresh panel retains the changed project default of 480p after a batch prompt and reload.
-- Registered migration 019 in backend/src/postgres/migrate.js. Added backend/src/video-workspace.js and backend/test/video-workspace.test.js to the changed files.
-- `node --test backend/test/video-workspace.test.js backend/test/postgres-migrate.test.js` passed 11/11. First fixture revision produced 10/11 because it changed the original 720p scenario. Kept that case and added a separate settings change before batch generation.
-- Frontend Vite build with `envDir:false` and `build.write:false` succeeded. No deployment. PostgreSQL executables were unavailable on PATH and no standard Windows PostgreSQL installation was found. Migration registration test uses a query spy.
+- Resolved all 9 previously failing baseline tests (82/82 passing):
+  - `backend/test/access.test.js`: updated to async 202 extraction job polling via `/api/projects/:id/jobs/:jobId`, verified `duplicatesMerged` count, `images`/`imageGenerationComplete` list fields, and billing-enabled `independentOnly` access rules (still blocks production/complete creation and admin routes).
+  - `backend/test/asset-extraction.test.js`: aligned with current `gpt-6.1-terra` default model and prompt envelope.
+  - `backend/test/migration.test.js`: built an isolated genuine v2 SQLite schema using `projectSectionSchema` instead of rewinding a v34 database.
+- Verified and committed the uncommitted `claimWorkflowJob` race-condition fix across `app.js`, `video-workspace.js`, `workflow-jobs-store.js`, and `postgres/workflow-jobs-store.js`.
+- Hardened admin gifted credits feature across backend and frontend:
+  - Exposed `lifetimeGiftCredits` on `GET /api/admin/billing/wallets` and normalized numeric response fields on `POST /api/admin/billing/wallets/:userId/gifts`.
+  - Exposed `totalCreditsGifted` separately in `GET /api/admin/billing/overview` and included `lifetimeGiftCredits` in audit before/after snapshots.
+  - Marked gift transactions with `category: 'gift'` and `status: 'Gifted'` in public transaction history.
+  - Added service-layer validation rejecting non-positive or >100,000 gifts (`INVALID_GIFT`).
+  - Updated `BillingAdmin.jsx` with a Gifted column, overview gift metric, and "Give credits to user" selector populated from `/api/admin/users` (works even before a user opens Billing).
+- P0 correctness improvements:
+  - Added canonical `parseScript(source, expectedOutput)` in `backend/src/script-revisions.js` with structured diagnostics, `UNALLOCATED_TITLE_CARD` hard error detection, target runtime checks, and `sourceHash`.
+  - Updated `backend/src/production-snapshot.js` to enforce `hasHardViolations` / `gradeCap` (blocking Grade A when hard violations exist) and skip text-only/overlay assets from missing-image blockers.
+  - Added `dedupeAdjacentReferenceTags()` in `backend/src/video-generation.js` (preserving surrounding whitespace) and client-side dedup in `ProjectCreationTools.jsx`.
+  - Added upfront credit usage disclosure in `RefinePromptModal`, `aria-invalid` inline error handling on media links, and `~` prefix on rounded `cr/s` estimates in `frontend/src/billing.jsx` while keeping exact server quotes authoritative.
+- Verification: `node --test backend/test/*.test.js` passed 82/82; Vite build (`envDir: false`, `build.write: false`) passed (`VITE_BUILD_OK`). Actual generation/payment spend: **$0**.
+
+## Next phase
+
+Implement **P1 Durable Autonomous Production Run** backend & frontend:
+- Schema + migrations (SQLite + PostgreSQL `020_production_runs.sql`): `production_runs`, `run_tasks`, `run_decisions`, `run_events`.
+- Typed server-side tool registry wrapping existing services (including missing canonical asset extraction/upsert/link, base prompt/image gen, director draft/audit/lock, derivatives, storyboard table/audit/group, prompt compile, preflight/quote, and hard-blocked `submit_render` in Prepare mode).
+- Deterministic DAG scheduler, approval policy engine, server-side prep cap enforcement, pause/resume/cancel, restart reconciliation, monotonic event log, and zero-spend deterministic mock provider E2E suite (E01–E20).
+- Autonomous run UI panel integrated into `VideoProduction.jsx` while preserving all manual controls and accepted takes.

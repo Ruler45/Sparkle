@@ -344,7 +344,7 @@ export function formatVideoModelRate(pricingCatalog, modelId, { resolution = nul
 
   const ceiled = decCeilNum(perSec)
   if (!Number.isFinite(ceiled) || ceiled < 0) return ''
-  return `${isFallback ? 'from ' : ''}${formatCredits(ceiled)} cr/s`
+  return `${isFallback ? 'from ' : '~'}${formatCredits(ceiled)} cr/s`
 }
 
 /**
