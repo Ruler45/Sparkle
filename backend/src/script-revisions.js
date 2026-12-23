@@ -117,15 +117,23 @@ export function parseScriptBeats(content = '') {
     if (standaloneTitle && !match) {
       const value = standaloneTitle[1].trim().replace(/^["“]|["”]$/g, '')
       if (value) {
+        const prevLines = lines.slice(0, lineIndex).reverse()
+        let inCurrentBeat = false
+        for (const prev of prevLines) {
+          const t = prev.trim()
+          if (!t) break
+          if (timecodeBeatRegex.test(t)) { inCurrentBeat = true; break }
+        }
         const entry = {
-          beatId: null,
+          beatId: inCurrentBeat && activeBeat ? activeBeat.id : null,
           kind: 'title',
           text: value,
           oneFrame: false,
           line: lineIndex + 1,
-          allocated: false,
+          allocated: Boolean(inCurrentBeat && activeBeat && activeBeat.startMs !== null && activeBeat.endMs !== null && activeBeat.endMs > activeBeat.startMs),
         }
         screenText.push(entry)
+        if (inCurrentBeat && activeBeat) activeBeat.screenText.push(entry)
       }
     }
   })

@@ -11,6 +11,7 @@ import { MarkdownContent } from './MarkdownContent'
 import { Storyboard } from './Storyboard'
 import { StoryboardTable } from './StoryboardTable'
 import { VideoWorkspace } from './VideoWorkspace'
+import { AutonomousRunPanel } from './AutonomousRunPanel'
 
 const quickPrompts = [
   { label: 'Start production', icon: Clapperboard, prompt: 'Help me start production.' },
@@ -405,6 +406,16 @@ export default function VideoProduction() {
                 {project.canEdit && <button className="button button-outline production-action-btn" type="button" onClick={() => { setScriptError(''); setEditingScript(script.data) }}><Pencil size={13} /> Edit script</button>}
               </div>
               <div className="production-script-scroll">
+                <AutonomousRunPanel
+                  user={user}
+                  project={project}
+                  script={script.data}
+                  onArtifactsChanged={() => {
+                    snapshot.reload()
+                    setPlanRevision((n) => n + 1)
+                    setAssetsRevision((n) => n + 1)
+                  }}
+                />
                 <article className="production-script-text" aria-label={`${script.data.name} content`}>
                   <pre>{script.data.content}</pre>
                 </article>

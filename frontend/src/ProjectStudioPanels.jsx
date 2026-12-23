@@ -202,24 +202,70 @@ function ReviewsPanel({ user, project }) {
 
 function QualityModesPanel({ user, project }) {
   const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/quality-modes`)
+  const [applying, setApplying] = useState('')
+  const [error, setError] = useState('')
   if (!res.data) return <Feedback resource={res} loading="Loading quality modes…" />
+  const currentRes = res.data.outputContract.resolution
+
+  async function applyMode(mode) {
+    if (!mode.preferredResolution || !project.canEdit) return
+    setApplying(mode.id)
+    setError('')
+    try {
+      await api(user, `/projects/${encodeURIComponent(project.id)}/output-settings`, {
+        method: 'PATCH',
+        body: {
+          resolution: mode.preferredResolution,
+          aspectRatio: res.data.outputContract.aspectRatio,
+        },
+      })
+      toast.success(`Applied ${mode.label} preset (${mode.preferredResolution}, keeps ${res.data.outputContract.aspectRatio}).`)
+      res.reload()
+    } catch (err) {
+      setError(err.message || 'Could not apply quality mode.')
+    } finally {
+      setApplying('')
+    }
+  }
+
   return (
-    <div className="p2-modes-grid">
-      {res.data.modes.map((mode) => (
-        <article key={mode.id} className="p2-mode-card">
-          <div className="p2-mode-head">
-            <strong>{mode.label}</strong>
-            {mode.effectiveResolution && <span className="po-value-pill">{mode.effectiveResolution}</span>}
-          </div>
-          <p>{mode.description}</p>
-          <ul>
-            {mode.tradeoffs.map((t, i) => <li key={i}>{t}</li>)}
-          </ul>
-          <small className="p2-muted">
-            {mode.useReferenceImages ? 'Uses reference images' : 'Text-first (low cost)'} · Keeps {res.data.outputContract.aspectRatio}
-          </small>
-        </article>
-      ))}
+    <div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="p2-modes-grid">
+        {res.data.modes.map((mode) => {
+          const isCurrent = Boolean(mode.preferredResolution && currentRes === mode.preferredResolution)
+          return (
+            <article key={mode.id} className="p2-mode-card">
+              <div className="p2-mode-head">
+                <strong>{mode.label}</strong>
+                {mode.effectiveResolution && <span className="po-value-pill">{mode.effectiveResolution}</span>}
+              </div>
+              <p>{mode.description}</p>
+              <ul>
+                {mode.tradeoffs.map((t, i) => <li key={i}>{t}</li>)}
+              </ul>
+              <small className="p2-muted">
+                {mode.useReferenceImages ? 'Uses reference images' : 'Text-first (low cost)'} · Keeps {res.data.outputContract.aspectRatio}
+                {mode.preferredResolution && currentRes && currentRes !== mode.preferredResolution && (
+                  <> · Changes {currentRes} → {mode.preferredResolution}</>
+                )}
+              </small>
+              {project.canEdit && mode.preferredResolution && (
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className={`vw-pill-btn${isCurrent ? '' : ' is-accent-tint'}`}
+                    disabled={Boolean(applying) || isCurrent}
+                    onClick={() => void applyMode(mode)}
+                  >
+                    {isCurrent ? 'Current preset' : applying === mode.id ? 'Applying…' : `Apply ${mode.label}`}
+                  </button>
+                </div>
+              )}
+            </article>
+          )
+        })}
+      </div>
     </div>
   )
 }

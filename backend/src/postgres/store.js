@@ -6,6 +6,7 @@ import { createPostgresAssetStore } from './asset-store.js'
 import { createPostgresPlanningStore } from './planning-store.js'
 import { createPostgresVideoStore } from './video-store.js'
 import { createPostgresWorkflowJobsStore } from './workflow-jobs-store.js'
+import { createPostgresProductionRunStore } from './production-run-store.js'
 
 export async function openPostgresStore() {
   const pool = await createPostgresPool()
@@ -23,6 +24,7 @@ export async function openPostgresStore() {
     ...createPostgresPlanningStore(pool),
     ...createPostgresVideoStore(pool),
     ...createPostgresWorkflowJobsStore(pool),
+    ...createPostgresProductionRunStore(pool),
     async listSectionEntries(projectId, section) {
       if (section !== 'video-production') throw new Error('Unsupported project section.')
       return (await pool.query(`SELECT id,title,summary,status,project_id AS "projectId",created_by AS "createdBy",

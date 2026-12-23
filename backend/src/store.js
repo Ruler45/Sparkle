@@ -12,6 +12,7 @@ import { createStoryboardTableStore, storyboardTableSchema } from './storyboard-
 import { createStoryboardStore, storyboardSchema } from './storyboard-store.js'
 import { createVideoWorkspaceStore, videoWorkspaceSchema } from './video-workspace-store.js'
 import { createWorkflowJobsStore, workflowJobsSchema } from './workflow-jobs-store.js'
+import { createProductionRunStore, productionRunsSchema } from './production-run-store.js'
 import { baseVideoModel as defaultVideoModel } from './video-panels.js'
 import { defaultImageModel } from './asset-generation.js'
 import { defaultDirectorsHandbookId, defaultVisualHandbookId } from './handbooks.js'
@@ -317,6 +318,10 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     `)
   })
 
+  migrate(db, 35, () => {
+    db.exec(productionRunsSchema)
+  })
+
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
     p.title, p.description, p.format, p.status, p.type,
@@ -415,6 +420,7 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     ...createCreativePlanStore(db),
     ...createVideoWorkspaceStore(db),
     ...createWorkflowJobsStore(db),
+    ...createProductionRunStore(db),
     ...scripts,
     listScriptRevisions(projectId, scriptId) {
       return db.prepare(`

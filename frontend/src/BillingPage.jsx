@@ -317,11 +317,12 @@ export function BillingPage() {
           <article className="billing-stat-card">
             <span className="billing-stat-label">Lifetime gifts</span>
             <strong className="billing-stat-value">{wallet ? formatCredits(wallet.lifetimeGiftCredits ?? 0) : '—'}</strong>
+            <span className="billing-stat-sub">Admin-gifted credits (separate from purchases)</span>
           </article>
           <article className="billing-stat-card">
             <span className="billing-stat-label">Lifetime consumed</span>
             <strong className="billing-stat-value">{wallet ? formatCredits(wallet.lifetimeConsumedCredits) : '—'}</strong>
-            <span className="billing-stat-sub">Total completed generations</span>
+            <span className="billing-stat-sub">Total completed generations &amp; agent usage</span>
           </article>
         </div>
 

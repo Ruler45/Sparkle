@@ -26,6 +26,8 @@ import { canAccessProjectType, canEditProject, isIndependentOnlyUser, workspaceR
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
+import { registerProductionRunRoutes } from './production-run-routes.js'
+import { registerStudioExtensionRoutes } from './studio-extensions.js'
 import { baseVideoModel, videoModels } from './video-panels.js'
 import { BillingError, registerAdminBillingRoutes, registerBillingWebhookRoute, registerUserBillingRoutes, runWithBillingContext, updateBillingContext } from './billing/index.js'
 import {
@@ -1751,6 +1753,28 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   app.locals.videoWorker = registerVideoWorkspace(app, {
     store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo, billing,
   })
+
+  if (typeof store.recoverInterruptedProductionRuns === 'function') {
+    Promise.resolve(store.recoverInterruptedProductionRuns()).catch((err) => {
+      console.error('Could not recover interrupted production runs:', err)
+    })
+  }
+  app.locals.productionRunEngine = registerProductionRunRoutes(app, {
+    store,
+    requireEditor,
+    json,
+    HttpError,
+    billing,
+    readActivePlan,
+    extractAssets,
+    generateAssetPrompt,
+    generateAssetImage,
+    creativePlanner,
+    derivativeAnalyzer,
+    storyboardPlanner,
+    videoPromptPlanner,
+  })
+  registerStudioExtensionRoutes(app, { store, billing, json, HttpError })
 
   app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/jobs/active', (req, res) => {
     const job = activeProductionJobs.get(req.params.scriptId)
