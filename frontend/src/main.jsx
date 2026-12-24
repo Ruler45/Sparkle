@@ -12,6 +12,7 @@ import { AssetExtractionMonitor } from './AssetExtractionMonitor'
 import Landing from './Landing'
 import { ProjectDetails, ProjectOverview, Projects, Team, Workspace } from './Workspace'
 import { HandbooksAdmin } from './HandbooksAdmin'
+import { MicrodramaResearch } from './MicrodramaResearch.jsx'
 import { BillingPage } from './BillingPage'
 import { BillingAdmin } from './BillingAdmin'
 import { ProjectSection, projectPages } from './ProjectSections'
@@ -45,6 +46,7 @@ createRoot(document.getElementById('root')).render(
                 <Route key={page.path} path={page.path} element={<ProductionProjectPage><Component key={page.path} page={page} /></ProductionProjectPage>} />
               ))}
             </Route>
+            <Route path="research" element={<MicrodramaResearch />} />
             <Route path="billing" element={<BillingPage />} />
             <Route path="admin/billing" element={<BillingAdmin />} />
             <Route path="team" element={<Team />} />

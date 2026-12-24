@@ -123,12 +123,13 @@ export function Workspace() {
     const allowedTopLevel = (
       location.pathname === '/app/independent-videos'
       || location.pathname === '/app/billing'
+      || (profile.data?.microdramaResearchEnabled && location.pathname === '/app/research')
       || location.pathname === '/app/project/independent-videos'
     )
     if (!allowedTopLevel && !projectView) {
       navigate('/app/independent-videos', { replace: true })
     }
-  }, [independentOnly, location.pathname, projectView, navigate])
+  }, [independentOnly, location.pathname, projectView, navigate, profile.data?.microdramaResearchEnabled])
 
   if (ready && !user) return <Navigate to="/" replace />
   return (
@@ -140,12 +141,14 @@ export function Workspace() {
           <MobileNavigation label="Workspace page" options={[
             ...(!independentOnly ? [{ label: 'Projects', to: '/app' }] : []),
             { label: 'Independent videos', to: '/app/independent-videos' },
+            ...(profile.data?.microdramaResearchEnabled ? [{ label: 'Research', to: '/app/research' }] : []),
             { label: 'Billing & credits', to: '/app/billing' },
             ...(profile.data?.role === 'admin' ? [{ label: 'Billing admin', to: '/app/admin/billing' }, { label: 'Team', to: '/app/team' }, { label: 'Handbooks', to: '/app/handbooks' }] : []),
           ]} />
           <div className="sidebar-nav-group">
             {!independentOnly && <NavLink to="/app" end><LayoutGrid size={15} /><span>Projects</span></NavLink>}
             <NavLink to="/app/independent-videos"><Film size={15} /><span>Independent videos</span></NavLink>
+            {profile.data?.microdramaResearchEnabled && <NavLink to="/app/research"><Search size={15}/><span>Research</span></NavLink>}
             <NavLink to="/app/billing"><CreditCard size={15} /><span>Billing & credits</span></NavLink>
           </div>
           {profile.data?.role === 'admin' && (

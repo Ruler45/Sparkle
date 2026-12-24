@@ -1,0 +1,7 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {validateDossier,storageScope,episodeText,safeResearchUrl,dossierKey} from './microdramaResearch.mjs'
+const input={show:{title:'Fictional test',platform:'Demo'},coverage:{expected:3,available:[1,2,3]},series_bible:{synopsis:'A fictional story',core_characters:[{name:'Mira'}]},episodes:[{number:2,kind:'reconstructed_screenplay',data:{scenes:[{start_seconds:0,end_seconds:2,heading:'INT. ROOM',dialogue:[{speaker:'Mira',text:'Hello'}]}]}},{number:1,kind:'original_screenplay',data:{script_text:'Original text'}}]}
+test('recompute episode coverage and show actual scripts',()=>{const d=validateDossier(input);assert.deepEqual(d.coverage,{available:[1,2],expected:3,missing:[3]});assert.equal(episodeText(d.episodes[0]),'Original text');assert.match(episodeText(d.episodes[1]),/Mira: Hello/);assert.equal(dossierKey(d),'Demo:fictional test')})
+test('malformed dossiers fail without silent overwrite',()=>{assert.throws(()=>validateDossier({...input,episodes:[input.episodes[0],input.episodes[0]]}));assert.throws(()=>validateDossier({...input,coverage:{expected:1}}));assert.throws(()=>validateDossier({...input,series_bible:{}}))})
+test('account scopes and rendered link protocols are restricted',()=>{assert.notEqual(storageScope('a'),storageScope('b'));assert.throws(()=>storageScope(null));assert.equal(safeResearchUrl('javascript:alert(1)'),null);assert.equal(safeResearchUrl('https://example.com/'),'https://example.com/')})

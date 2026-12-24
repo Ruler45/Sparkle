@@ -29,6 +29,7 @@ import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
 import { registerProductionRunRoutes } from './production-run-routes.js'
 import { registerStudioExtensionRoutes } from './studio-extensions.js'
+import { registerMicrodramaResearch, makeResearchSearch } from './microdrama-research.js'
 import { baseVideoModel, videoModels } from './video-panels.js'
 import { BillingError, registerAdminBillingRoutes, registerBillingWebhookRoute, registerUserBillingRoutes, runWithBillingContext, updateBillingContext } from './billing/index.js'
 import {
@@ -208,7 +209,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined, researchEnabled = process.env.MICRODRAMA_RESEARCH_ENABLED === '1', researchSearch = undefined }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -365,7 +366,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       pricePaise: Number(req.activePlan.pricePaise),
     } : null,
     independentOnly: req.independentOnly,
+    microdramaResearchEnabled: researchEnabled,
   }))
+  registerMicrodramaResearch(app, { enabled: researchEnabled, search: researchSearch === undefined ? (researchEnabled && process.env.MICRODRAMA_ONLINE_SEARCH === '1' ? makeResearchSearch() : null) : researchSearch, json, HttpError })
   app.get('/api/handbooks', async (_req, res) => res.json(await handbookCatalog()))
   app.get('/api/image-options', (_req, res) => res.json({ ...imageGenerationOptions, defaultModel: defaultImageModel.id }))
   app.get('/api/video-options', (_req, res) => res.json({ models: videoModels, defaultModel: baseVideoModel.id }))
