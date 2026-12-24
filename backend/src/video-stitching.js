@@ -1,5 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { execFile as execFileCallback } from 'node:child_process'
+import { once } from 'node:events'
 import { createWriteStream } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
@@ -131,10 +132,7 @@ export async function downloadMediaToFile(rawUrl, destPath, {
           throw new VideoStitchError(413, `${label} exceeds the maximum allowed video download size.`)
         }
         if (!writer.write(chunk)) {
-          await new Promise((resolve, reject) => {
-            writer.once('drain', resolve)
-            writer.once('error', reject)
-          })
+          await once(writer, 'drain')
         }
       }
       await new Promise((resolve, reject) => {
