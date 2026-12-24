@@ -578,7 +578,7 @@ function AssetPicker({ assets, used, busy, error, onChoose, onClose }) {
   )
 }
 
-export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStoryboard }) {
+export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnly = false, onOpenStoryboard, onEditPanel }) {
   const [params, setParams] = useSearchParams()
   const projectRoute = `/projects/${encodeURIComponent(project.id)}`
   const route = scriptId ? `${projectRoute}/production-agent/scripts/${encodeURIComponent(scriptId)}/video-workspace` : null
@@ -831,6 +831,25 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         <p>The Video Workspace will group its shots using the project’s {data.model.name} model.</p>
         <button type="button" className="button button-outline" onClick={onOpenStoryboard}>Open Storyboard</button>
       </div>
+    )
+  }
+
+  if (editingOnly) {
+    return (
+      <section className="video-workspace" aria-label="Editing">
+        <FinishingTimeline
+          user={user}
+          project={project}
+          scriptId={scriptId}
+          panels={data.panels}
+          takesFor={takesFor}
+          assets={data.assets ?? []}
+          aspectRatio={data.aspectRatio || project.videoAspectRatio || '16:9'}
+          canEdit={canEdit}
+          onSelectPanel={(target) => (onEditPanel ? onEditPanel(target.id) : choosePanel(target.id))}
+          onRefreshStale={(chosen) => generateBatch(chosen, true)}
+        />
+      </section>
     )
   }
 
@@ -1307,19 +1326,6 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, onOpenStor
         onBatchTakes={() => generateBatch(batchPanels, false)}
         onDownload={download}
         onPlaySequence={setPlaylist}
-      />
-
-      <FinishingTimeline
-        user={user}
-        project={project}
-        scriptId={scriptId}
-        panels={data.panels}
-        takesFor={takesFor}
-        assets={data.assets ?? []}
-        aspectRatio={data.aspectRatio || project.videoAspectRatio || '16:9'}
-        canEdit={canEdit}
-        onSelectPanel={(target) => choosePanel(target.id)}
-        onRefreshStale={(chosen) => generateBatch(chosen, true)}
       />
 
       {fullscreenTake && (
