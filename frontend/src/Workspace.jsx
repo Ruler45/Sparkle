@@ -80,6 +80,18 @@ class WorkspaceErrorBoundary extends Component {
   }
 }
 
+// Compact navigation for narrow workspaces avoids clipping a horizontal desktop rail.
+function MobileNavigation({ label, options }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const current = options.find(option => option.to.split('?')[0] === location.pathname)
+  return <label className="mobile-workspace-nav"><span>{label}</span>
+    <select aria-label={label} value={current?.to || ''} onChange={event => { if (event.target.value) navigate(event.target.value) }}>
+      {!current && <option value="" disabled>Select a page</option>}
+      {options.map(option => <option key={option.to} value={option.to}>{option.label}</option>)}
+    </select>
+  </label>
+}
 export function Workspace() {
   const { user, ready, logout } = useAuth()
   const profile = useResource(user, '/me')
@@ -124,7 +136,13 @@ export function Workspace() {
     <div className="workspace">
       {!projectView && (
         <nav className="workspace-sidebar" aria-label="Workspace">
-          <div className="sidebar-brand-row"><Brand to={homeRoute} /></div>
+                    <div className="sidebar-brand-row"><Brand to={homeRoute} /></div>
+          <MobileNavigation label="Workspace page" options={[
+            ...(!independentOnly ? [{ label: 'Projects', to: '/app' }] : []),
+            { label: 'Independent videos', to: '/app/independent-videos' },
+            { label: 'Billing & credits', to: '/app/billing' },
+            ...(profile.data?.role === 'admin' ? [{ label: 'Billing admin', to: '/app/admin/billing' }, { label: 'Team', to: '/app/team' }, { label: 'Handbooks', to: '/app/handbooks' }] : []),
+          ]} />
           <div className="sidebar-nav-group">
             {!independentOnly && <NavLink to="/app" end><LayoutGrid size={15} /><span>Projects</span></NavLink>}
             <NavLink to="/app/independent-videos"><Film size={15} /><span>Independent videos</span></NavLink>
@@ -199,7 +217,7 @@ function ProjectForm({ initialType = 'video-production', lockType = false, simpl
   if (simplified) {
     return (
       <form className="project-form" onSubmit={submit}>
-        <label>Project name<input name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" data-initial-focus /></label>
+        <label>Project name<input data-initial-focus name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" /></label>
         <label>Description <span className="optional">(optional)</span><textarea name="description" maxLength={1000} rows={4} defaultValue={project?.description} placeholder="What is this video project about?" /></label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="form-actions">
@@ -211,7 +229,7 @@ function ProjectForm({ initialType = 'video-production', lockType = false, simpl
   }
   return (
     <form className="project-form" onSubmit={submit}>
-      <label>Project name<input name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" /></label>
+      <label>Project name<input data-initial-focus name="title" required maxLength={120} defaultValue={project?.title} placeholder="Enter a project name" /></label>
       <div className="field-pair">
         <label>Format<select name="format" defaultValue={project?.format || formats[0]}>{formats.map((format) => <option key={format}>{format}</option>)}</select></label>
         {project
@@ -462,7 +480,7 @@ export function Projects({ independent = false }) {
                     disabled={Boolean(templateBusy)}
                     onClick={() => void startFromTemplate(tpl)}
                   >
-                    {templateBusy === tpl.id ? 'Creating…' : `Use template (~${tpl.estimatedPrepCredits} cr est.)`}
+                    {templateBusy === tpl.id ? 'Creating…' : `Use template · prep est. ~${tpl.estimatedPrepCredits} cr`}
                   </button>
                 </article>
               ))}
@@ -623,6 +641,15 @@ function ProjectView({ projectId }) {
             <NavLink to="/app/handbooks" title="Handbooks"><BookOpen size={15} aria-hidden="true" /><span className="project-sidebar-label">Handbooks</span></NavLink>
           </div>
         )}
+        <MobileNavigation label="Project page" options={[
+          { label: backLabel, to: backRoute },
+          { label: 'Overview', to: projectPath + projectQuery },
+          ...(project.type === 'independent' ? [{ label: 'Generations', to: projectPath + '/independent-videos' + projectQuery }] : []),
+          ...(!independentOnly && project.type === 'complete' ? [{ label: 'Script assistant', to: projectPath + '/script-assistant' + projectQuery }] : []),
+          ...(!independentOnly && project.type !== 'independent' ? projectPages.map(({ path, title }) => ({ label: title, to: projectPath + '/' + path + projectQuery })) : []),
+          { label: 'Billing & credits', to: '/app/billing' },
+          ...(profile.role === 'admin' ? [{ label: 'Billing admin', to: '/app/admin/billing' }, { label: 'Team', to: '/app/team' }, { label: 'Handbooks', to: '/app/handbooks' }] : []),
+        ]} />
         <div className="sidebar-credit-slot"><CreditBadge compact={!sidebarExpanded} /></div>
         <SidebarAccount user={user} profile={profile} leave={leave} />
       </nav>

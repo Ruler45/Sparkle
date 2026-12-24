@@ -338,6 +338,10 @@ export default function VideoProduction() {
           <button type="button" className={stage === 'storyboard' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'storyboard' ? 'page' : undefined} onClick={() => setStage('storyboard')}><span className="production-stage-step">5</span> <PanelsTopLeft size={14} aria-hidden="true" /> Storyboard</button>
           <button type="button" className={stage === 'video-workspace' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'video-workspace' ? 'page' : undefined} onClick={() => setStage('video-workspace')}><span className="production-stage-step">6</span> <Film size={14} aria-hidden="true" /> Video</button>
         </nav>
+        <label className="mobile-stage-picker"><span>Stage</span><select aria-label="Production stage" value={stage === 'automation' ? '' : stage} onChange={event => setStage(event.target.value)}>
+          {stage === 'automation' && <option value="" disabled>Automation</option>}
+          {[['script','1 · Script'],['assets','2 · Assets'],['director',"3 · Director’s Manual"],['storyboard-table','4 · Storyboard Table'],['storyboard','5 · Storyboard'],['video-workspace','6 · Video']].map(([id,label]) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
         <button type="button" className={'production-automation-trigger' + (stage === 'automation' ? ' is-active' : '')}
           aria-current={stage === 'automation' ? 'page' : undefined} aria-label="Open production automation"
           onClick={openAutomation} title="Manage autonomous preparation">

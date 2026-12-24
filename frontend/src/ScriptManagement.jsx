@@ -5,16 +5,16 @@ import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { ExtractAssets } from './ExtractAssets'
 import { Modal } from './Modal'
-import { Feedback, useResource } from './Resource'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { ScriptAssets } from './ScriptAssets'
 import { assetExtractionCompleteEvent, assetExtractionFailedEvent, trackAssetExtractionJobs } from './AssetExtractionMonitor'
 
 export function ScriptManagement() {
   const { project, user } = useOutletContext()
   const route = `/projects/${encodeURIComponent(project.id)}/sections/script-management`
-  const [searchText, setSearchText] = useState('')
-  const [query, setQuery] = useState('')
-  const [viewedId, setViewedId] = useState(null)
+  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':ScriptManagement:searchText', '')
+  const [query, setQuery] = useSessionDraft(user, project.id + ':ScriptManagement:query', '')
+  const [viewedId, setViewedId] = useSessionDraft(user, project.id + ':ScriptManagement:viewedId', null)
   const [selecting, setSelecting] = useState(false)
   const [checkedIds, setCheckedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)

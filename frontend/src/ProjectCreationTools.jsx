@@ -751,7 +751,8 @@ function IndependentVideoStudio() {
       attach={attachLibraryItems} close={closeLibrary} upload={openUploadFromLibrary}
       onUpdateMeta={project.canEdit ? updateAssetMeta : undefined} />
     <div className="independent-split" ref={splitRef} style={{ '--studio-panel-width': panelWidth + 'px' }}>
-    {project.canEdit && <form className="independent-composer" onSubmit={generate} onScroll={() => setAssetPreview(null)}>
+    {project.canEdit && <form className="independent-composer" onSubmit={generate}>
+      <div className="independent-composer-scroll" onScroll={() => setAssetPreview(null)}>
       <div className="independent-composer-main">
         <div className="independent-mode" role="group" aria-label="Generation type">
           <button type="button" aria-pressed={mode === 'video'} onClick={() => setMode('video')}><Film size={16} /> Video</button>
@@ -877,9 +878,9 @@ function IndependentVideoStudio() {
         </div>
         {exceedsLimits && <p className="form-error" role="alert">Remove the media references or choose a model that supports them.</p>}
         {mode === 'video' && !data.canGenerate && <p className="independent-note">Configure ArgoLink to generate videos.</p>}
-        <p className="refine-description-hint" role="note">
+        {data.canRefinePrompt !== false && <p className="refine-description-hint" role="note">
         <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
-      </p>
+      </p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       </div>
       <div className="independent-composer-footer">
@@ -912,6 +913,8 @@ function IndependentVideoStudio() {
         </div> : <div className="creation-controls">
           <label style={{ gridColumn: '1 / -1' }}>Model<select value={imageModelId} disabled={Boolean(uploading) || busy} onChange={(event) => setImageModelId(event.target.value)}><ImageModelOptions models={imageModels} /></select></label>
         </div>}
+      </div></div>
+      <div className="independent-actionbar">
         {quote && insufficientCredits && (
           <InsufficientCreditsNotice
             requiredCredits={quote.requiredCredits}
@@ -1136,9 +1139,9 @@ function RefinePromptModal({
           </small>
         </span>
       </label>
-      <p className="refine-description-hint" role="note">
+      {data.canRefinePrompt !== false && <p className="refine-description-hint" role="note">
         <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
-      </p>
+      </p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <button type="button" className="button button-outline" disabled={refining} onClick={close}>Cancel</button>

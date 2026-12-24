@@ -5,7 +5,7 @@ import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useCreditEstimate } from './billing'
 import { Modal } from './Modal'
-import { Feedback, useResource } from './Resource'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
 import { defaultImageOptions, ImageGenerationOptions } from './ImageGenerationOptions'
 
@@ -30,9 +30,9 @@ export default function AssetVariants() {
   const route = `/projects/${encodeURIComponent(project.id)}/sections/asset-variants`
   const assetsRoute = `/projects/${encodeURIComponent(project.id)}/sections/asset-center`
   const resource = useResource(user, route)
-  const [type, setType] = useState('')
-  const [searchText, setSearchText] = useState('')
-  const [query, setQuery] = useState('')
+  const [type, setType] = useSessionDraft(user, project.id + ':AssetVariants:type', '')
+  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':AssetVariants:searchText', '')
+  const [query, setQuery] = useSessionDraft(user, project.id + ':AssetVariants:query', '')
   const [expanded, setExpanded] = useState(() => new Set())
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)

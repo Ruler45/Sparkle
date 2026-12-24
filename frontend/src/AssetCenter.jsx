@@ -5,7 +5,7 @@ import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useCreditEstimate } from './billing'
 import { Modal } from './Modal'
-import { Feedback, useResource } from './Resource'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { assetGenerationCompleteEvent, assetGenerationJobsUpdatedEvent, getGeneratingAssetIds, trackAssetGenerationJobs } from './AssetExtractionMonitor'
 import { defaultImageOptions, ImageGenerationOptions } from './ImageGenerationOptions'
 
@@ -51,10 +51,10 @@ export default function AssetCenter() {
   const { project, user } = useOutletContext()
   const route = `/projects/${encodeURIComponent(project.id)}/sections/asset-center`
   const assets = useResource(user, route)
-  const [searchText, setSearchText] = useState('')
-  const [query, setQuery] = useState('')
-  const [type, setType] = useState('')
-  const [status, setStatus] = useState('')
+  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':AssetCenter:searchText', '')
+  const [query, setQuery] = useSessionDraft(user, project.id + ':AssetCenter:query', '')
+  const [type, setType] = useSessionDraft(user, project.id + ':AssetCenter:type', '')
+  const [status, setStatus] = useSessionDraft(user, project.id + ':AssetCenter:status', '')
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -77,7 +77,7 @@ export default function AssetCenter() {
     (!type || asset.type === type) &&
     (!status || (status === 'need-prompt' && !asset.prompt && !asset.imageUrl) ||
       (status === 'need-image' && Boolean(asset.prompt) && !asset.imageUrl)) &&
-    (!query || [asset.name, asset.description, asset.prompt].some((value) => value.toLowerCase().includes(query)))
+    (!query || [asset.name, asset.description, asset.prompt].some((value) => (value ?? '').toLowerCase().includes(query)))
   ))
   const selected = results.filter((asset) => selectedIds.has(asset.id))
   const promptEligible = selected
