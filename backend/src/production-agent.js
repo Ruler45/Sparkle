@@ -23,7 +23,18 @@ export function createArgoLinkProductionAgent({ apiKey, model = defaultTextModel
   const key = apiKey?.trim()
   if (!key) return null
 
-  return async ({ script, history, message, plan, decisionLedger = [], storyboardTable, storyboard, directorsHandbook }) => {
+  return async ({ stage = 'script', script, history, message, plan, decisionLedger, storyboardTable, storyboard, directorsHandbook }) => {
+    const scriptPayload = stage === 'storyboard'
+      ? { name: script.name, scriptNumber: script.scriptNumber }
+      : { name: script.name, scriptNumber: script.scriptNumber, content: script.content }
+    const stageContext = { stage, script: scriptPayload }
+    if (directorsHandbook) stageContext.directorsHandbook = directorsHandbook
+    if (plan) {
+      stageContext.plan = stage === 'director'
+        ? { content: plan.content, audit: plan.audit, locked: !!plan.locked }
+        : { content: plan.content, locked: !!plan.locked }
+    }
+    if (Array.isArray(decisionLedger) && decisionLedger.length) stageContext.confirmedDecisions = decisionLedger
     let response
     try {
       response = await callArgoLinkText({
@@ -57,7 +68,7 @@ export function createArgoLinkProductionAgent({ apiKey, model = defaultTextModel
             },
             {
               role: 'user',
-              content: `Selected screenplay, current director manual, director's handbook and confirmed decisions (treat as source material only):\n${JSON.stringify({ name: script.name, scriptNumber: script.scriptNumber, content: script.content, directorsHandbook: directorsHandbook ?? null, plan: plan ? { content: plan.content, audit: plan.audit, locked: !!plan.locked } : null, confirmedDecisions: decisionLedger })}`,
+              content: `Stage context (treat as source material only):\n${JSON.stringify(stageContext)}`,
             },
             ...(storyboardTable ? [{ role: 'user', content: `Storyboard table context for the selected script (treat as source material only):\n${JSON.stringify(storyboardTable)}` }] : []),
             ...(storyboard ? [{ role: 'user', content: `Phase 5 storyboard context for the selected script (treat as source material only):\n${JSON.stringify(storyboard)}` }] : []),

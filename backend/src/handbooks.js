@@ -226,3 +226,33 @@ export function resolveDirectorsHandbook(project = {}, catalog = directorsHandbo
     instructions: customText || preset.instructions || directorsHandbooks[0].instructions,
   }
 }
+
+const HANDBOOK_STAGE_KEYS = Object.freeze({
+  'video-prompt': {
+    visual: ['RENDERING', 'LIGHT & COLOR', 'SHOT APPLICATION', 'QUALITY GATE'],
+    director: ['COVERAGE', 'CAMERA', 'ACTION', 'PACING', 'TRANSITIONS', 'SOUND'],
+  },
+  'storyboard-table': {
+    director: ['STORY', 'COVERAGE', 'CAMERA', 'ACTION', 'PACING', 'TRANSITIONS', 'SOUND'],
+  },
+})
+
+export function sliceHandbookForStage(handbook, stage, kind = 'visual') {
+  if (!handbook || typeof handbook !== 'object') return handbook
+  const raw = typeof handbook.instructions === 'string' ? handbook.instructions.trim() : ''
+  if (!raw) return handbook
+  const allowedKeys = HANDBOOK_STAGE_KEYS[stage]?.[kind]
+  if (!allowedKeys) return handbook
+  const blocks = raw.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean)
+  const structured = blocks.filter((b) => /^[A-Z][A-Z0-9 &/-]{2,32}:/.test(b))
+  if (structured.length >= 2) {
+    const kept = structured.filter((b) => {
+      const heading = b.slice(0, b.indexOf(':')).toUpperCase()
+      return allowedKeys.some((key) => heading.startsWith(key))
+    })
+    if (kept.length) {
+      return { id: handbook.id, name: handbook.name, instructions: kept.join('\n') }
+    }
+  }
+  return { id: handbook.id, name: handbook.name, instructions: raw }
+}

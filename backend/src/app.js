@@ -38,6 +38,7 @@ import {
   mergeHandbooks,
   resolveDirectorsHandbook,
   resolveVisualHandbook,
+  sliceHandbookForStage,
 } from './handbooks.js'
 
 const roles = new Set(['user', ...workspaceRoles])
@@ -1372,22 +1373,28 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
 
   async function interpretProductionChat({ project, script, stage, storyboardActive, message }) {
     const history = await store.listProductionAgentMessages(project.id, script.id)
-    const existingPlan = await store.getCreativePlan(project.id, script.id)
-    const decisionLedger = await store.listCreativeDecisions(project.id, script.id)
+    const needsPlan = stage === 'director' || stage === 'storyboard-table'
+    const existingPlan = needsPlan ? await store.getCreativePlan(project.id, script.id) : null
+    const decisionLedger = stage === 'director' ? await store.listCreativeDecisions(project.id, script.id) : []
     // Older plans may have decisions only in chat. Preserve their recent history until migrated.
-    const hasCompleteLedger = !!existingPlan && decisionLedger.length === existingPlan.revision - 1
-    const contextHistory = hasCompleteLedger ? history.filter(({ role, content }) => role !== 'assistant' || !content.includes('Grade:')).slice(-6) : history.slice(-20)
-    const currentStoryboard = storyboardActive ? await store.getStoryboardTable(project.id, script.id) : null
+    const hasCompleteLedger = !needsPlan || (!!existingPlan && decisionLedger.length === existingPlan.revision - 1)
+    const contextHistory = hasCompleteLedger
+      ? history.filter(({ role, content }) => role !== 'assistant' || !content.includes('Grade:')).slice(-6)
+      : history.slice(-12)
+    const currentStoryboard = stage === 'storyboard-table' ? await store.getStoryboardTable(project.id, script.id) : null
     const storyboardAssets = currentStoryboard ? await listStoryboardAssets(project.id, script.id) : []
     const storyboard = stage === 'storyboard' ? await store.getStoryboard(project.id, script.id) : null
+    const needsHandbook = stage === 'director' || stage === 'storyboard-table'
+    const rawDirectorHandbook = needsHandbook ? resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks) : undefined
     const agentResult = await productionAgent({
+      stage,
       script,
-      plan: existingPlan,
-      decisionLedger,
-      directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks),
+      plan: stage === 'director' ? existingPlan : existingPlan ? { content: existingPlan.content, locked: existingPlan.locked } : undefined,
+      decisionLedger: stage === 'director' ? decisionLedger : undefined,
+      directorsHandbook: rawDirectorHandbook ? sliceHandbookForStage(rawDirectorHandbook, stage, 'director') : undefined,
       history: contextHistory.map(({ role, content }) => ({ role, content })),
       message,
-      storyboardTable: storyboardActive ? {
+      storyboardTable: stage === 'storyboard-table' ? {
         active: true,
         revision: currentStoryboard?.revision,
         shots: currentStoryboard?.shots.map((row, index) => ({ shot: index + 1, ...row })),

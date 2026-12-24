@@ -439,7 +439,11 @@ export function createProductionRunEngine({
 
       for (let idx = 0; idx < panels.length; idx += 1) {
         const panel = panels[idx]
-        const refAssets = readyAssets.slice(0, outputContract.model.maxImages ?? readyAssets.length)
+        const panelAssetIds = new Set((panel.shots || [panel]).flatMap((s) => s.assetIds ?? []))
+        const matchedAssets = panelAssetIds.size
+          ? readyAssets.filter((a) => panelAssetIds.has(a.id) || (a.baseAssetId && panelAssetIds.has(a.baseAssetId)))
+          : readyAssets
+        const refAssets = (matchedAssets.length ? matchedAssets : readyAssets).slice(0, outputContract.model.maxImages ?? readyAssets.length)
         const renderSeconds = Math.max(
           outputContract.model.minSeconds ?? 1,
           Math.min(outputContract.model.maxSeconds ?? 15, Math.round(panel.renderSeconds ?? panel.duration ?? 5)),
@@ -461,7 +465,7 @@ export function createProductionRunEngine({
               directorsHandbook: memo.handbooks.director,
               directorManual: manual?.content,
               storyName: script.name,
-              storyExcerpt: script.content.slice(0, 1500),
+              storyExcerpt: script.content.slice(0, 300),
               shots: (panel.shots || [panel]).map((s, sIdx) => ({
                 shotNumber: s.shotNumber ?? sIdx + 1,
                 duration: s.duration ?? renderSeconds,

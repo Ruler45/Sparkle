@@ -3,6 +3,7 @@ import { canAccessProjectType, canEditProject, workspaceRoles } from './project-
 import { verifyMediaConformance } from './output-contract.js'
 import { callArgoLinkText, completionEndpoint, defaultTextModel } from './argolink-client.js'
 import { BillingError } from './billing/errors.js'
+import { sliceHandbookForStage } from './handbooks.js'
 import { isCloudinaryVideoUrl } from './cloudinary-video.js'
 import { ProductionAgentError, providerError } from './production-agent.js'
 import { maxVideoPrompt } from './video-panels.js'
@@ -575,12 +576,29 @@ export function createVideoPromptPlanner({ apiKey, model = videoPromptModel, fet
   if (!key) return null
   async function request(input, editing, correction) {
     const modelPromptingGuide = modelPromptingGuides[input.modelId] ?? modelPromptingGuides[input.model] ?? ''
+    const compactInput = {
+      ...input,
+      storyExcerpt: typeof input.storyExcerpt === 'string' ? input.storyExcerpt.slice(0, 300) : undefined,
+      visualHandbook: sliceHandbookForStage(input.visualHandbook, 'video-prompt', 'visual'),
+      directorsHandbook: sliceHandbookForStage(input.directorsHandbook, 'video-prompt', 'director'),
+      directorManual: editing
+        ? (typeof input.directorManual === 'string' ? input.directorManual.slice(0, 600) : undefined)
+        : (typeof input.directorManual === 'string' ? input.directorManual.slice(0, 1600) : undefined),
+      references: Array.isArray(input.references)
+        ? input.references.map((ref) => ({
+            ...ref,
+            description: typeof ref.description === 'string' ? ref.description.slice(0, 200) : ref.description,
+          }))
+        : undefined,
+      modelPromptingGuide,
+      correction,
+    }
     let response
     try {
       response = await callArgoLinkText({
         apiKey: key,
         model,
-        maxTokens: 8000,
+        maxTokens: editing ? 2500 : 4500,
         reasoningEffort: 'low',
         signal: AbortSignal.timeout(180_000),
         fetchImpl,
@@ -588,7 +606,7 @@ export function createVideoPromptPlanner({ apiKey, model = videoPromptModel, fet
         baseUrl,
         messages: [
           { role: 'system', content: editing ? videoPromptEditInstructions : videoPromptInstructions },
-          { role: 'user', content: JSON.stringify({ ...input, modelPromptingGuide, correction }) },
+          { role: 'user', content: JSON.stringify(compactInput) },
         ],
       })
     } catch (error) {
