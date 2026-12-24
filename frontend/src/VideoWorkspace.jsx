@@ -607,6 +607,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   })
   const [activeTakeIndex, setActiveTakeIndex] = useState(0)
   const [dismissedRefNotice, setDismissedRefNotice] = useState(() => new Set())
+  const [showAllValidationIssues, setShowAllValidationIssues] = useState(false)
 
   useEffect(() => {
     try { localStorage.setItem('kronicle.video.timelineCollapsed', String(timelineCollapsed)) } catch { /* Optional */ }
@@ -1205,12 +1206,38 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     Project output settings need review ({data.aspectRatio}). Open Overview → Review output settings to confirm before rendering.
                   </p>
                 )}
-                {panel.validation?.issues?.map((issue, idx) => (
-                  <p key={`${issue.code}-${idx}`} className="vw-notice is-warn" role="status">
-                    <AlertTriangle size={13} aria-hidden="true" />
-                    <span>{issue.message}</span>
-                  </p>
-                ))}
+                {panel.validation?.issues?.length > 0 && (
+                  <div className="vw-notice is-warn" role="status" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <AlertTriangle size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: showAllValidationIssues ? 'normal' : 'nowrap' }}>
+                          {panel.validation.issues.length === 1
+                            ? panel.validation.issues[0].message
+                            : `${panel.validation.issues.length} prompt checks: ${panel.validation.issues[0].message}`}
+                        </span>
+                      </span>
+                      {panel.validation.issues.length > 1 && (
+                        <button
+                          type="button"
+                          className="vw-pill-btn"
+                          style={{ flexShrink: 0, padding: '2px 8px', fontSize: 11 }}
+                          aria-expanded={showAllValidationIssues}
+                          onClick={() => setShowAllValidationIssues((v) => !v)}
+                        >
+                          {showAllValidationIssues ? 'Hide' : `Show all (${panel.validation.issues.length})`}
+                        </button>
+                      )}
+                    </div>
+                    {showAllValidationIssues && panel.validation.issues.length > 1 && (
+                      <ul style={{ margin: '2px 0 0 18px', padding: 0, fontSize: 12 }}>
+                        {panel.validation.issues.map((issue, idx) => (
+                          <li key={`${issue.code}-${idx}`}>{issue.message}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 {canEdit && !data.canGenerateTake && <p className="vw-notice">Configure ArgoLink on the backend to generate takes.</p>}
                 {canEdit && takeQuote && insufficientTakeCredits && (
                   <InsufficientCreditsNotice

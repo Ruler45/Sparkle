@@ -215,6 +215,25 @@ test('SPK-104: integer-ms timeline validation and model-aware group compilation'
   })
   assert.equal(missingDialogue.valid, false)
   assert.ok(missingDialogue.issues.some((i) => i.code === 'PROMPT_MISSING_DIALOGUE'))
+
+  const bracedAndMultiSpeaker = validateCompiledGroup({
+    panel: {
+      id: 'p-multi',
+      number: 1,
+      duration: 12,
+      shots: [
+        { shotNumber: 1, duration: 6, lines: 'KAI (V.O.): In our world, everyone awakens a magic system at eighteen.' },
+        { shotNumber: 2, duration: 6, lines: "RHEA: Nervous? KAI: I’m saving my panic for when I get an E." },
+      ],
+    },
+    model: happywan,
+    references: [],
+    prompt: "KAI (V.O., English, low and measured): {In our world, everyone awakens a magic system at eighteen.} RHEA (warm): {Nervous?} KAI: {I'm saving my panic for when I get an E.}",
+    resolution: '480p',
+    generateAudio: true,
+    aspectRatio: '16:9',
+  })
+  assert.equal(bracedAndMultiSpeaker.valid, true)
 })
 
 test('SPK-105: exports a real playable 90s 16:9 480p MP4 fixture with deterministic one-frame warning & GLITCH title', { timeout: 60_000 }, async () => {

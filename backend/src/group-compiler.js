@@ -100,16 +100,37 @@ export function validateCompiledGroup({ panel, model, references = [], prompt = 
     })
   }
 
+function normalizeDialogueText(value = '') {
+  return String(value)
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function extractDialogueTargets(lineText = '') {
+  const clean = String(lineText || '').trim()
+  if (!clean) return []
+  const quoted = [...clean.matchAll(/["\u201C]([^"\u201D]+)["\u201D]/g)].map((m) => m[1].trim()).filter(Boolean)
+  if (quoted.length) return quoted
+  // Split multi-speaker lines like "RHEA: Nervous? KAI: I'm saving my panic..." into spoken clauses
+  const parts = clean
+    .split(/(?:^|\s+)[A-Z][A-Z0-9 .'-]{1,24}(?:\s*\([^)]{1,30}\))?\s*:\s*/g)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  return parts.length ? parts : [clean]
+}
+
   // Flag missing dialogue in compiled prompt when audio is enabled and prompt is non-empty
   if (generateAudio && prompt.trim()) {
-    const promptLower = prompt.toLowerCase()
+    const promptNormalized = normalizeDialogueText(prompt)
     for (const shot of panel.shots ?? []) {
-      const lineText = String(shot.lines || '').trim()
-      if (!lineText) continue
-      const quoted = [...lineText.matchAll(/["“]([^"”]+)["”]/g)].map((m) => m[1].trim())
-      const targets = quoted.length ? quoted : [lineText]
+      const targets = extractDialogueTargets(shot.lines)
       for (const target of targets) {
-        if (target.length >= 4 && !promptLower.includes(target.toLowerCase())) {
+        const normalizedTarget = normalizeDialogueText(target)
+        if (normalizedTarget.length >= 4 && !promptNormalized.includes(normalizedTarget)) {
           issues.push({
             code: 'PROMPT_MISSING_DIALOGUE',
             field: 'prompt',
