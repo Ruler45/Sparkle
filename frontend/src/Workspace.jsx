@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useState } from 'react'
+import { Component, Suspense, useEffect, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronsUpDown, Clapperboard, Coins, CreditCard, Film, FolderOpen, LayoutGrid, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Shield, Users } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -7,11 +7,11 @@ import { BillingProvider, CreditBadge, notifyBillingUpdated } from './billing'
 import { assetGenerationCompleteEvent } from './AssetExtractionMonitor'
 import { Brand } from './Landing'
 import { projectPages } from './ProjectSections'
-import { Feedback, useResource } from './Resource'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { workspaceBoundaryKey } from './workspaceRouteKey.mjs'
 import { Modal } from './Modal'
 import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
-import { ProjectStudioPanels } from './ProjectStudioPanels'
+import { ProjectOverviewTabs, ProjectProgressSummary, ProjectStudioPanels, studioOverviewTabs } from './ProjectStudioPanels'
 
 const formats = ['Feature film', 'Short film', 'Series', 'Documentary', 'Other']
 const projectTypes = { independent: 'Independent', 'video-production': 'Video production', complete: 'Complete' }
@@ -771,13 +771,20 @@ export function ProjectOverview() {
   const handbooks = useResource(user, isIndependent ? null : '/handbooks')
   const imageOptionsResource = useResource(user, isIndependent ? null : '/image-options')
   const videoOptionsResource = useResource(user, isIndependent ? null : '/video-options')
+  const [selectedTab, setSelectedTab] = useSessionDraft(user, project.id + ':overview-section', 'overview')
+  const activeTab = isIndependent || !studioOverviewTabs.some(([id]) => id === selectedTab) ? 'overview' : selectedTab
+  const overviewScroll = useRef(null)
+  function selectTab(next) {
+    setSelectedTab(next)
+    if (overviewScroll.current) overviewScroll.current.scrollTop = 0
+  }
   const [editing, setEditing] = useState(false)
   const [editingOutput, setEditingOutput] = useState(false)
 
-  const visualLabel = handbooks.data?.visualHandbooks?.find((item) => item.id === project.visualHandbookId)?.name ?? project.visualHandbookId ?? 'US Drama'
-  const directorLabel = handbooks.data?.directorsHandbooks?.find((item) => item.id === project.directorsHandbookId)?.name ?? project.directorsHandbookId ?? 'Classical Drama'
+  const visualLabel = handbooks.data?.visualHandbooks?.find((item) => item.id === project.visualHandbookId)?.name ?? (handbooks.loading ? 'Loading…' : project.visualHandbookId ?? 'US Drama')
+  const directorLabel = handbooks.data?.directorsHandbooks?.find((item) => item.id === project.directorsHandbookId)?.name ?? (handbooks.loading ? 'Loading…' : project.directorsHandbookId ?? 'Classical Drama')
   const imageModelLabel = (imageOptionsResource.data?.models ?? defaultImageModels).find((item) => item.id === project.baseImageModel)?.name ?? project.baseImageModel ?? defaultImageModels[0].name
-  const videoModelLabel = videoOptionsResource.data?.models?.find((item) => item.id === project.baseVideoModel)?.name ?? project.baseVideoModel ?? 'Seedance 2.0'
+  const videoModelLabel = videoOptionsResource.data?.models?.find((item) => item.id === project.baseVideoModel)?.name ?? (videoOptionsResource.loading ? 'Loading…' : project.baseVideoModel ?? 'Seedance 2.0')
   const showSharing = project.canShare && !independentOnly
 
   async function save(values) {
@@ -798,10 +805,10 @@ export function ProjectOverview() {
             <span className="asset-studio-count">{project.access === 'owned' ? 'Owned by you' : `Shared by ${project.ownerName}`}</span>
           </div>
           <div className="asset-studio-actions">
-            {isIndependent && (
-              <Link className="vw-generate-btn asset-primary-btn" to={`/app/project/independent-videos?projectId=${encodeURIComponent(project.id)}`}>
+            {(
+              <Link className="vw-generate-btn asset-primary-btn" to={`/app/project/${isIndependent ? 'independent-videos' : 'video-production'}?projectId=${encodeURIComponent(project.id)}`}>
                 <Film size={14} aria-hidden="true" />
-                <span>Open studio</span>
+                <span>{isIndependent ? 'Open studio' : 'Open production'}</span>
               </Link>
             )}
             {project.canEdit && (
@@ -809,10 +816,12 @@ export function ProjectOverview() {
             )}
           </div>
         </div>
+        {!isIndependent && <ProjectOverviewTabs tab={activeTab} setTab={selectTab} />}
       </header>
 
-      <div className="po-scroll">
-        <div className={`po-grid${showSharing ? '' : ' is-single'}`}>
+      <div className="po-scroll project-overview-scroll" ref={overviewScroll}>
+        {activeTab === 'overview' ? (
+        <div className={`po-grid${showSharing ? '' : ' is-single'}`} id="project-studio-panel" role={!isIndependent ? 'tabpanel' : undefined} aria-labelledby={!isIndependent ? 'project-studio-tab-overview' : undefined}>
           <div className="po-main-col">
             <section className="po-card" aria-labelledby="po-desc-heading">
               <header className="po-card-head">
@@ -860,11 +869,15 @@ export function ProjectOverview() {
                 </>
               )}
             </section>
-            {!isIndependent && <ProjectStudioPanels user={user} project={project} />}
+
           </div>
 
-          {showSharing && <Sharing user={user} project={project} />}
+          {(showSharing || !isIndependent) && <div className="po-side-col">
+            {!isIndependent && <ProjectProgressSummary user={user} project={project} openTab={selectTab} />}
+            {showSharing && <Sharing user={user} project={project} />}
+          </div>}
         </div>
+        ) : <ProjectStudioPanels user={user} project={project} tab={activeTab} />}
       </div>
 
       {editing && (

@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { BarChart3, BookMarked, CheckCircle2, Film, FolderSearch, Layers, Plus, RefreshCw, ShieldCheck, Sliders } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { BarChart3, BookMarked, CheckCircle2, Film, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, ShieldCheck, Sliders } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
 import { Feedback, useResource, useSessionDraft } from './Resource'
@@ -15,7 +15,7 @@ function AnalyticsPanel({ user, project }) {
   const failureEntries = Object.entries(jobs.failureReasons || {})
   return (
     <div className="p2-panel">
-      <dl className="po-facts">
+      <dl className="po-facts studio-kpis">
         <div><dt>Accepted seconds</dt><dd>{progress.acceptedSeconds}{progress.targetSeconds ? ` / ${progress.targetSeconds}s` : 's'}</dd></div>
         <div><dt>Progress</dt><dd>{progress.percentComplete !== null ? `${progress.percentComplete}%` : 'N/A'}</dd></div>
         <div><dt>Cost / accepted sec</dt><dd>{credits.costPerAcceptedSecond !== null ? `${credits.costPerAcceptedSecond} credits` : 'N/A'}</dd></div>
@@ -40,12 +40,14 @@ function AnalyticsPanel({ user, project }) {
 function BiblePanel({ user, project }) {
   const route = `/projects/${encodeURIComponent(project.id)}/bible`
   const res = useResource(user, route)
-  const [category, setCategory] = useState('character')
-  const [key, setKey] = useState('')
-  const [title, setTitle] = useState('')
-  const [content, setContent] = useState('')
-  const [scope, setScope] = useState('show')
-  const [episodeId, setEpisodeId] = useState('')
+  const episodeResource = useResource(user, '/projects/' + encodeURIComponent(project.id) + '/sections/script-management')
+  const episodes = episodeResource.data ?? []
+  const [category, setCategory] = useSessionDraft(user, project.id + ':bible-category', 'character')
+  const [key, setKey] = useSessionDraft(user, project.id + ':bible-key', '')
+  const [title, setTitle] = useSessionDraft(user, project.id + ':bible-title', '')
+  const [content, setContent] = useSessionDraft(user, project.id + ':bible-content', '')
+  const [scope, setScope] = useSessionDraft(user, project.id + ':bible-scope', 'show')
+  const [episodeId, setEpisodeId] = useSessionDraft(user, project.id + ':bible-episodeId', '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -93,12 +95,15 @@ function BiblePanel({ user, project }) {
             <label>Title<input required maxLength={120} placeholder="e.g. Kai’s dark navy coat" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
           </div>
           {scope === 'episode' && (
-            <label>Episode ID<input required placeholder="Episode / script ID" value={episodeId} onChange={(e) => setEpisodeId(e.target.value)} /></label>
+                        <label>Episode / script<select required value={episodeId} onChange={e => setEpisodeId(e.target.value)} disabled={!episodeResource.data}>
+              <option value="">{episodeResource.loading ? 'Loading episodes…' : 'Choose an episode'}</option>
+              {episodes.map(ep => <option key={ep.id} value={ep.id}>EP {ep.scriptNumber} · {ep.name}</option>)}
+            </select></label>
           )}
           <label>Guidance<textarea required rows={2} maxLength={8000} placeholder="Describe consistent appearance, voice, lighting, or state rules…" value={content} onChange={(e) => setContent(e.target.value)} /></label>
           {error && <p className="form-error" role="alert">{error}</p>}
           <div className="form-actions" style={{ justifyContent: 'flex-start' }}>
-            <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy}>
+            <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy || (scope === 'episode' && (!episodeId || !episodes.some(ep => ep.id === episodeId)))}>
               <Plus size={13} aria-hidden="true" />
               <span>{busy ? 'Saving…' : 'Add version'}</span>
             </button>
@@ -127,9 +132,9 @@ function ReviewsPanel({ user, project }) {
   const scriptsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/sections/script-management`)
   const scripts = scriptsRes.data ?? []
   const scriptNameById = new Map(scripts.map((s) => [s.id, `EP ${s.scriptNumber} — ${s.name}`]))
-  const [stage, setStage] = useState('storyboard-table')
-  const [scriptId, setScriptId] = useState('')
-  const [comment, setComment] = useState('')
+  const [stage, setStage] = useSessionDraft(user, project.id + ':review-stage', 'storyboard-table')
+  const [scriptId, setScriptId] = useSessionDraft(user, project.id + ':review-scriptId', '')
+  const [comment, setComment] = useSessionDraft(user, project.id + ':review-comment', '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -195,7 +200,7 @@ function ReviewsPanel({ user, project }) {
           {res.data.reviews.map((review) => (
             <li key={review.id} className="p2-review-row">
               <div>
-                <strong>{review.stage}</strong>
+                <strong>{({ assets: 'Assets', director: 'Director’s Manual', 'storyboard-table': 'Storyboard Table', storyboard: 'Storyboard', 'video-workspace': 'Video', script: 'Script', export: 'Export' })[review.stage] || review.stage}</strong>
                 {review.scriptId && scriptNameById.has(review.scriptId) && (
                   <span className="p2-muted" style={{ marginLeft: 6, fontSize: 12 }}>· {scriptNameById.get(review.scriptId)}</span>
                 )}
@@ -304,8 +309,8 @@ function PreflightArenaPanel({ user, project }) {
   const videoOpts = useResource(user, '/video-options')
   const scripts = scriptsRes.data ?? []
   const models = videoOpts.data?.models ?? []
-  const [scriptId, setScriptId] = useState('')
-  const activeScriptId = scriptId || scripts[0]?.id || ''
+  const [scriptId, setScriptId] = useSessionDraft(user, project.id + ':preflight-script', '')
+  const activeScriptId = scripts.some(script => script.id === scriptId) ? scriptId : scripts[0]?.id || ''
   const preflight = useResource(
     user,
     activeScriptId ? `/projects/${encodeURIComponent(project.id)}/scripts/${encodeURIComponent(activeScriptId)}/preflight-summary` : null,
@@ -315,7 +320,7 @@ function PreflightArenaPanel({ user, project }) {
   const [duration, setDuration] = useSessionDraft(user, project.id + ':arena-duration', 5)
   const [arenaResult, setArenaResult] = useState(null)
   const [manifest, setManifest] = useState(null)
-  const [runtimeOverride, setRuntimeOverride] = useState(false)
+  const [runtimeOverride, setRuntimeOverride] = useSessionDraft(user, project.id + ':runtime-override', false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -360,7 +365,9 @@ function PreflightArenaPanel({ user, project }) {
   }
 
   return (
-    <div className="p2-panel">
+    <div className="p2-panel studio-preflight-grid">
+      {error && <p className="form-error studio-preflight-error" role="alert">{error}</p>}
+      <section className="studio-subpanel" aria-label="Episode readiness"><h3>Episode readiness</h3>
       {scripts.length > 0 && (
         <label style={{ display: 'block', marginBottom: 10 }}>
           Episode / script for preflight &amp; finishing
@@ -369,7 +376,7 @@ function PreflightArenaPanel({ user, project }) {
           </select>
         </label>
       )}
-      {error && <p className="form-error" role="alert">{error}</p>}
+
       {!scriptsRes.data && <Feedback resource={scriptsRes} loading="Loading episodes…" />}
       {activeScriptId && !preflight.data && <Feedback resource={preflight} loading="Checking episode readiness…" />}
       {preflight.data && preflight.error && <Feedback resource={preflight} />}
@@ -384,7 +391,7 @@ function PreflightArenaPanel({ user, project }) {
           {preflight.data.staleness?.affectedStages?.length > 0 && (
             <ul className="p2-list" style={{ marginBottom: 10 }}>
               {preflight.data.staleness.affectedStages.map((s) => (
-                <li key={s.stage}><strong>{s.stage}:</strong> {s.reason}</li>
+                <li key={s.stage}><strong>{({ assets: 'Assets', director: 'Director’s Manual', 'storyboard-table': 'Storyboard Table', storyboard: 'Storyboard', 'video-workspace': 'Video' })[s.stage] || s.stage}:</strong> {s.reason}</li>
               ))}
             </ul>
           )}
@@ -420,11 +427,12 @@ function PreflightArenaPanel({ user, project }) {
         </div>
       )}
 
+      </section>
+      <section className="studio-subpanel" aria-label="Model arena"><h3>Model arena</h3><p className="p2-muted">Compare exact quotes without submitting video jobs.</p>
       {!videoOpts.data && <Feedback resource={videoOpts} loading="Loading available models…" />}
       {videoOpts.data && models.length === 0 && <p className="po-empty-note">No compatible models available.</p>}
       {models.length >= 1 && (
-        <form onSubmit={runCompare} className="p2-form" style={{ borderTop: '1px solid var(--border, #2b2f38)', paddingTop: 12 }}>
-          <strong style={{ fontSize: 13 }}>Model Arena — Side-by-side quote comparison (0 video jobs submitted)</strong>
+        <form onSubmit={runCompare} className="p2-form">
           <div className="field-pair">
             <label>Model A
               <select value={effectiveA} onChange={(e) => setModelA(e.target.value)}>
@@ -466,20 +474,26 @@ function PreflightArenaPanel({ user, project }) {
           )}
         </form>
       )}
+      </section>
     </div>
   )
 }
 
-function MediaLibraryPanel({ user }) {
-  const [query, setQuery] = useState('')
-  const [type, setType] = useState('')
-  const url = `/media-library?${new URLSearchParams({ ...(query.trim() ? { q: query.trim() } : {}), ...(type ? { type } : {}) }).toString()}`
+function MediaLibraryPanel({ user, project }) {
+  const [query, setQuery] = useSessionDraft(user, project.id + ':media-query', '')
+  const [type, setType] = useSessionDraft(user, project.id + ':media-type', '')
+  const [debouncedQuery, setDebouncedQuery] = useState(query.trim())
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [query])
+  const url = `/media-library?${new URLSearchParams({ ...(debouncedQuery ? { q: debouncedQuery } : {}), ...(type ? { type } : {}) }).toString()}`
   const res = useResource(user, url)
   return (
     <div className="p2-panel">
-      <div className="field-pair" style={{ marginBottom: 10 }}>
+      <div className="field-pair studio-control-row">
         <label>Search reusable media
-          <input placeholder="Character, prop, scene…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input placeholder="Search characters, props, scenes…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         <label>Type
           <select value={type} onChange={(e) => setType(e.target.value)}>
@@ -493,10 +507,10 @@ function MediaLibraryPanel({ user }) {
       {!res.data ? <Feedback resource={res} loading="Loading reusable media library…" /> : res.data.items.length === 0 ? (
         <p className="po-empty-note">No ready reusable images found across your authorized projects.</p>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+        <div className="studio-media-grid">
           {res.data.items.map((item) => (
-            <article key={item.id} className="po-card" style={{ padding: 8 }}>
-              <img src={item.imageUrl} alt={item.name} style={{ width: '100%', height: 96, objectFit: 'cover', borderRadius: 6 }} />
+            <article key={item.id} className="studio-media-card">
+              <img src={item.imageUrl} alt={item.name} loading="lazy" />
               <strong style={{ display: 'block', marginTop: 6, fontSize: 12 }}>{item.name}</strong>
               <span className="p2-muted" style={{ fontSize: 11 }}>{item.type} · {item.projectTitle}</span>
             </article>
@@ -511,7 +525,7 @@ function JobCenterPanel({ user, project }) {
   const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/jobs`)
   const runsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/production/runs`)
   const txRes = useResource(user, '/billing/transactions?limit=30')
-  const [statusFilter, setStatusFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useSessionDraft(user, project.id + ':job-filter', '')
   const [receipt, setReceipt] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -615,7 +629,7 @@ function JobCenterPanel({ user, project }) {
             </ul>
           )}
 
-          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Recent Credit &amp; Ledger Receipts ({txRes.data ? receipts.length : '…'})</strong>
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Recent account credit &amp; ledger receipts ({txRes.data ? receipts.length : '…'})</strong>
           {!txRes.data ? <Feedback resource={txRes} loading="Loading ledger receipts…" /> : receipts.length === 0 ? (
             <p className="po-empty-note">No billing receipts recorded yet.</p>
           ) : (
@@ -645,40 +659,80 @@ function JobCenterPanel({ user, project }) {
   )
 }
 
-export function ProjectStudioPanels({ user, project }) {
-  const [tab, setTab] = useSessionDraft(user, project.id + ':studio-tab', 'analytics')
-  const tabs = [
-    ['analytics', 'Analytics', BarChart3],
-    ['preflight', 'Preflight & Arena', ShieldCheck],
-    ['library', 'Media Library', FolderSearch],
-    ['jobs', 'Job Center', Layers],
-    ['bible', 'Continuity Bible', BookMarked],
-    ['reviews', 'Reviews', CheckCircle2],
-    ['modes', 'Quality Modes', Sliders],
-  ]
-
+export function ProjectProgressSummary({ user, project, openTab }) {
+  const res = useResource(user, '/projects/' + encodeURIComponent(project.id) + '/analytics')
+  const progress = res.data?.progress
+  const pct = progress?.percentComplete == null ? 0 : Math.min(100, Math.max(0, progress.percentComplete))
   return (
-    <section className="po-card" aria-label="Production studio tools">
-      <header className="po-card-head p2-head">
-        <div className="asset-studio-tabs" role="tablist" aria-label="Studio tools">
-          {tabs.map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              aria-pressed={tab === id}
-              onClick={() => setTab(id)}
-            >
-              <Icon size={13} aria-hidden="true" style={{ marginRight: 5 }} />
-              {label}
-            </button>
-          ))}
-        </div>
+    <section className="po-card overview-progress" aria-labelledby="overview-progress-heading">
+      <header className="po-card-head"><h2 id="overview-progress-heading"><BarChart3 size={15} /> Production progress</h2>
+        <button type="button" className="vw-pill-btn" onClick={() => openTab('analytics')}>Analytics</button>
+      </header>
+      {!res.data ? <Feedback resource={res} loading="Loading progress…" /> : <>
+        <div className="overview-progress-value"><strong>{progress.acceptedSeconds}s</strong><span>{progress.targetSeconds ? 'of ' + progress.targetSeconds + 's accepted' : 'accepted'}</span><small>{progress.percentComplete == null ? 'No target' : pct + '%'}</small></div>
+        <div className="overview-progress-track" role="progressbar" aria-label="Accepted episode runtime" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{ width: pct + '%' }} /></div>
+        <dl className="overview-mini-facts">
+          <div><dt>Accepted takes</dt><dd>{res.data.takes.accepted}</dd></div>
+          <div><dt>Credits consumed</dt><dd>{formatCredits(res.data.credits.consumed)}</dd></div>
+        </dl>
+        {res.error && <Feedback resource={res} />}
+      </>}
+      <button type="button" className="vw-pill-btn overview-preflight-link" onClick={() => openTab('preflight')}><ShieldCheck size={14} /> Check episode readiness</button>
+    </section>
+  )
+}
+export const studioOverviewTabs = [
+  ['overview', 'Overview', LayoutGrid, 'Project details, output settings and collaborators.'],
+  ['analytics', 'Analytics', BarChart3, 'Track accepted duration, credits, takes and job performance.'],
+  ['preflight', 'Preflight & Arena', ShieldCheck, 'Check episode readiness and compare exact model quotes before rendering.'],
+  ['library', 'Media Library', FolderSearch, 'Find reusable ready assets from your authorized projects.'],
+  ['jobs', 'Job Center', Layers, 'Monitor autonomous runs, workflow jobs and credit receipts.'],
+  ['bible', 'Continuity Bible', BookMarked, 'Maintain reusable, versioned creative guidance across episodes.'],
+  ['reviews', 'Reviews', CheckCircle2, 'Request creative reviews and follow approval decisions.'],
+  ['modes', 'Quality Modes', Sliders, 'Compare and apply output quality presets.'],
+]
+
+export function ProjectOverviewTabs({ tab, setTab }) {
+  function byKeyboard(event, index) {
+    const n = studioOverviewTabs.length
+    const next = event.key === 'ArrowRight' ? (index + 1) % n : event.key === 'ArrowLeft' ? (index + n - 1) % n : event.key === 'Home' ? 0 : event.key === 'End' ? n - 1 : null
+    if (next === null) return
+    event.preventDefault()
+    setTab(studioOverviewTabs[next][0])
+    event.currentTarget.parentElement?.querySelectorAll('[role="tab"]')[next]?.focus()
+  }
+  return (
+    <div className="project-overview-navigation">
+      <div className="project-overview-tabs" role="tablist" aria-label="Project studio sections">
+        {studioOverviewTabs.map(([id, label, Icon], index) => (
+          <button key={id} id={'project-studio-tab-' + id} type="button" role="tab"
+            aria-selected={tab === id} aria-controls="project-studio-panel"
+            tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)} onKeyDown={event => byKeyboard(event, index)}>
+            <Icon size={15} aria-hidden="true" />{label}
+          </button>
+        ))}
+      </div>
+      <label className="project-overview-picker"><span>Section</span>
+        <select aria-label="Overview section" value={tab} onChange={event => setTab(event.target.value)}>
+          {studioOverviewTabs.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
+    </div>
+  )
+}
+
+export function ProjectStudioPanels({ user, project, tab }) {
+  const selected = studioOverviewTabs.find(([id]) => id === tab)
+  if (!selected || tab === 'overview') return null
+  const [, label, Icon, description] = selected
+  return (
+    <section className="po-card studio-tool-view" id="project-studio-panel" role="tabpanel" aria-labelledby={'project-studio-tab-' + tab}>
+      <header className="studio-tool-heading"><div className="studio-tool-icon"><Icon size={19} aria-hidden="true" /></div>
+        <div><h2>{label}</h2><p>{description}</p></div>
       </header>
       {tab === 'analytics' && <AnalyticsPanel user={user} project={project} />}
       {tab === 'preflight' && <PreflightArenaPanel user={user} project={project} />}
-      {tab === 'library' && <MediaLibraryPanel user={user} />}
+      {tab === 'library' && <MediaLibraryPanel user={user} project={project} />}
       {tab === 'jobs' && <JobCenterPanel user={user} project={project} />}
       {tab === 'bible' && <BiblePanel user={user} project={project} />}
       {tab === 'reviews' && <ReviewsPanel user={user} project={project} />}
