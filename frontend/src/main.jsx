@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes, useParams, useLocation } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import { AuthProvider } from './auth'
+import { ResourceProvider } from './Resource'
 import { AssetExtractionMonitor } from './AssetExtractionMonitor'
 import Landing from './Landing'
 import { ProjectDetails, ProjectOverview, Projects, Team, Workspace } from './Workspace'
@@ -27,7 +28,8 @@ createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>
-        <AssetExtractionMonitor />
+        <ResourceProvider>
+          <AssetExtractionMonitor />
         <Toaster position="top-right" theme="dark" closeButton />
         <Routes>
           <Route path="/" element={<Landing />} />
@@ -51,6 +53,7 @@ createRoot(document.getElementById('root')).render(
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </ResourceProvider>
       </AuthProvider>
     </BrowserRouter>
   </StrictMode>,

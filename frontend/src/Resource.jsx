@@ -1,55 +1,62 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api } from './auth'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { api, useAuth } from './auth'
+import { createResourceStore } from './resourceStore.mjs'
 
-export function useResource(user, route) {
-  const [state, setState] = useState({ route: null, user: null })
-  const [revision, setRevision] = useState(0)
-  const reload = useCallback(() => setRevision((value) => value + 1), [])
-  const setData = useCallback((updater) => {
-    setState((previous) => {
-      if (previous.route !== route || previous.user !== user) return previous
-      const nextData = typeof updater === 'function' ? updater(previous.data) : updater
-      return { ...previous, data: nextData, error: undefined }
-    })
-  }, [user, route])
+const ResourceContext = createContext(null)
 
+export function ResourceProvider({ children }) {
+  const { user } = useAuth()
+  const store = useMemo(() => createResourceStore(), [user?.uid])
+  const lifecycle = useRef(new Map())
   useEffect(() => {
-    if (!user || !route) return
-    const controller = new AbortController()
-    setState((previous) => (
-      previous.route === route && previous.user === user
-        ? { ...previous, refreshing: true }
-        : { route, user }
-    ))
-    api(user, route, { signal: controller.signal }).then(
-      (data) => {
-        if (!controller.signal.aborted) setState({ route, user, data })
-      },
-      (error) => {
-        if (!controller.signal.aborted) {
-          setState((previous) => (
-            previous.route === route && previous.user === user && previous.data !== undefined
-              ? { ...previous, refreshing: false, error: error.message }
-              : { route, user, error: error.message }
-          ))
-        }
-      },
-    )
-    return () => controller.abort()
-  }, [user, route, revision])
-
-  const current = state.route === route && state.user === user
-  return { ...(current ? state : {}), reload, setData }
+    const token = Symbol('resource session')
+    lifecycle.current.set(store, token)
+    return () => queueMicrotask(() => {
+      if (lifecycle.current.get(store) === token) {
+        store.clear()
+        lifecycle.current.delete(store)
+      }
+    })
+  }, [store])
+  return <ResourceContext.Provider value={store}>{children}</ResourceContext.Provider>
 }
 
+export function useResource(user, route) {
+  const store = useContext(ResourceContext)
+  if (!store) throw new Error('useResource must be inside ResourceProvider')
+  const key = user?.uid && route ? [user.uid, route].join(':') : null
+  const load = useCallback(signal => api(user, route, { signal }), [user, route])
+  const subscribe = useCallback(listener => store.subscribe(key, listener), [store, key])
+  const getSnapshot = useCallback(() => store.read(key), [store, key])
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const reload = useCallback(() => store.fetchResource(key, load, { force: true }), [store, key, load])
+  const setData = useCallback(updater => store.setData(key, updater), [store, key])
+  useEffect(() => { if (key) void store.fetchResource(key, load) }, [store, key, load])
+  return { ...snapshot, reload, setData }
+}
+
+// In-memory editor values follow an account/project/episode, rather than a mounted tab.
+// No server fetch, no global cross-account state, and no silent overwrite of edits.
+export function useSessionDraft(user, scope, fallback) {
+  const store = useContext(ResourceContext)
+  if (!store) throw new Error('useSessionDraft must be inside ResourceProvider')
+  const key = user?.uid && scope ? ['draft', user.uid, scope].join(':') : null
+  const subscribe = useCallback(listener => store.subscribe(key, listener), [store, key])
+  const getSnapshot = useCallback(() => store.read(key), [store, key])
+  const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot).data ?? fallback
+  const setValue = useCallback(updater => store.setData(key, previous => (
+    typeof updater === 'function' ? updater(previous ?? fallback) : updater
+  )), [store, key, fallback])
+  return [current, setValue]
+}
 export function Feedback({ resource, loading = 'Loading…' }) {
   if (resource.error) {
     return (
-      <div className="feedback" role="alert">
+      <div className="feedback resource-feedback" role="alert">
         <p>{resource.error}</p>
         <button className="button button-outline" type="button" onClick={resource.reload}>Try again</button>
       </div>
     )
   }
-  return <p className="feedback" role="status">{loading}</p>
+  return <div className="feedback resource-feedback" role="status" aria-live="polite" aria-busy="true"><span className="resource-spinner" aria-hidden="true" />{loading}</div>
 }

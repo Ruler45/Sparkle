@@ -91,7 +91,9 @@ export async function api(user, route, options = {}) {
   // Always hit same-origin /api (proxied strictly to 127.0.0.1:3011 by vite.fixture.config.js)
   const response = await fetch(`/api${route}`, {
     method,
+    signal: options.signal,
     headers: {
+          ...(options.headers || {}),
       Authorization: `Bearer ${token}`,
       ...(options.file ? { 'Content-Type': options.contentType || options.file.type } : options.body ? { 'Content-Type': 'application/json' } : {}),
     },

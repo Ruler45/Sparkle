@@ -87,6 +87,7 @@ export async function api(user, route, options = {}) {
         signal: controller ? controller.signal : options.signal,
         keepalive: options.keepalive && !options.file && (!body || new TextEncoder().encode(body).length <= 60_000),
         headers: {
+          ...(options.headers || {}),
           Authorization: `Bearer ${token}`,
           ...(options.file ? { 'Content-Type': options.contentType || options.file.type } : options.body ? { 'Content-Type': 'application/json' } : {}),
         },

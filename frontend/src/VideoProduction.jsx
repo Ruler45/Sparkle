@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, Clapperboard, FileText, Film, LoaderCircle, PanelRightClose, PanelRightOpen, PanelsTopLeft, Pencil, Send, Sparkles } from 'lucide-react'
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import { api } from './auth'
-import { Feedback, useResource } from './Resource'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { Modal } from './Modal'
 import { ProductionAssets } from './ProductionAssets'
 import { CreativePlan } from './CreativePlan'
@@ -85,7 +85,7 @@ export default function VideoProduction() {
   const proposalResource = useResource(user, proposalRoute)
   const pendingProposal = proposalResource.data?.proposal
   const [messages, setMessages] = useState([])
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'production-chat'].join(':') : null, '')
   const [busy, setBusy] = useState(false)
   const [planRevision, setPlanRevision] = useState(0)
   const [assetsRevision, setAssetsRevision] = useState(0)
@@ -412,7 +412,7 @@ export default function VideoProduction() {
                 {project.canEdit && <button className="button button-outline production-action-btn" type="button" onClick={() => { setScriptError(''); setEditingScript(script.data) }}><Pencil size={13} /> Edit script</button>}
               </div>
               <div className="production-script-scroll">
-                <AutonomousRunPanel
+                <AutonomousRunPanel key={script.data.id}
                   user={user}
                   project={project}
                   script={script.data}

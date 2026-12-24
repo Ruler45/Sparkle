@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Bot, CheckCircle2, Clock, Pause, Play, RefreshCw, ShieldOff, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { formatCredits, notifyBillingUpdated } from './billing'
 
 const statusTone = {
@@ -27,62 +28,33 @@ const statusTone = {
 
 export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }) {
   const baseRoute = `/projects/${encodeURIComponent(project.id)}/production/runs`
-  const [runs, setRuns] = useState([])
-  const [activeId, setActiveId] = useState(null)
-  const [detail, setDetail] = useState(null)
-  const [mode, setMode] = useState('prepare')
-  const [prepCap, setPrepCap] = useState(500)
-  const [goal, setGoal] = useState('')
+  const listResource = useResource(user, script?.id ? baseRoute + '?scriptId=' + encodeURIComponent(script.id) : null)
+  const runs = listResource.data?.runs ?? []
+  const scope = ['run-form', project.id, script?.id].join(':')
+  const [selectedRun, setSelectedRun] = useSessionDraft(user, scope + ':selected', null)
+  const activeId = selectedRun || runs[0]?.id || null
+  const detailResource = useResource(user, activeId ? baseRoute + '/' + encodeURIComponent(activeId) : null)
+  const detail = detailResource.data
+  const { reload: reloadDetail, setData: setDetail } = detailResource
+  const { reload: reloadRuns, setData: setRuns } = listResource
+  const [mode, setMode] = useSessionDraft(user, scope + ':mode', 'prepare')
+  const [prepCap, setPrepCap] = useSessionDraft(user, scope + ':cap', 500)
+  const [goal, setGoal] = useSessionDraft(user, scope + ':goal', '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const onArtifactsChangedRef = useRef(onArtifactsChanged)
   const lastNotifiedStateRef = useRef('')
+  const actionLock = useRef(false)
 
-  useEffect(() => {
-    onArtifactsChangedRef.current = onArtifactsChanged
-  }, [onArtifactsChanged])
+  useEffect(() => { onArtifactsChangedRef.current = onArtifactsChanged }, [onArtifactsChanged])
 
-  const loadRuns = useCallback(async () => {
-    if (!script?.id) return
-    try {
-      const data = await api(user, `${baseRoute}?scriptId=${encodeURIComponent(script.id)}`)
-      const list = data.runs ?? []
-      setRuns(list)
-      setActiveId((prev) => prev || list[0]?.id || null)
-    } catch {
-      /* Ignore initial load errors silently; user can start a run or refresh */
-    }
-  }, [user, baseRoute, script?.id])
-
-  const loadDetail = useCallback(async (runId) => {
-    if (!runId) return
-    try {
-      const data = await api(user, `${baseRoute}/${encodeURIComponent(runId)}`)
-      setDetail(data)
-    } catch (err) {
-      setError(err.message || 'Could not load production run.')
-    }
-  }, [user, baseRoute])
-
-  useEffect(() => {
-    setActiveId(null)
-    setDetail(null)
-    void loadRuns()
-  }, [loadRuns])
-
-  useEffect(() => {
-    if (!activeId) return
-    void loadDetail(activeId)
-  }, [activeId, loadDetail])
-
-  // Poll live while run is actively executing; automatically refresh artifacts when done
+  // One request at a time; no overlapping interval ticks, no polling during mutations.
   useEffect(() => {
     const state = detail?.run?.state
-    if (!activeId || !state || !['PLANNED', 'RUNNING', 'WAITING_PROVIDER'].includes(state)) return
-    const timer = setInterval(() => { void loadDetail(activeId) }, 1500)
-    return () => clearInterval(timer)
-  }, [activeId, detail?.run?.state, loadDetail])
-
+    if (!activeId || busy || detailResource.refreshing || detailResource.loading || !['PLANNED', 'RUNNING', 'WAITING_PROVIDER'].includes(state)) return
+    const timer = setTimeout(() => { void reloadDetail() }, detailResource.error ? 5000 : 1500)
+    return () => clearTimeout(timer)
+  }, [activeId, detail?.run?.state, detailResource.refreshing, detailResource.loading, detailResource.error, busy, reloadDetail])
   useEffect(() => {
     const runId = detail?.run?.id
     const state = detail?.run?.state
@@ -97,7 +69,8 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
 
   async function startRun(event) {
     event.preventDefault()
-    if (!script?.id || busy) return
+    if (!script?.id || actionLock.current || listResource.loading || listResource.error) return
+    actionLock.current = true
     setBusy(true)
     setError('')
     try {
@@ -112,20 +85,21 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
           goal: goal.trim(),
         },
       })
-      setActiveId(data.run.id)
-      setDetail(data)
-      setRuns((prev) => [data.run, ...prev.filter((r) => r.id !== data.run.id)])
+      setSelectedRun(data.run.id)
+      setRuns((prev) => ({ ...prev, runs: [data.run, ...(prev?.runs ?? []).filter((r) => r.id !== data.run.id)] }))
       toast.success('Autonomous preparation run started (no video render).')
     } catch (err) {
       setError(err.message || 'Could not start production run.')
       toast.error('Run start failed', { description: err.message })
     } finally {
+      actionLock.current = false
       setBusy(false)
     }
   }
 
   async function runAction(action) {
-    if (!detail?.run || busy) return
+    if (!detail?.run || actionLock.current) return
+    actionLock.current = true
     setBusy(true)
     setError('')
     try {
@@ -134,16 +108,19 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
         body: { expectedStateVersion: detail.run.stateVersion },
       })
       setDetail(data)
+      void reloadRuns()
       toast.success(`Run ${action.replace('-', ' ')} applied.`)
     } catch (err) {
       setError(err.message || `Could not ${action} run.`)
     } finally {
+      actionLock.current = false
       setBusy(false)
     }
   }
 
   async function resolveDecision(decision, choice) {
-    if (!detail?.run || busy) return
+    if (!detail?.run || actionLock.current) return
+    actionLock.current = true
     setBusy(true)
     setError('')
     try {
@@ -152,10 +129,12 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
         body: { choice, expectedScopeHash: decision.scopeHash },
       })
       setDetail(data)
+      void reloadRuns()
       toast.success(choice === 'approve' ? 'Approved — run resumed automatically.' : 'Decision recorded — run paused.')
     } catch (err) {
       setError(err.message || 'Could not submit decision.')
     } finally {
+      actionLock.current = false
       setBusy(false)
     }
   }
@@ -178,15 +157,17 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
           {project.targetDurationMs && <span className="production-meta-pill">{Math.round(project.targetDurationMs / 1000)}s</span>}
           {run && <span className={`billing-status is-${statusTone[run.state] || 'pending'}`}>{run.state}</span>}
           {activeId && (
-            <button type="button" className="vw-pill-btn" onClick={() => void loadDetail(activeId)} aria-label="Refresh run">
-              <RefreshCw size={12} /> Refresh
+            <button type="button" className="vw-pill-btn" onClick={() => void reloadDetail()} disabled={detailResource.refreshing || busy} aria-label="Refresh run">
+              <RefreshCw size={12} className={detailResource.refreshing ? 'asset-spinner' : undefined} /> {detailResource.refreshing ? 'Refreshing…' : 'Refresh'}
             </button>
           )}
         </div>
       </header>
 
+      {listResource.loading || (!listResource.data && listResource.error) ? <Feedback resource={listResource} loading="Loading production runs…" /> : null}
+      {listResource.data && listResource.error && <Feedback resource={listResource} />}
       {project.canEdit && (
-        <form onSubmit={startRun} className="p2-form" style={{ marginBottom: 12 }}>
+        <form onSubmit={startRun} className="p2-form autonomous-run-form" style={{ marginBottom: 12 }}>
           <div className="field-pair">
             <label>Autonomy mode
               <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Autonomy mode">
@@ -211,7 +192,7 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
             <span className="p2-muted" style={{ fontSize: 12 }}>
               Extracts &amp; links bases, generates refs, drafts/audits/locks plan, creates derivatives, builds storyboard &amp; exact quote. Never renders video in Prepare mode.
             </span>
-            <button type="submit" className="button button-primary compact" disabled={busy}>
+            <button type="submit" className="button button-primary compact" disabled={busy || listResource.loading || !!listResource.error}>
               <Play size={13} aria-hidden="true" /> {busy ? 'Starting…' : 'Prepare automatically'}
             </button>
           </div>
@@ -223,7 +204,7 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
       {runs.length > 1 && (
         <div style={{ marginBottom: 10 }}>
           <label style={{ fontSize: 12 }}>Previous runs:{' '}
-            <select value={activeId || ''} onChange={(e) => setActiveId(e.target.value)}>
+            <select value={activeId || ''} disabled={busy} onChange={(e) => { setSelectedRun(e.target.value); setError('') }}>
               {runs.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.mode} · {r.state} · {r.prepCaptured}/{r.maxPrepCredits} cr · {new Date(r.createdAt).toLocaleTimeString()}
@@ -234,6 +215,8 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
         </div>
       )}
 
+      {activeId && !detail && <Feedback resource={detailResource} loading="Loading selected run…" />}
+      {detail && detailResource.error && <div className="feedback" role="alert">Could not refresh the run: {detailResource.error} <button type="button" className="button button-outline compact" onClick={reloadDetail}>Retry</button></div>}
       {run && (
         <div>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10, fontSize: 13 }}>
