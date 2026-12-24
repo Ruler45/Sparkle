@@ -42,6 +42,8 @@ test('Video Workspace saves references and prompts and switches the take model w
   store.saveStoryboardExchange(project.id, 'owner', script, null, shots, 'Draft table', 'Table ready')
   store.buildStoryboard(project.id, 'owner', script.id, 1, 'Build storyboard')
   let batchTest = false
+  const promptGate = Promise.withResolvers()
+  t.after(() => promptGate.resolve())
   const requests = []
   const started = Promise.withResolvers()
   const release = Promise.withResolvers()
@@ -64,6 +66,7 @@ test('Video Workspace saves references and prompts and switches the take model w
     verifyIdToken: async () => ({ uid: 'owner', email: 'owner@example.test', email_verified: true, firebase: { sign_in_provider: 'google.com' } }),
     videoPromptPlanner: async ({ previousPrompt, instructions, references, shots: panelShots, directorManual: manual }) => {
       if (instructions === 'Report the provider error.') throw new ProductionAgentError(502, 'ArgoLink rejected the video prompt request (HTTP 400).')
+      if (batchTest) await promptGate.promise
       if (batchTest) return `Batch prompt for ${panelShots.length} shots.`
       assert.equal(manual, directorManual)
       assert.deepEqual(references.map(({ id, imageNumber }) => [id, imageNumber]), [[asset.id, 1], [coat.id, 2]])
@@ -229,13 +232,34 @@ test('Video Workspace saves references and prompts and switches the take model w
   store.updateProjectOutputSettings(project.id, 'owner', initial.outputContract.revision, {
     videoAspectRatio: '9:16', baseVideoModel: initial.model.id, outputResolution: '480p',
   })
-  await finish(await request(`${route}/batch-prompts`, 'POST', { panels }), 'jobs')
+  const queuePrompt = ({ id, revision }) => request(`${route}/panels/${id}/prompt`, 'POST', { revision })
+  const second = await queuePrompt(panels[1])
+  assert.equal(second.status, 202)
+  assert.equal((await queuePrompt(panels[1])).status, 409)
+  assert.equal((await request(`${route}/batch-prompts`, 'POST', { panels })).status, 409)
+  const first = await queuePrompt(panels[0])
+  assert.equal(first.status, 202)
+  promptGate.resolve()
+  await Promise.all([finish(first, 'jobs'), finish(second, 'jobs')])
+
+  const revised = (await request(route)).body.panels.map(({ id, revision }) => ({ id, revision }))
+  const batch = await request(`${route}/batch-prompts`, 'POST', { panels: revised })
+  assert.deepEqual(batch.body.job.panelIds, panels.map(({ id }) => id))
+  await finish(batch, 'jobs')
   assert.deepEqual((await request(route)).body.panels.map(p => p.prompt), ['Batch prompt for 2 shots.', 'Batch prompt for 1 shots.'])
   assert.equal((await request(route)).body.panels[1].resolution, '480p')
   assert.equal((await request(`${route}/stitch`, 'POST', { takeIds: ['missing'] })).status, 409)
+  const selectedIds = async () => (await request(route)).body.panels[0].takes.filter(take => take.isSelected).map(take => take.id)
+  const selectionUrl = (take) => `${panelUrl}/takes/${take.id}/select`
+  assert.equal((await request(selectionUrl(takes[0]), 'PATCH')).status, 200)
+  assert.equal((await request(selectionUrl(takes[1]), 'PATCH', { selected: true })).status, 200)
+  assert.deepEqual(await selectedIds(), takes.map(t => t.id))
+  assert.equal((await request(selectionUrl(takes[1]), 'PATCH', { selected: 'false' })).status, 400)
+  assert.equal((await request(`${route}/stitch`, 'POST', { takeIds: [takes[0].id, takes[0].id] })).status, 400)
   const realFetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', (url, options) =>
-    url === takes[0].videoUrl ? Promise.resolve(new Response('clip-take-2')) : realFetch(url, options))
+    url === takes[0].videoUrl ? Promise.resolve(new Response('clip-take-2')) :
+    url === takes[1].videoUrl ? Promise.resolve(new Response('clip-take-1')) : realFetch(url, options))
   const zip = await fetch(`${route}/download-takes`, {
     method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
     body: JSON.stringify({ takeIds: [takes[0].id] }),
@@ -245,6 +269,20 @@ test('Video Workspace saves references and prompts and switches the take model w
   assert.equal(archive.readUInt32LE(0), 0x04034b50)
   assert.ok(archive.includes(Buffer.from('panel-001.mp4')))
   assert.ok(archive.includes(Buffer.from('clip-take-2')))
+  for (const body of [{ takeIds: takes.map(t => t.id) }, {}]) {
+    const response = await fetch(`${route}/download-takes`, {
+      method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, 200)
+    const files = Buffer.from(await response.arrayBuffer())
+    const first = files.indexOf('panel-001-take-001.mp4')
+    assert.ok(first >= 0)
+    assert.ok(files.indexOf('panel-001-take-002.mp4') > first)
+  }
+  assert.equal((await request(selectionUrl(takes[0]), 'PATCH', { selected: false })).status, 200)
+  assert.deepEqual(await selectedIds(), [takes[1].id])
+
 
 })
 

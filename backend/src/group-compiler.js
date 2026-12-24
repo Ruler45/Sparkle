@@ -9,7 +9,7 @@ import { availableResolutions } from './video-panels.js'
 /**
  * Validates shot durations using exact integer milliseconds (avoiding floating-point drift).
  */
-export function validateShotTimeline(shots = [], { targetDurationMs = null } = {}) {
+export function validateShotTimeline(shots = [], { targetDurationMs = null, durationLocked = false } = {}) {
   const issues = []
   let cursorMs = 0
   const timeline = []
@@ -30,7 +30,7 @@ export function validateShotTimeline(shots = [], { targetDurationMs = null } = {
     cursorMs += durationMs
   })
 
-  if (targetDurationMs && cursorMs !== targetDurationMs) {
+  if (durationLocked && targetDurationMs && cursorMs !== targetDurationMs) {
     issues.push({
       code: 'TIMELINE_DURATION_MISMATCH',
       message: `Total timeline duration is ${cursorMs / 1000}s; target is ${targetDurationMs / 1000}s.`,

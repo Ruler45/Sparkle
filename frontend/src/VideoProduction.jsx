@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bot, Clapperboard, FileText, Film, PanelRightOpen, PanelsTopLeft, Pencil } from 'lucide-react'
+import { AlertTriangle, Bot, Clapperboard, FileText, Film, PanelRightOpen, PanelsTopLeft, Pencil } from 'lucide-react'
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource, useSessionDraft } from './Resource'
@@ -37,7 +37,7 @@ export default function VideoProduction() {
   const [params, setParams] = useSearchParams()
   const storageKey = `kronicle.production.script.${user.uid}.${project.id}`
   const scriptId = params.get('episodeId') || ''
-  const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace', 'editing', 'automation'].includes(params.get('stage')) ? params.get('stage') : 'script'
+  const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(params.get('stage')) ? params.get('stage') : 'script'
   const setStage = useCallback((value) => setParams((current) => { const next = new URLSearchParams(current); if (value !== 'script') next.set('stage', value); else next.delete('stage'); return next }), [setParams])
   const openVideoPanel = useCallback((panelId) => setParams((current) => {
     const next = new URLSearchParams(current)
@@ -60,6 +60,8 @@ export default function VideoProduction() {
   const conversation = useResource(user, conversationRoute)
   const activeJob = useResource(user, productionScriptRoute ? `${productionScriptRoute}/jobs/active` : null)
   const snapshot = useResource(user, productionScriptRoute ? `${productionScriptRoute}/snapshot` : null)
+  const nextAction = snapshot.data?.nextActions?.find((action) =>
+    ['overview', 'script', 'assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(action.stage))
   const reloadSnapshot = snapshot.reload
   const reloadConversation = conversation.reload
   const handleAutonomousArtifactsChanged = useCallback(() => {
@@ -72,10 +74,7 @@ export default function VideoProduction() {
   const proposalResource = useResource(user, proposalRoute)
   const pendingProposal = proposalResource.data?.proposal
   const messages = conversation.data ?? EMPTY_MESSAGES
-  const [runSummary, setRunSummary] = useState(null)
-  const [returnStage, setReturnStage] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'automation-return'].join(':') : null, 'script')
-  const summaryForEpisode = runSummary?.scriptId === scriptId ? runSummary : null
-  function openAutomation() { if (stage !== 'automation') { setReturnStage(stage); setStage('automation') } }
+  const [, setRunSummary] = useState(null)
   const [draft, setDraft] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'production-chat'].join(':') : null, '')
   const [busy, setBusy] = useState(false)
   const [planRevision, setPlanRevision] = useState(0)
@@ -100,7 +99,7 @@ export default function VideoProduction() {
   const workspaceRef = useRef(null)
   const resizeFrame = useRef(null)
   const [chatWidth, setChatWidth] = useState(loadChatWidth)
-  const [chatCollapsed, setChatCollapsed] = useState(false)
+  const [chatCollapsed, setChatCollapsed] = useSessionDraft(user, project.id + ':production-chat-collapsed', false)
   const collapseChat = useCallback(() => setChatCollapsed(true), [])
   const sendFromChat = useCallback(value => sendLatest.current?.(value), [])
   const [resizing, setResizing] = useState(false)
@@ -265,7 +264,7 @@ export default function VideoProduction() {
     } catch (requestError) {
       if (requestError.status === 409) activeJob.reload()
       conversation.setData(current => (current ?? []).filter(item => item.clientId !== clientId))
-      setDraft(message)
+      setDraft((current) => current || message)
       setError(requestError.message)
     } finally {
       setBusy(false)
@@ -344,38 +343,38 @@ export default function VideoProduction() {
           <button type="button" className={stage === 'storyboard' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'storyboard' ? 'page' : undefined} onClick={() => setStage('storyboard')}><span className="production-stage-step">5</span> <PanelsTopLeft size={14} aria-hidden="true" /> Storyboard</button>
           <button type="button" className={stage === 'video-workspace' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'video-workspace' ? 'page' : undefined} onClick={() => setStage('video-workspace')}><span className="production-stage-step">6</span> <Film size={14} aria-hidden="true" /> Video</button>
         </nav>
-        <label className="mobile-stage-picker"><span>Stage</span><select aria-label="Production stage" value={stage === 'automation' ? '' : stage} onChange={event => setStage(event.target.value)}>
-          {stage === 'automation' && <option value="" disabled>Automation</option>}
+        <label className="mobile-stage-picker"><span>Stage</span><select aria-label="Production stage" value={stage} onChange={event => setStage(event.target.value)}>
           {[['script','1 · Script'],['assets','2 · Assets'],['director',"3 · Director’s Manual"],['storyboard-table','4 · Storyboard Table'],['storyboard','5 · Storyboard'],['video-workspace','6 · Video']].map(([id,label]) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <button type="button" className={'production-automation-trigger' + (stage === 'automation' ? ' is-active' : '')}
-          aria-current={stage === 'automation' ? 'page' : undefined} aria-label="Open production automation"
-          onClick={openAutomation} title="Manage autonomous preparation">
-          <Bot size={15} aria-hidden="true" /><span>Automation</span>
-          {summaryForEpisode?.state && <span className="production-run-indicator" title={summaryForEpisode.state}>{summaryForEpisode.completed}/{summaryForEpisode.total}</span>}
-        </button></div>
+        </div>
       </header>
-      {snapshot.data?.nextActions?.length > 0 && (
-        <div className="production-next-bar" role="status" aria-label="Recommended next step">
-          <span>
-            <strong>Next:</strong> {snapshot.data.nextActions[0].label}
-            {snapshot.data.nextActions[0].reason ? ` — ${snapshot.data.nextActions[0].reason}` : ''}
-          </span>
-          {snapshot.data.assets && (
-            <span className="asset-studio-count">
-              {snapshot.data.assets.baseReadyImages}/{snapshot.data.assets.baseRecords} base images ready
-            </span>
-          )}
-          {snapshot.data.nextActions[0].stage !== 'overview' && snapshot.data.nextActions[0].stage !== stage && (
-            <button type="button" className="vw-pill-btn is-accent-tint" onClick={() => setStage(snapshot.data.nextActions[0].stage)}>
-              Open step
-            </button>
-          )}
-          {snapshot.data.nextActions[0].stage === 'overview' && (
-            <Link className="vw-pill-btn is-accent-tint" to={`/app/project?projectId=${encodeURIComponent(project.id)}`}>
-              Review settings
-            </Link>
-          )}
+      {nextAction && (
+        <div className="production-next-overlay">
+          <button type="button" className="production-next-badge" popoverTarget="production-next-details"
+            aria-label={`Recommended next step: ${nextAction.label}`} title={nextAction.label}>
+            <AlertTriangle size={16} aria-hidden="true" />
+          </button>
+          <aside id="production-next-details" popover="auto" aria-label="Recommended next step">
+            <strong>{nextAction.label}</strong>
+            {nextAction.reason && <p>{nextAction.reason}</p>}
+            {snapshot.data.assets && (
+              <span className="asset-studio-count">
+                {snapshot.data.assets.baseReadyImages}/{snapshot.data.assets.baseRecords} base images ready
+              </span>
+            )}
+            {nextAction.stage === 'overview' ? (
+              <Link className="vw-pill-btn is-accent-tint" to={`/app/project?projectId=${encodeURIComponent(project.id)}`}>
+                Review settings
+              </Link>
+            ) : nextAction.stage !== stage && (
+              <button type="button" className="vw-pill-btn is-accent-tint" onClick={(event) => {
+                event.currentTarget.closest('[popover]').hidePopover()
+                setStage(nextAction.stage)
+              }}>
+                Open step
+              </button>
+            )}
+          </aside>
         </div>
       )}
 
@@ -464,10 +463,10 @@ export default function VideoProduction() {
           composer={composer} storyboardMode={stage === 'storyboard'} />
       </div>
 
-      <section className="production-automation-page" aria-label="Production automation" hidden={stage !== 'automation'}>
+      {stage === 'automation' && <section className="production-automation-page" aria-label="Production automation" hidden={stage !== 'automation'}>
         <div className="production-automation-heading">
           <div><span className="production-automation-eyebrow">Episode workspace</span><h1><Bot size={21} aria-hidden="true" /> Production automation</h1><p>Prepare the selected episode, monitor tasks and decide when to approve. Video rendering stays manual.</p></div>
-          <button type="button" className="button button-outline" onClick={() => setStage(returnStage === 'automation' ? 'script' : returnStage)}>Back to workflow</button>
+          <button type="button" className="button button-outline" onClick={() => setStage('script')}>Back to workflow</button>
         </div>
         <div className="production-automation-content">
           {script.data ? <AutonomousRunPanel key={script.data.id} user={user} project={project} script={script.data}
@@ -475,7 +474,8 @@ export default function VideoProduction() {
             scripts.data?.length === 0 ? <p className="feedback">Add a script in Script Management before starting automation.</p> :
             <Feedback resource={script} loading="Opening the selected episode…" />}
         </div>
-      </section>      {editingScript && <Modal title={`Edit script — ${editingScript.name}`} className="production-script-edit-dialog" busy={savingScript} close={() => setEditingScript(null)}>
+      </section>}
+      {editingScript && <Modal title={`Edit script — ${editingScript.name}`} className="production-script-edit-dialog" busy={savingScript} close={() => setEditingScript(null)}>
         <form className="project-form" onSubmit={saveScript}>
           <label>Script content<textarea name="content" required maxLength={200000} rows={18} defaultValue={editingScript.content} data-initial-focus /></label>
           {scriptError && <p className="form-error" role="alert">{scriptError}</p>}

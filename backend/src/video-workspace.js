@@ -1,3 +1,4 @@
+import { pacingContext, summarizeRuntime } from './runtime.js'
 import archiver from 'archiver'
 import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -535,7 +536,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const takes = await store.listVideoTakes(req.project.id, script.id)
     const takesByPanel = Map.groupBy(takes, (take) => take.panelId)
     const effective = resolveEffectiveOutputContract(req.project)
-    const timelineSummary = validateShotTimeline(storyboard?.shots ?? [], { targetDurationMs: effective.targetDurationMs })
+    const timelineSummary = validateShotTimeline(storyboard?.shots ?? [], effective)
     res.json({
       model, renderModels: videoModels, assets, aspectRatio,
       outputContract: {
@@ -552,6 +553,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         needsReview: effective.needsReview,
       },
       timelineSummary,
+      runtime: summarizeRuntime({ script, storyboard, takes: takes.filter((take) => panels.some((panel) => panel.id === take.panelId)), outputContract: req.project }),
       canGeneratePrompt: Boolean(videoPromptPlanner),
       canGenerateTake: Boolean(videoProvider),
       tableRevision: storyboard?.tableRevision ?? null,
@@ -765,6 +767,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         aspectRatio,
         generateAudio: effective.generateAudio,
         storyName: script.name,
+        pacing: pacingContext(script, current.project),
         storyExcerpt: script.content.slice(0, 1500),
         shots: panel.shots.map(({ shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds }) => ({
           shotNumber, duration, from, to, panelStart, panelEnd, videoDescription, assetIds,
@@ -803,7 +806,10 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     }
     const plans = []
     for (const item of items) plans.push(await preparePrompt(req, item.id, { revision: item.revision }))
-    const job = await enqueueProductionJob(plans[0].context, async (current) => {
+    const job = await enqueueProductionJob({
+      ...plans[0].context,
+      panelIds: items.map(({ id }) => id),
+    }, async (current) => {
       const failures = []
       for (const plan of plans) {
         await readProductionAccess(current.project, current.user.id)
@@ -819,6 +825,11 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   app.post(`${route}/panels/:panelId/takes`, requireEditor, agentJson, async (req, res) => {
     if (!worker) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to generate video takes.')
     const body = req.body ?? {}
+    if (req.project.durationLocked) {
+      const storyboard = await store.getStoryboard(req.project.id, req.params.scriptId)
+      const timeline = validateShotTimeline(storyboard?.shots ?? [], req.project)
+      if (!timeline.valid) throw new VideoWorkspaceError(409, timeline.issues[0].message)
+    }
     const current = await panelContext(req.project, req.params.scriptId, req.params.panelId)
     const { script, panel, draft, imageUrls, renderModel, renderSeconds, aspectRatio } = current
     assertRevision(draft, body.revision)
@@ -925,9 +936,11 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     worker.wake()
   })
 
-  app.patch(`${route}/panels/:panelId/takes/:takeId/select`, requireEditor, async (req, res) => {
+  app.patch(`${route}/panels/:panelId/takes/:takeId/select`, requireEditor, agentJson, async (req, res) => {
+    const selected = req.body?.selected === undefined ? true : req.body.selected
+    if (typeof selected !== 'boolean') throw new VideoWorkspaceError(400, 'Choose whether to include this take in the export.')
     const { script, panel } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
-    const take = await store.selectVideoTake(req.project.id, script.id, panel.id, req.params.takeId)
+    const take = await store.selectVideoTake(req.project.id, script.id, panel.id, req.params.takeId, selected)
     if (!take) throw new VideoWorkspaceError(404, 'Completed take not found for this panel.')
     res.json({ take })
   })
@@ -940,8 +953,16 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       throw new VideoWorkspaceError(400, 'Choose distinct completed takes.')
     }
     const requested = ids && new Set(ids)
-    const selected = new Map(takes.filter(take => take.status === 'completed' && take.videoUrl && (requested ? requested.has(take.id) : take.isSelected)).map(take => [take.panelId, take]))
-    const clips = panels.filter(panel => selected.has(panel.id)).map(panel => ({ number: panel.number, take: selected.get(panel.id) }))
+    const byPanel = new Map(panels.map(({ id }) => [id, []]))
+    for (const take of takes) byPanel.get(take.panelId)?.push(take)
+    const clips = panels.flatMap((panel) => {
+      const panelTakes = byPanel.get(panel.id).reverse()
+      const selected = panelTakes
+        .map((take, index) => ({ number: panel.number, takeNumber: index + 1, take }))
+        .filter(({ take }) => take.status === 'completed' && take.videoUrl &&
+          (requested ? requested.has(take.id) : take.isSelected))
+      return selected.map((clip) => ({ ...clip, multiple: selected.length > 1 }))
+    })
     if (!clips.length || (requested && requested.size !== clips.length)) throw new VideoWorkspaceError(409, 'A selected take is unavailable. Refresh the workspace.')
     return { clips, script }
   }
@@ -955,13 +976,14 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     res.attachment('selected-takes.zip')
     archive.pipe(res)
     try {
-      for (const { number, take } of clips) {
+      for (const { number, takeNumber, multiple, take } of clips) {
         const response = await fetch(take.videoUrl, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) })
         if (!response.ok || !response.body) throw new Error('Video download failed.')
         const source = Readable.fromWeb(response.body)
         source.on('error', error => archive.destroy(error))
         const written = once(archive, 'entry', { signal: controller.signal })
-        archive.append(source, { name: `panel-${String(number).padStart(3, '0')}.mp4` })
+        const suffix = multiple ? `-take-${String(takeNumber).padStart(3, '0')}` : ''
+        archive.append(source, { name: `panel-${String(number).padStart(3, '0')}${suffix}.mp4` })
         await written
       }
       await archive.finalize()

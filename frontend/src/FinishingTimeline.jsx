@@ -42,8 +42,8 @@ export function FinishingTimeline({
     const next = []
     for (const p of panels) {
       if (!p) continue
-      const accepted = safeTakesFor(p).find((t) => t.status === 'completed' && t.isSelected && t.videoUrl)
-      if (accepted) {
+      const selected = safeTakesFor(p).filter((t) => t.status === 'completed' && t.isSelected && t.videoUrl)
+      for (const accepted of selected.reverse()) {
         const durMs = Math.round((accepted.duration ?? p.duration ?? 5) * 1000)
         next.push({ takeId: accepted.id, panelId: p.id, trimStartMs: 0, trimEndMs: durMs, fullDurationMs: durMs })
       }

@@ -198,7 +198,7 @@ test('paying standard user can extract assets, start production, draft director 
 })
 
 test('Postgres asset and planning stores authorize paying standard project owners inside transactions', async () => {
-  const makeMockPool = ({ userRole, projectType, ownerId, highestPricePaise }) => {
+  const makeMockPool = ({ userRole, projectType, ownerId, highestPricePaise, memberRole = null }) => {
     const queries = []
     const client = {
       release() {},
@@ -206,7 +206,13 @@ test('Postgres asset and planning stores authorize paying standard project owner
         queries.push({ sql, params })
         if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK' || sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 }
         if (sql.includes('FROM users WHERE id=')) return { rows: [{ id: 'u1', role: userRole }], rowCount: 1 }
-        if (sql.includes('FROM projects WHERE id=')) return { rows: [{ id: 'p1', ownerId, type: projectType }], rowCount: 1 }
+        if (sql.includes('FROM projects p LEFT JOIN project_members m')) {
+          assert.match(sql, /m\.member_role AS "memberRole"/)
+          assert.match(sql, /p\.owner_id=\$2 OR m\.user_id IS NOT NULL/)
+          assert.deepEqual(params, ['p1', 'u1'])
+          if (ownerId !== 'u1' && !memberRole) return { rows: [], rowCount: 0 }
+          return { rows: [{ id: 'p1', ownerId, type: projectType, memberRole }], rowCount: 1 }
+        }
         if (sql.includes('FROM billing_payments')) {
           return {
             rows: highestPricePaise == null ? [] : [{ planId: 'plan-1', planName: 'Plan', pricePaise: highestPricePaise }],
@@ -251,6 +257,17 @@ test('Postgres asset and planning stores authorize paying standard project owner
   const paidPlanning = createPostgresPlanningStore(paidPlanMock.pool)
   const paidBuild = await paidPlanning.buildStoryboard('p1', 'u1', 's1', 1, 'Build')
   assert.deepEqual(paidBuild, { status: 'missing-table' })
+  for (const [userRole, memberRole, allowed] of [
+    ['writer', 'editor', true], ['user', 'editor', true], ['producer', 'viewer', false],
+    ['admin', 'viewer', false], ['admin', null, false], ['user', 'viewer', false],
+  ]) {
+    const { pool } = makeMockPool({ userRole, memberRole, ownerId: 'other', projectType: 'video-production', highestPricePaise: 49900 })
+    const plan = await createPostgresPlanningStore(pool).buildStoryboard('p1', 'u1', 's1', 1, 'Build')
+    assert.equal(plan.status, allowed ? 'missing-table' : 'access-changed')
+    const assets = await createPostgresAssetStore(pool).saveExtractedAssets('p1', 'u1', { id: 's1', name: 'Ep 1', content: 'Script body' }, [])
+    assert.equal(assets.status, allowed ? 'saved' : 'access-changed')
+  }
+
 })
 
 test('SQLite store blocks unpaid standard user on video-production while allowing paid standard owner', () => {

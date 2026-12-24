@@ -56,6 +56,7 @@ function trackJobs(userId, projectId, jobs, taskType) {
     kind: job.kind,
     stage: job.stage,
     panelId: job.panelId,
+    panelIds: job.panelIds,
   }))
   const ids = new Set(additions.map(({ jobId }) => jobId))
   writeJobs([...current.filter(({ jobId }) => !ids.has(jobId)), ...additions])
@@ -83,6 +84,15 @@ export function usePendingProductionJob(userId, projectId, scriptId) {
   return useSyncExternalStore(subscribeToJobs, () => readJobs().find((job) =>
     job.taskType === 'production-agent' && job.userId === userId && job.projectId === projectId && job.scriptId === scriptId,
   )?.jobId ?? null)
+}
+
+export function usePendingPromptPanels(userId, projectId, scriptId) {
+  // The job store reads JSON on every call. Keep the snapshot stable between updates.
+  const ids = useSyncExternalStore(subscribeToJobs, () => JSON.stringify(readJobs()
+    .filter((job) => job.taskType === 'production-agent' && job.userId === userId &&
+      job.projectId === projectId && job.scriptId === scriptId && job.panelId)
+    .flatMap((job) => job.panelIds?.length ? job.panelIds : [job.panelId])))
+  return new Set(JSON.parse(ids))
 }
 
 export function getGeneratingAssetIds(userId, projectId, kind = 'image') {
@@ -152,7 +162,7 @@ export function AssetExtractionMonitor() {
         toast.error(`${panelId ? 'Video prompt failed' : 'Production request failed'} for ${scriptName}`, { description: error || 'Try again.', action })
       }
       window.dispatchEvent(new CustomEvent(productionJobSettledEvent, {
-        detail: { projectId, scriptId, jobId, panelId, status, result, error },
+        detail: { projectId, scriptId, jobId, panelId, panelIds: job.panelIds, status, result, error },
       }))
     }
 

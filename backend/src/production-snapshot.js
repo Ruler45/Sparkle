@@ -1,3 +1,4 @@
+import { summarizeRuntime } from './runtime.js'
 /**
  * SPK-103: Server-owned stage-aware production snapshot, deterministic creative/storyboard audits,
  * and next-action cards. Never conflates asset records with ready media.
@@ -75,7 +76,7 @@ export function runDeterministicPlanAudit({ script, plan, assets = [], outputCon
     })
   }
 
-  const parsed = parseScript(script?.content || '', { targetDurationMs: outputContract?.targetDurationMs ?? null })
+  const parsed = parseScript(script?.content || '', outputContract ?? {})
   for (const diag of parsed.diagnostics) {
     issues.push({
       severity: diag.severity === 'error' ? 'critical' : 'warning',
@@ -103,7 +104,7 @@ export function runDeterministicPlanAudit({ script, plan, assets = [], outputCon
   }
 
   // Check allocated title cards end strictly within target runtime
-  if (outputContract?.targetDurationMs) {
+  if (outputContract?.durationLocked && outputContract.targetDurationMs) {
     for (const beat of parsed.beats) {
       if (beat.screenText?.some((s) => s.kind === 'title') && beat.endMs !== null && beat.endMs > outputContract.targetDurationMs) {
         issues.push({
@@ -153,11 +154,13 @@ export function runDeterministicStoryboardAudit({ script, table, assets = [], ou
   const targetDurationMs = outputContract?.targetDurationMs ?? parsed.totalDurationMs
   if (targetDurationMs && totalDurationMs !== targetDurationMs) {
     issues.push({
-      severity: Math.abs(totalDurationMs - targetDurationMs) > 2000 ? 'high' : 'warning',
+      severity: outputContract?.durationLocked ? 'error' : 'info',
       code: 'STORYBOARD_DURATION_MISMATCH',
       location: 'Storyboard Table',
       evidence: `Storyboard totals ${(totalDurationMs / 1000).toFixed(2)}s vs expected ${(targetDurationMs / 1000).toFixed(2)}s.`,
-      suggestion: 'Adjust shot durations so the storyboard matches the target episode runtime.',
+      suggestion: outputContract?.durationLocked
+        ? 'Review pacing against the locked runtime before rendering.'
+        : 'The director can shorten or extend the estimate for dialogue, pauses and action.',
     })
   }
 
@@ -267,7 +270,7 @@ export function buildProductionSnapshot({
   } else if (storyboard && completedTakes.length === 0) {
     nextActions.push({ id: 'generate-takes', stage: 'video-workspace', label: 'Review prompts & quote video takes', blocking: false, reason: 'Storyboard is ready for group compilation and rendering.' })
   } else if (completedTakes.length > 0 && selectedTakes.length > 0) {
-    nextActions.push({ id: 'export-episode', stage: 'video-workspace', label: 'Assemble & export episode', blocking: false, reason: `${selectedTakes.length} selected take${selectedTakes.length === 1 ? '' : 's'} ready.` })
+    nextActions.push({ id: 'preview-takes', stage: 'video-workspace', label: 'Preview or download selected takes', blocking: false, reason: `${selectedTakes.length} selected take${selectedTakes.length === 1 ? '' : 's'} ready.` })
   }
 
   return {
@@ -278,11 +281,13 @@ export function buildProductionSnapshot({
       videoModelId: outputContract.videoModelId,
       resolution: outputContract.resolution,
       targetDurationMs: outputContract.targetDurationMs,
+      durationLocked: outputContract.durationLocked,
       language: outputContract.language,
       audioMode: outputContract.audioMode,
       revision: outputContract.revision,
       needsReview: outputContract.needsReview,
     },
+    runtime: summarizeRuntime({ script, storyboard, table: storyboardTable, takes, outputContract }),
     scriptSummary: {
       beatCount: parsed.beats.length,
       dialogueCount: parsed.dialogue.length,

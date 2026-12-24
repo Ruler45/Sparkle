@@ -113,6 +113,13 @@ export function parseOutputSettingsInput(raw = {}, previous = {}, { requireAspec
     fields.audioMode = `Choose one of: ${SUPPORTED_AUDIO_MODES.join(', ')}.`
   }
 
+  const durationLocked = input.durationLocked === undefined
+    ? Boolean(previous.durationLocked && targetDurationMs)
+    : input.durationLocked
+  if (typeof durationLocked !== 'boolean' || (durationLocked && !targetDurationMs)) {
+    fields.durationLocked = 'Set a target runtime before locking the duration.'
+  }
+
   if (Object.keys(fields).length) {
     const firstMessage = Object.values(fields)[0]
     throw new OutputContractError(400, firstMessage, 'OUTPUT_CONTRACT_INVALID', fields)
@@ -123,6 +130,7 @@ export function parseOutputSettingsInput(raw = {}, previous = {}, { requireAspec
     baseVideoModel: videoModelId,
     outputResolution,
     targetDurationMs,
+    durationLocked,
     outputLanguage,
     outputAudioMode,
   }
@@ -166,6 +174,7 @@ export function resolveEffectiveOutputContract(project = {}, override = {}) {
     resolution,
     resolutions,
     targetDurationMs,
+    durationLocked: Boolean(project.durationLocked && targetDurationMs),
     language,
     audioMode,
     generateAudio,

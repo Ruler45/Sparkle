@@ -322,13 +322,20 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     db.exec(productionRunsSchema)
   })
 
+  migrate(db, 36, () => db.exec("ALTER TABLE project_members ADD COLUMN member_role TEXT CHECK (member_role IN ('viewer', 'editor'));"))
+
+  migrate(db, 37, () => db.exec(`
+    ALTER TABLE projects ADD COLUMN duration_locked INTEGER NOT NULL DEFAULT 0 CHECK (duration_locked IN (0, 1));
+    ALTER TABLE production_video_takes ADD COLUMN media_duration_ms INTEGER;
+  `))
+
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
     p.title, p.description, p.format, p.status, p.type,
     p.base_video_model AS "baseVideoModel", p.base_image_model AS "baseImageModel",
     p.video_aspect_ratio AS "videoAspectRatio",
     p.output_resolution AS "outputResolution",
-    p.target_duration_ms AS "targetDurationMs",
+    p.target_duration_ms AS "targetDurationMs", p.duration_locked AS "durationLocked",
     p.output_language AS "outputLanguage",
     p.output_audio_mode AS "outputAudioMode",
     p.output_revision AS "outputRevision",
@@ -343,28 +350,23 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     ON CONFLICT(id) DO UPDATE SET email = excluded.email, name = excluded.name
     RETURNING *
   `)
-  const listProjects = db.prepare(`
-    SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id
-    WHERE p.owner_id = ? OR EXISTS (
-      SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?
-    )
-    ORDER BY p.updated_at DESC, p.id
-  `)
-  const getProject = db.prepare(`
-    SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id
-    WHERE p.id = ? AND (p.owner_id = ? OR EXISTS (
-      SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?
-    ))
-  `)
+  const accessibleProjects = `
+    SELECT ${projectFields}, m.member_role AS "memberRole"
+    FROM projects p JOIN users u ON u.id = p.owner_id
+    LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
+    WHERE (p.owner_id = ? OR m.user_id IS NOT NULL)
+  `
+  const listProjects = db.prepare(`${accessibleProjects} ORDER BY p.updated_at DESC, p.id`)
+  const getProject = db.prepare(`${accessibleProjects} AND p.id = ?`)
   const insertProject = db.prepare(`
     INSERT INTO projects (
       id, owner_id, title, description, format, status, base_video_model, base_image_model,
-      video_aspect_ratio, output_resolution, target_duration_ms, output_language, output_audio_mode,
+      video_aspect_ratio, output_resolution, target_duration_ms, duration_locked, output_language, output_audio_mode,
       output_revision, output_needs_review, output_updated_by,
       visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook,
       created_at, updated_at, type
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const updateProject = db.prepare(`
     UPDATE projects SET title = ?, description = ?, format = ?, status = ?, base_image_model = ?, visual_handbook_id = ?, visual_handbook = ?, directors_handbook_id = ?, directors_handbook = ?, updated_at = ?
@@ -373,20 +375,23 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
   const updateOutputSettings = db.prepare(`
     UPDATE projects SET
       video_aspect_ratio = ?, base_video_model = ?, output_resolution = ?,
-      target_duration_ms = ?, output_language = ?, output_audio_mode = ?,
+      target_duration_ms = ?, duration_locked = ?, output_language = ?, output_audio_mode = ?,
       output_revision = output_revision + 1, output_needs_review = 0,
       output_updated_by = ?, updated_at = ?
     WHERE id = ? AND output_revision = ?
   `)
   const listMembers = db.prepare(`
-    SELECT u.id, u.email, u.name FROM project_members m
+    SELECT u.id, u.email, u.name,
+      COALESCE(m.member_role, CASE WHEN u.role IN ('producer', 'admin') THEN 'editor' ELSE 'viewer' END) AS role
+      FROM project_members m
     JOIN users u ON u.id = m.user_id WHERE m.project_id = ?
     ORDER BY lower(u.name), u.email
   `)
   const addMember = db.prepare(`
-    INSERT INTO project_members (project_id, user_id) VALUES (?, ?)
+    INSERT INTO project_members (project_id, user_id, member_role) VALUES (?, ?, ?)
     ON CONFLICT (project_id, user_id) DO NOTHING
   `)
+  const setMemberRole = db.prepare('UPDATE project_members SET member_role = ? WHERE project_id = ? AND user_id = ?')
   const removeMember = db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?')
   const findUsers = db.prepare('SELECT * FROM users WHERE email = ? LIMIT 2')
   const listHandbooksStmt = db.prepare('SELECT id, kind, name, summary, instructions, created_at AS "createdAt", updated_at AS "updatedAt" FROM handbooks ORDER BY created_at ASC, name ASC')
@@ -569,7 +574,7 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
       db.exec('BEGIN IMMEDIATE')
       try {
         const user = getUser.get(userId)
-        const project = getProject.get(projectId, userId, userId)
+        const project = getProject.get(userId, userId, projectId)
         if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) return { status: 'access-changed' }
 
         const script = scripts.getScript(projectId, scriptId)
@@ -594,7 +599,7 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
       db.exec('BEGIN IMMEDIATE')
       try {
         const user = getUser.get(userId)
-        const project = getProject.get(projectId, userId, userId)
+        const project = getProject.get(userId, userId, projectId)
         if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) return { status: 'access-changed' }
 
         const current = scripts.getScript(projectId, script.id)
@@ -641,7 +646,7 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
       db.exec('BEGIN IMMEDIATE')
       try {
         const user = getUser.get(userId)
-        const project = getProject.get(projectId, userId, userId)
+        const project = getProject.get(userId, userId, projectId)
         if (!user || !project || !canAccessProjectType(project.type, user, activePlan) || !canEditProject(project, user)) {
           return { status: 'access-changed' }
         }
@@ -658,15 +663,15 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     },
     close: () => db.close(),
     upsertUser: (id, email, name) => upsertUser.get(id, email, name),
-    listProjects: (userId) => listProjects.all(userId, userId).map((p) => ({ ...p, outputNeedsReview: Boolean(p.outputNeedsReview) })),
+    listProjects: (userId) => listProjects.all(userId, userId).map((p) => ({ ...p, durationLocked: Boolean(p.durationLocked), outputNeedsReview: Boolean(p.outputNeedsReview) })),
     getProject: (id, userId) => {
-      const p = getProject.get(id, userId, userId)
-      return p ? { ...p, outputNeedsReview: Boolean(p.outputNeedsReview) } : undefined
+      const p = getProject.get(userId, userId, id)
+      return p ? { ...p, durationLocked: Boolean(p.durationLocked), outputNeedsReview: Boolean(p.outputNeedsReview) } : undefined
     },
     createProject(userId, {
       title, description, format, status, type = 'video-production',
       baseVideoModel = defaultVideoModel.id, baseImageModel = defaultImageModel.id,
-      videoAspectRatio = '9:16', outputResolution = null, targetDurationMs = null,
+      videoAspectRatio = '9:16', outputResolution = null, targetDurationMs = null, durationLocked = false,
       outputLanguage = null, outputAudioMode = null, outputNeedsReview = false,
       visualHandbookId = defaultVisualHandbookId, visualHandbook = '',
       directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '',
@@ -675,30 +680,31 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
       const now = new Date().toISOString()
       insertProject.run(
         id, userId, title, description, format, status, baseVideoModel, baseImageModel,
-        videoAspectRatio, outputResolution, targetDurationMs, outputLanguage, outputAudioMode,
+        videoAspectRatio, outputResolution, targetDurationMs, Number(durationLocked), outputLanguage, outputAudioMode,
         outputNeedsReview ? 1 : 0, userId,
         visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook,
         now, now, type,
       )
-      const p = getProject.get(id, userId, userId)
-      return p ? { ...p, outputNeedsReview: Boolean(p.outputNeedsReview) } : undefined
+      const p = getProject.get(userId, userId, id)
+      return p ? { ...p, durationLocked: Boolean(p.durationLocked), outputNeedsReview: Boolean(p.outputNeedsReview) } : undefined
     },
     updateProject(id, userId, { title, description, format, status, baseImageModel = defaultImageModel.id, visualHandbookId = defaultVisualHandbookId, visualHandbook = '', directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '' }) {
       updateProject.run(title, description, format, status, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString(), id)
-      const p = getProject.get(id, userId, userId)
-      return p ? { ...p, outputNeedsReview: Boolean(p.outputNeedsReview) } : undefined
+      const p = getProject.get(userId, userId, id)
+      return p ? { ...p, durationLocked: Boolean(p.durationLocked), outputNeedsReview: Boolean(p.outputNeedsReview) } : undefined
     },
-    updateProjectOutputSettings(id, userId, expectedRevision, { videoAspectRatio, baseVideoModel, outputResolution = null, targetDurationMs = null, outputLanguage = null, outputAudioMode = null }) {
+    updateProjectOutputSettings(id, userId, expectedRevision, { videoAspectRatio, baseVideoModel, outputResolution = null, targetDurationMs = null, durationLocked = false, outputLanguage = null, outputAudioMode = null }) {
       const res = updateOutputSettings.run(
-        videoAspectRatio, baseVideoModel, outputResolution, targetDurationMs,
+        videoAspectRatio, baseVideoModel, outputResolution, targetDurationMs, Number(durationLocked),
         outputLanguage, outputAudioMode, userId, new Date().toISOString(), id, expectedRevision,
       )
       if (!res.changes) return null
-      const p = getProject.get(id, userId, userId)
-      return p ? { ...p, outputNeedsReview: Boolean(p.outputNeedsReview) } : null
+      const p = getProject.get(userId, userId, id)
+      return p ? { ...p, durationLocked: Boolean(p.durationLocked), outputNeedsReview: Boolean(p.outputNeedsReview) } : null
     },
     listMembers: (id) => listMembers.all(id),
-    addMember: (id, userId) => addMember.run(id, userId),
+    addMember: (id, userId, role = null) => addMember.run(id, userId, role),
+    setMemberRole: (id, userId, role) => setMemberRole.run(role, id, userId).changes > 0,
     removeMember: (id, userId) => removeMember.run(id, userId),
     findUsers: (email) => findUsers.all(email),
     listUsers: () => listUsers.all(),

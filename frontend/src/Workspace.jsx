@@ -508,32 +508,45 @@ export function Projects({ independent = false }) {
   )
 }
 
+function MemberRoleSelect({ label, value, disabled, onChange }) {
+  return (
+    <select className="po-member-role" aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
+      <option value="viewer">Viewer</option>
+      <option value="editor">Editor</option>
+    </select>
+  )
+}
+
 function Sharing({ user, project }) {
   const route = `/projects/${project.id}/members`
   const members = useResource(user, route)
   const [busy, setBusy] = useState(false)
   const [email, setEmail] = useState('')
-  const [error, setError] = useState('')
+  const [role, setRole] = useState('viewer')
 
-  async function change(method, member) {
+  async function change(method, member, nextRole) {
+    if (busy) return
     setBusy(true)
-    setError('')
-    const previousMembers = members.data
-    if (method === 'DELETE' && member) {
-      members.setData((list = []) => list.filter((item) => item.id !== member.id))
-    }
     try {
       const updated = await api(user, member ? `${route}/${encodeURIComponent(member.id)}` : route, {
         method,
-        body: method === 'POST' ? { email } : undefined,
+        body: method === 'POST' ? { email, role } : method === 'PATCH' ? { role: nextRole } : undefined,
       })
-      if (method === 'POST') {
-        setEmail('')
-        if (Array.isArray(updated)) members.setData(updated)
+      if (method === 'DELETE') {
+        members.setData((list) => list.filter((item) => item.id !== member.id))
+        toast.success(`Removed ${member.name} from the project`)
+      } else {
+        members.setData(updated)
+        if (method === 'POST') {
+          setEmail('')
+          setRole('viewer')
+          toast.success(`Shared ${project.title} with ${email}`)
+        } else {
+          toast.success(`Updated access for ${member.name}`)
+        }
       }
     } catch (error) {
-      members.setData(previousMembers)
-      setError(error.message)
+      toast.error('Could not update project access', { description: error.message })
     } finally {
       setBusy(false)
     }
@@ -545,18 +558,19 @@ function Sharing({ user, project }) {
         <h2 id="share-heading"><Users size={15} aria-hidden="true" /> Project access</h2>
         {members.data && <span className="asset-studio-count">{members.data.length}</span>}
       </header>
-      <p className="po-card-desc">Share with collaborators who have signed in with Google.</p>
+      <p className="po-card-desc">Editors can make changes. Viewers can open and review the project. Collaborators must sign in with Google first.</p>
       <form className="po-share-form" onSubmit={(event) => { event.preventDefault(); void change('POST') }}>
         <label className="visually-hidden" htmlFor="share-email">Collaborator’s Google email</label>
-        <input id="share-email" type="email" placeholder="collaborator@email.com" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
+        <input id="share-email" disabled={busy} type="email" placeholder="collaborator@email.com" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
+        <MemberRoleSelect label="New collaborator access" value={role} disabled={busy} onChange={setRole} />
         <button className="vw-generate-btn asset-primary-btn" type="submit" disabled={busy}><Plus size={14} /> Share</button>
       </form>
-      {error && <p className="form-error" role="alert">{error}</p>}
       {!members.data ? <Feedback resource={members} loading="Loading collaborators…" /> : members.data.length ? (
         <ul className="po-member-list">
           {members.data.map((member) => <li key={member.id}>
             <Avatar name={member.name} />
             <span className="person"><strong>{member.name}</strong><span>{member.email}</span></span>
+            <MemberRoleSelect label={`Access for ${member.email}`} value={member.role} disabled={busy} onChange={(value) => change('PATCH', member, value)} />
             <button className="vw-pill-btn asset-delete-pill" type="button" aria-label={`Remove ${member.name}`} disabled={busy} onClick={() => change('DELETE', member)}>Remove</button>
           </li>)}
         </ul>
@@ -668,6 +682,7 @@ function OutputSettingsDialog({ user, project, videoModels, close, onSaved }) {
   const [videoModelId, setVideoModelId] = useState(initialModel)
   const [resolution, setResolution] = useState(project.outputResolution || '')
   const [targetDurationSeconds, setTargetDurationSeconds] = useState(project.targetDurationMs ? String(Math.round(project.targetDurationMs / 1000)) : '')
+  const [durationLocked, setDurationLocked] = useState(Boolean(project.durationLocked))
   const [language, setLanguage] = useState(project.outputLanguage || '')
   const [audioMode, setAudioMode] = useState(project.outputAudioMode || 'generated')
   const [saving, setSaving] = useState(false)
@@ -688,6 +703,7 @@ function OutputSettingsDialog({ user, project, videoModels, close, onSaved }) {
           aspectRatio,
           videoModelId,
           resolution: resolution || null,
+          durationLocked: Boolean(targetDurationSeconds.trim() && durationLocked),
           targetDurationSeconds: targetDurationSeconds.trim() ? Number(targetDurationSeconds) : null,
           language: language.trim() || null,
           audioMode: selectedModel?.audioRequired ? 'generated' : audioMode,
@@ -738,10 +754,15 @@ function OutputSettingsDialog({ user, project, videoModels, close, onSaved }) {
               {allowedResolutions.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           </label>
-          <label>Target runtime (seconds) <span className="optional">(optional)</span>
+          <label>Preferred runtime (seconds) <span className="optional">(optional)</span>
             <input type="number" min={1} max={3600} step={1} value={targetDurationSeconds} onChange={(e) => setTargetDurationSeconds(e.target.value)} placeholder="e.g. 90" />
           </label>
         </div>
+        <label className="duration-lock">
+          <input type="checkbox" checked={durationLocked && Boolean(targetDurationSeconds)} disabled={!targetDurationSeconds}
+            onChange={(event) => setDurationLocked(event.target.checked)} />
+          Lock storyboard to this duration
+        </label>
         <div className="field-pair">
           <label>Language <span className="optional">(optional)</span>
             <input maxLength={64} value={language} onChange={(e) => setLanguage(e.target.value)} placeholder="e.g. English" />
@@ -859,7 +880,7 @@ export function ProjectOverview() {
                     <div><dt>Type</dt><dd>{projectTypes[project.type] ?? projectTypes['video-production']}</dd></div>
                     <div><dt>Video aspect ratio</dt><dd><span className="po-value-pill">{project.videoAspectRatio}</span></dd></div>
                     <div><dt>Default resolution</dt><dd>{project.outputResolution || 'Auto'}</dd></div>
-                    <div><dt>Target runtime</dt><dd>{project.targetDurationMs ? `${Math.round(project.targetDurationMs / 1000)}s` : 'Not set'}</dd></div>
+                    <div><dt>{project.durationLocked ? 'Locked runtime' : 'Preferred runtime'}</dt><dd>{project.targetDurationMs ? `${Math.round(project.targetDurationMs / 1000)}s` : 'Not set'}</dd></div>
                     <div><dt>Language / Audio</dt><dd>{project.outputLanguage || 'Auto'} · {project.outputAudioMode === 'silent' ? 'Silent' : 'Generated audio'}</dd></div>
                     <div><dt>Default image model</dt><dd>{imageModelLabel}</dd></div>
                     <div><dt>Default video model</dt><dd>{videoModelLabel}</dd></div>

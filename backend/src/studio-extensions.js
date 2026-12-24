@@ -1,3 +1,4 @@
+import { summarizeRuntime } from './runtime.js'
 import { resolveEffectiveOutputContract } from './output-contract.js'
 import { videoModels } from './video-panels.js'
 import { parseScript } from './script-revisions.js'
@@ -36,12 +37,13 @@ export function recommendModelPolicy(outputContract = {}) {
   const aspect = outputContract.aspectRatio || '16:9'
   const resolution = outputContract.resolution || '480p'
   const selectedModelId = outputContract.videoModelId || null
-  const targetSec = outputContract.targetDurationMs ? Math.round(outputContract.targetDurationMs / 1000) : 10
+  const runtimeMs = outputContract.plannedStoryboardMs ?? outputContract.targetDurationMs ?? outputContract.estimatedScriptRuntimeMs
+  const targetSec = runtimeMs > 0 ? runtimeMs / 1000 : null
   const candidates = videoModels.map((model) => {
     const supportsResolution = model.resolutions.includes(resolution)
     const isSelected = Boolean(selectedModelId && model.id === selectedModelId)
     const maxSec = model.maxSeconds ?? 15
-    const panelsNeeded = Math.max(1, Math.ceil(targetSec / maxSec))
+    const panelsNeeded = targetSec ? Math.max(1, Math.ceil(targetSec / maxSec)) : null
     const baseScore = (isSelected && supportsResolution ? 1000 : 0) + (supportsResolution ? 50 : 0) + (model.maxImages ? Math.min(20, model.maxImages * 4) : 0) + Math.min(20, maxSec)
     return {
       modelId: model.id,
@@ -58,7 +60,9 @@ export function recommendModelPolicy(outputContract = {}) {
       fitScore: baseScore,
       neverAutoUpgradeResolution: true,
       respectsSelectedModel: isSelected && supportsResolution,
-      rationale: isSelected && supportsResolution
+      rationale: !targetSec && supportsResolution
+        ? 'Add a screenplay to estimate runtime and panel count.'
+        : isSelected && supportsResolution
         ? `Matches your chosen project model (${model.name}) at ${resolution}/${aspect}; splits ${targetSec}s into ${panelsNeeded} panel(s) (max ${maxSec}s/panel).`
         : supportsResolution
           ? `Alternative supporting ${resolution} at ${aspect}; splits ${targetSec}s into ${panelsNeeded} panel(s) (max ${maxSec}s/panel).`
@@ -74,7 +78,7 @@ export function recommendModelPolicy(outputContract = {}) {
 }
 
 export function computeStalenessGraph({ script, assets = [], variants = [], plan = null, table = null, storyboard = null, outputContract = null }) {
-  const parsed = parseScript(script?.content || '', { targetDurationMs: outputContract?.targetDurationMs ?? null })
+  const parsed = parseScript(script?.content || '', outputContract ?? {})
   const baseAssets = assets.filter((a) => !a.baseAssetId)
   const planStale = Boolean(plan && plan.scriptUpdatedAt !== script?.updatedAt)
   const tableStale = Boolean(table && (table.scriptUpdatedAt !== script?.updatedAt || (plan && planStale)))
@@ -124,7 +128,7 @@ export function computeStalenessGraph({ script, assets = [], variants = [], plan
   }
 }
 
-export function registerStudioExtensionRoutes(app, { store, billing = null, json, HttpError }) {
+export function registerStudioExtensionRoutes(app, { store, billing = null, json, requireEditor, HttpError }) {
   // P2: Starter templates & onboarding (zero paid generation)
   app.get('/api/templates/projects', (_req, res) => {
     res.json({ templates: STARTER_TEMPLATES })
@@ -164,13 +168,18 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
   })
 
   // P2: Agent model routing policy (transparent, never silently upgrades resolution)
-  app.get('/api/projects/:projectId/model-routing', (req, res) => {
+  app.get('/api/projects/:projectId/model-routing', async (req, res) => {
     const contract = resolveEffectiveOutputContract(req.project)
-    res.json(recommendModelPolicy(contract))
+    const script = req.query.scriptId
+      ? await store.getScript(req.project.id, req.query.scriptId)
+      : (await store.listScripts(req.project.id))[0]
+    const storyboard = script && await store.getStoryboard(req.project.id, script.id)
+    const runtime = summarizeRuntime({ script, storyboard, outputContract: contract })
+    res.json(recommendModelPolicy({ ...contract, ...runtime }))
   })
 
   // P2: Model Arena side-by-side exact quote comparison (no hidden generation!)
-  app.post('/api/projects/:projectId/arena/compare', json, async (req, res) => {
+  app.post('/api/projects/:projectId/arena/compare', requireEditor, json, async (req, res) => {
     const contract = resolveEffectiveOutputContract(req.project)
     const modelIds = Array.isArray(req.body?.modelIds) ? req.body.modelIds.slice(0, 2) : []
     if (modelIds.length !== 2) {
@@ -317,12 +326,14 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
     ])
     const contract = resolveEffectiveOutputContract(req.project)
     const staleness = computeStalenessGraph({ script, assets, variants, plan, table, storyboard, outputContract: contract })
-    const routing = recommendModelPolicy(contract)
+    const runtime = summarizeRuntime({ script, storyboard, table, outputContract: contract })
+    const routing = recommendModelPolicy({ ...contract, ...runtime })
     res.json({
       costCredits: 0,
       readyToRender: staleness.affectedStages.length === 0,
       affectedStageCount: staleness.affectedStages.length,
       staleness,
+      runtime,
       routing,
     })
   })

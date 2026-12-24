@@ -58,9 +58,9 @@ export function validateEpisodeEdit({ edit, panels = [], takes = [], outputContr
 
   if (panels.length && clips.length === 0) {
     for (const panel of panels) {
-      const selected = takes.find((t) => t.panelId === panel.id && t.status === 'completed' && t.isSelected && t.videoUrl)
-      if (!selected) missingPanels.push({ panelId: panel.id, panelNumber: panel.number })
-      else {
+      const selectedTakes = takes.filter((t) => t.panelId === panel.id && t.status === 'completed' && t.isSelected && t.videoUrl).reverse()
+      if (!selectedTakes.length) missingPanels.push({ panelId: panel.id, panelNumber: panel.number })
+      for (const selected of selectedTakes) {
         const durMs = Math.round((selected.duration ?? panel.duration) * 1000)
         resolvedClips.push({ panelId: panel.id, takeId: selected.id, videoUrl: selected.videoUrl, startMs: timelineMs, endMs: timelineMs + durMs, trimStartMs: 0, trimEndMs: durMs })
         timelineMs += durMs

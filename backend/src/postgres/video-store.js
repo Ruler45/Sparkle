@@ -7,7 +7,7 @@ const emptyVideoPanel = {
 const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_asset_ids AS "excludedAssetIds",
   removed_asset_ids AS "removedAssetIds", prompt_signature AS "promptSignature", render_model AS "renderModel",
   render_duration AS "renderDuration", render_resolution AS resolution, render_audio AS "generateAudio", revision`
-const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
+const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, media_duration_ms AS "mediaDurationMs", status,
   video_url AS "videoUrl", progress, error, (is_selected = 1) AS "isSelected", output_snapshot AS "outputSnapshot", created_at AS "createdAt",
   video_provider AS "videoProvider", video_storage_status AS "videoStorageStatus",
   generation_job_id AS "generationJobId", quoted_credits AS "quotedCredits", reserved_credits AS "reservedCredits",
@@ -105,19 +105,20 @@ export function createPostgresVideoStore(pool) {
       WHERE id=$1 AND status IN ('queued','submitting')`, [id, retryCount, nextRetryAt, error, new Date().toISOString()])).rowCount === 1,
     confirmVideoSubmission: async (id, requestId) => (await pool.query(`UPDATE production_video_takes SET status='running', request_id=$2, updated_at=$3
       WHERE id=$1 AND status='submitting'`, [id, requestId, new Date().toISOString()])).rowCount === 1,
-    updateVideoTake: async (id, { status, videoUrl = null, progress = null, error = null, queueStorage = false }) => {
+    updateVideoTake: async (id, { status, videoUrl = null, progress = null, error = null, duration, queueStorage = false }) => {
       const now = new Date().toISOString()
+      const mediaDurationMs = status === 'completed' && duration > 0 ? Math.round(duration * 1000) : null
       if (status === 'completed' && videoUrl && queueStorage) {
         return (await pool.query(`UPDATE production_video_takes
-          SET status=$2, video_url=$3, progress=$4, error=$5, updated_at=$6,
+          SET status=$2, video_url=$3, progress=$4, error=$5, updated_at=$6, media_duration_ms=COALESCE($7,media_duration_ms),
               source_video_url=$3, video_provider='argolink', video_storage_status='pending',
               video_storage_attempts=0, video_storage_next_retry_at=NULL, video_storage_error=NULL
           WHERE id=$1 AND status IN ('submitting','running')`,
-        [id, status, videoUrl, progress, error, now])).rowCount === 1
+        [id, status, videoUrl, progress, error, now, mediaDurationMs])).rowCount === 1
       }
       return (await pool.query(`UPDATE production_video_takes
-        SET status=$2, video_url=$3, progress=$4, error=$5, updated_at=$6 WHERE id=$1 AND status IN ('submitting','running')`,
-      [id, status, videoUrl, progress, error, now])).rowCount === 1
+        SET status=$2, video_url=$3, progress=$4, error=$5, updated_at=$6, media_duration_ms=COALESCE($7,media_duration_ms) WHERE id=$1 AND status IN ('submitting','running')`,
+      [id, status, videoUrl, progress, error, now, mediaDurationMs])).rowCount === 1
     },
     pendingVideoStorages: (limit = 3) => rows(`SELECT id, project_id AS "projectId", request_id AS "requestId",
       COALESCE(source_video_url, video_url) AS "sourceVideoUrl",
@@ -238,25 +239,10 @@ export function createPostgresVideoStore(pool) {
         WHERE status='submitting' AND updated_at < $3 AND generation_job_id IS NULL`,
       ['Generation delayed — please contact support if this issue persists.', new Date().toISOString(), before])
     },
-    async selectVideoTake(projectId, scriptId, panelId, takeId) {
-      const client = await pool.connect()
-      try {
-        await client.query('BEGIN')
-        const existing = (await client.query(`SELECT ${takeFields} FROM production_video_takes WHERE project_id=$1 AND script_id=$2 AND panel_id=$3 AND id=$4 AND status='completed' FOR UPDATE`, [projectId, scriptId, panelId, takeId])).rows[0]
-        if (!existing) {
-          await client.query('ROLLBACK')
-          return null
-        }
-        await client.query('UPDATE production_video_takes SET is_selected=0 WHERE project_id=$1 AND script_id=$2 AND panel_id=$3', [projectId, scriptId, panelId])
-        const updated = (await client.query(`UPDATE production_video_takes SET is_selected=1, updated_at=$5 WHERE project_id=$1 AND script_id=$2 AND panel_id=$3 AND id=$4 RETURNING ${takeFields}`, [projectId, scriptId, panelId, takeId, new Date().toISOString()])).rows[0]
-        await client.query('COMMIT')
-        return updated
-      } catch (error) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw error
-      } finally {
-        client.release()
-      }
+    selectVideoTake(projectId, scriptId, panelId, takeId, selected = true) {
+      return one(`UPDATE production_video_takes SET is_selected=$5, updated_at=$6
+        WHERE project_id=$1 AND script_id=$2 AND panel_id=$3 AND id=$4 AND status='completed'
+        RETURNING ${takeFields}`, [projectId, scriptId, panelId, takeId, selected ? 1 : 0, new Date().toISOString()])
     },
   }
 }

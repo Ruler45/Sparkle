@@ -2,7 +2,10 @@ export const workspaceRoles = new Set(['admin', 'producer', 'writer'])
 export const STARTER_PLAN_MAX_PAISE = 9900
 
 export function canEditProject(project, user) {
-  return project.ownerId === user.id || user.role === 'admin' || user.role === 'producer'
+  if (project.ownerId === user.id) return true
+  if (project.memberRole != null) return project.memberRole === 'editor'
+  // Older shares inherit the collaborator's workspace permissions.
+  return user.role === 'admin' || user.role === 'producer'
 }
 
 export function isIndependentOnlyUser(user, highestPlan = null) {

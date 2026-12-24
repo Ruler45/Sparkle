@@ -8,7 +8,7 @@ const projectFields = `p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
   p.base_image_model AS "baseImageModel",
   p.video_aspect_ratio AS "videoAspectRatio",
   p.output_resolution AS "outputResolution",
-  p.target_duration_ms AS "targetDurationMs",
+  p.target_duration_ms AS "targetDurationMs", p.duration_locked AS "durationLocked",
   p.output_language AS "outputLanguage",
   p.output_audio_mode AS "outputAudioMode",
   p.output_revision AS "outputRevision",
@@ -17,8 +17,6 @@ const projectFields = `p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
   p.visual_handbook_id AS "visualHandbookId", p.visual_handbook AS "visualHandbook",
   p.directors_handbook_id AS "directorsHandbookId", p.directors_handbook AS "directorsHandbook",
   p.created_at AS "createdAt", p.updated_at AS "updatedAt"`
-const projectAccess = `p.id = $1 AND (p.owner_id = $2 OR EXISTS (
-  SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2))`
 const scriptFields = `id, name, project_id AS "projectId", created_by AS "createdBy",
   created_at AS "createdAt", updated_at AS "updatedAt",
   script_number::text || CASE WHEN script_suffix = 0 THEN '' ELSE '.' || script_suffix::text END AS "scriptNumber"`
@@ -49,14 +47,19 @@ export function createPostgresCoreStore(pool) {
     findUsers: async (email) => (await pool.query('SELECT * FROM users WHERE email = $1 LIMIT 2', [email])).rows,
     listUsers: async () => (await pool.query('SELECT * FROM users ORDER BY lower(name), email')).rows,
     setRole: (id, role) => one('UPDATE users SET role = $2 WHERE id = $1 RETURNING *', [id, role]),
-    listProjects: async (userId) => (await pool.query(`SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id
-      WHERE p.owner_id = $1 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1)
+    listProjects: async (userId) => (await pool.query(`SELECT ${projectFields}, m.member_role AS "memberRole"
+      FROM projects p JOIN users u ON u.id = p.owner_id
+      LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
+      WHERE p.owner_id = $1 OR m.user_id IS NOT NULL
       ORDER BY p.updated_at DESC, p.id`, [userId])).rows,
-    getProject: (id, userId) => one(`SELECT ${projectFields} FROM projects p JOIN users u ON u.id = p.owner_id WHERE ${projectAccess}`, [id, userId]),
+    getProject: (id, userId) => one(`SELECT ${projectFields}, m.member_role AS "memberRole"
+      FROM projects p JOIN users u ON u.id = p.owner_id
+      LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $2
+      WHERE p.id = $1 AND (p.owner_id = $2 OR m.user_id IS NOT NULL)`, [id, userId]),
     async createProject(userId, {
       title, description, format, status, type = 'video-production',
       baseVideoModel: model = baseVideoModel.id, baseImageModel = defaultImageModel.id,
-      videoAspectRatio = '9:16', outputResolution = null, targetDurationMs = null,
+      videoAspectRatio = '9:16', outputResolution = null, targetDurationMs = null, durationLocked = false,
       outputLanguage = null, outputAudioMode = null, outputNeedsReview = false,
       visualHandbookId = defaultVisualHandbookId, visualHandbook = '',
       directorsHandbookId = defaultDirectorsHandbookId, directorsHandbook = '',
@@ -65,25 +68,25 @@ export function createPostgresCoreStore(pool) {
       const now = new Date().toISOString()
       await pool.query(`INSERT INTO projects (
         id, owner_id, title, description, format, status, base_video_model, base_image_model,
-        video_aspect_ratio, output_resolution, target_duration_ms, output_language, output_audio_mode,
+        video_aspect_ratio, output_resolution, target_duration_ms, duration_locked, output_language, output_audio_mode,
         output_revision, output_needs_review, output_updated_by,
         visual_handbook_id, visual_handbook, directors_handbook_id, directors_handbook,
         created_at, updated_at, type
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,1,$14,$2,$15,$16,$17,$18,$19,$19,$20)`, [
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$21,$12,$13,1,$14,$2,$15,$16,$17,$18,$19,$19,$20)`, [
         id, userId, title, description, format, status, model, baseImageModel,
         videoAspectRatio, outputResolution, targetDurationMs, outputLanguage, outputAudioMode,
-        Boolean(outputNeedsReview), visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, type,
+        Boolean(outputNeedsReview), visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, now, type, durationLocked,
       ])
       return this.getProject(id, userId)
     },
-    async updateProjectOutputSettings(id, userId, expectedRevision, { videoAspectRatio, baseVideoModel: model, outputResolution = null, targetDurationMs = null, outputLanguage = null, outputAudioMode = null }) {
+    async updateProjectOutputSettings(id, userId, expectedRevision, { videoAspectRatio, baseVideoModel: model, outputResolution = null, targetDurationMs = null, durationLocked = false, outputLanguage = null, outputAudioMode = null }) {
       const res = await pool.query(`UPDATE projects SET
         video_aspect_ratio=$2, base_video_model=$3, output_resolution=$4,
-        target_duration_ms=$5, output_language=$6, output_audio_mode=$7,
+        target_duration_ms=$5, duration_locked=$11, output_language=$6, output_audio_mode=$7,
         output_revision=output_revision+1, output_needs_review=false,
         output_updated_by=$8, updated_at=$9
         WHERE id=$1 AND output_revision=$10`,
-      [id, videoAspectRatio, model, outputResolution, targetDurationMs, outputLanguage, outputAudioMode, userId, new Date().toISOString(), expectedRevision])
+      [id, videoAspectRatio, model, outputResolution, targetDurationMs, outputLanguage, outputAudioMode, userId, new Date().toISOString(), expectedRevision, durationLocked])
       if (!res.rowCount) return null
       return this.getProject(id, userId)
     },
@@ -92,9 +95,14 @@ export function createPostgresCoreStore(pool) {
         [id, title, description, format, status, baseImageModel, visualHandbookId, visualHandbook, directorsHandbookId, directorsHandbook, new Date().toISOString()])
       return this.getProject(id, userId)
     },
-    listMembers: async (id) => (await pool.query(`SELECT u.id, u.email, u.name FROM project_members m JOIN users u ON u.id=m.user_id
+    listMembers: async (id) => (await pool.query(`SELECT u.id, u.email, u.name,
+      COALESCE(m.member_role, CASE WHEN u.role IN ('producer', 'admin') THEN 'editor' ELSE 'viewer' END) AS role
+      FROM project_members m JOIN users u ON u.id=m.user_id
       WHERE m.project_id=$1 ORDER BY lower(u.name), u.email`, [id])).rows,
-    addMember: (id, userId) => pool.query('INSERT INTO project_members (project_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, userId]),
+    addMember: (id, userId, role = null) => pool.query(
+      'INSERT INTO project_members (project_id, user_id, member_role) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [id, userId, role]),
+    setMemberRole: async (id, userId, role) => (await pool.query(
+      'UPDATE project_members SET member_role=$3 WHERE project_id=$1 AND user_id=$2', [id, userId, role])).rowCount > 0,
     removeMember: (id, userId) => pool.query('DELETE FROM project_members WHERE project_id=$1 AND user_id=$2', [id, userId]),
     listScripts: async (projectId, query = '') => {
       const pattern = `%${query.replace(/[!%_]/g, '!$&')}%`

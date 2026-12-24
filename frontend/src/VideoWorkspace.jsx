@@ -5,10 +5,10 @@ import {
   LockKeyhole, Maximize2, Pause, Play, Plus, RefreshCw, SlidersHorizontal,
   Smartphone, Sparkles, Volume2, VolumeX, X,
 } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api } from './auth'
-import { formatCredits, InsufficientCreditsNotice, notifyBillingUpdated, useBilling, useCreditEstimate, VideoModelSelect } from './billing'
+import { formatCredits, notifyBillingUpdated, useBilling, useCreditEstimate, VideoModelSelect } from './billing'
 import { Feedback, useResource } from './Resource'
 import { Modal } from './Modal'
 import { VideoPromptInput } from './VideoPromptInput'
@@ -16,7 +16,7 @@ import { useVideoPanelEdits } from './useVideoPanelEdits'
 import { derivePanelReferences } from './panelReferences'
 import { FinishingTimeline } from './FinishingTimeline'
 import { optimizedVideoUrl, useStableVideoSrc, videoPosterUrl } from './cloudinaryMedia'
-import { assetGenerationCompleteEvent, productionJobSettledEvent, trackProductionJob, trackVideoTakes, usePendingProductionJob, videoTakeUpdatedEvent } from './AssetExtractionMonitor'
+import { assetGenerationCompleteEvent, productionJobSettledEvent, trackProductionJob, trackVideoTakes, usePendingPromptPanels, videoTakeUpdatedEvent } from './AssetExtractionMonitor'
 
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const compactSeconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
@@ -42,8 +42,8 @@ function cssAspectRatio(ratio) {
 }
 
 function TakeMonitor({
-  panel, takes, activeTakeIndex, setActiveTakeIndex, models, aspectRatio,
-  canEdit, selectingTakeId, onSelectTake, onFullscreen,
+  panel, takes, activeTakeIndex, onPreviewTake, models, aspectRatio,
+  canEdit, selectingTakeIds, onSelectTake, onFullscreen,
 }) {
   const videoRef = useRef(null)
   const [playing, setPlaying] = useState(false)
@@ -109,7 +109,7 @@ function TakeMonitor({
               disabled={activeTakeIndex >= takes.length - 1}
               aria-label="Older take"
               title="Older take"
-              onClick={() => setActiveTakeIndex((idx) => Math.min(takes.length - 1, idx + 1))}
+              onClick={() => onPreviewTake(takes[activeTakeIndex + 1].id)}
             >
               <ChevronLeft size={14} />
             </button>
@@ -120,7 +120,7 @@ function TakeMonitor({
               disabled={activeTakeIndex <= 0}
               aria-label="Newer take"
               title="Newer take"
-              onClick={() => setActiveTakeIndex((idx) => Math.max(0, idx - 1))}
+              onClick={() => onPreviewTake(takes[activeTakeIndex - 1].id)}
             >
               <ChevronRight size={14} />
             </button>
@@ -223,7 +223,7 @@ function TakeMonitor({
               const isViewing = index === activeTakeIndex
               const isCompleted = take.status === 'completed'
               const isPending = pendingTake(take)
-              const busy = Boolean(selectingTakeId)
+              const busy = selectingTakeIds.has(take.id)
 
               return (
                 <article
@@ -234,7 +234,8 @@ function TakeMonitor({
                     type="button"
                     className="vw-nle-take-thumb"
                     aria-label={`Preview ${label}`}
-                    onClick={() => setActiveTakeIndex(index)}
+                    aria-pressed={isViewing}
+                    onClick={() => onPreviewTake(take.id)}
                   >
                     {isCompleted ? (
                       <video src={optimizedVideoUrl(take.videoUrl)} poster={videoPosterUrl(take.videoUrl)} muted playsInline preload="metadata" />
@@ -245,19 +246,21 @@ function TakeMonitor({
                     )}
                   </button>
                   <div className="vw-nle-take-info">
-                    <button type="button" className="vw-nle-take-name" onClick={() => setActiveTakeIndex(index)}>
-                      <strong>{label}</strong>
+                    <button type="button" className="vw-nle-take-name" onClick={() => onPreviewTake(take.id)}>
+                      <strong>{label}{isViewing && <span className="vw-player-badge"><Play size={10} fill="currentColor" /> In player</span>}</strong>
                       <span>{modelName} · {shortTime(take.duration)} · {resolutionLabel(take.resolution)}</span>
                     </button>
-                    {isCompleted && canEdit && (
+                    {isCompleted && (
                       <button
                         type="button"
                         className={`vw-nle-select-pill${take.isSelected ? ' is-active' : ''}`}
-                        disabled={busy || take.isSelected}
-                        onClick={() => { setActiveTakeIndex(index); onSelectTake(take.id) }}
+                        aria-label={`${label} for export`}
+                        aria-pressed={take.isSelected}
+                        disabled={!canEdit || busy}
+                        onClick={() => onSelectTake(take.id, !take.isSelected)}
                       >
                         <i aria-hidden="true" />
-                        <span>{take.isSelected ? 'Selected' : 'Select'}</span>
+                        <span>{take.isSelected ? 'Selected for export' : 'Select for export'}</span>
                       </button>
                     )}
                     {isPending && (
@@ -287,7 +290,21 @@ function SequenceTimeline({
 }) {
   const allChecked = panels.length > 0 && panels.every((p) => checked.includes(p.id))
   const someChecked = panels.some((p) => checked.includes(p.id)) && !allChecked
-  const playClips = clips.length ? clips : allPlayableClips
+  const exportClips = batchPanels.length ? clips : allPlayableClips
+
+  function panelCheckbox(panel, isChecked) {
+    return (
+      <input
+        type="checkbox"
+        className="vw-tl-clip-check"
+        aria-label={`Select Panel ${panel.number} for batch actions`}
+        checked={isChecked}
+        onChange={() => setChecked((ids) => ids.includes(panel.id)
+          ? ids.filter((id) => id !== panel.id)
+          : [...ids, panel.id])}
+      />
+    )
+  }
 
   const timelineItems = useMemo(() => {
     let cursor = 0
@@ -304,44 +321,40 @@ function SequenceTimeline({
       <button
         type="button"
         className="vw-tl-icon-btn is-play"
-        disabled={!playClips.length}
-        title={clips.length ? `Play ${clips.length} selected clip${clips.length === 1 ? '' : 's'}` : playClips.length ? `Play ${playClips.length} active clip${playClips.length === 1 ? '' : 's'}` : 'Select a completed take to preview'}
+        disabled={!exportClips.length}
+        title={exportClips.length ? `Play ${exportClips.length} selected clip${exportClips.length === 1 ? '' : 's'}` : 'Select a completed take to preview'}
         aria-label="Play sequence preview"
-        onClick={() => onPlaySequence(playClips)}
+        onClick={() => onPlaySequence(exportClips)}
       >
         <Play size={12} fill="currentColor" />
       </button>
-      {canEdit && (
-        <>
-          <button
-            type="button"
-            className="vw-tl-icon-btn"
-            disabled={!batchPanels.length || promptBusy || !canGeneratePrompt}
-            title={batchPanels.length ? `Generate prompts (${batchPanels.length})` : 'Check panels to batch generate prompts'}
-            aria-label="Batch generate prompts"
-            onClick={onBatchPrompts}
-          >
-            <Sparkles size={13} />
-          </button>
-          <button
-            type="button"
-            className="vw-tl-icon-btn"
-            disabled={!batchPanels.length || promptBusy || !canGenerateTake}
-            title={batchPanels.length ? `Generate videos (${batchPanels.length})` : 'Check panels to batch generate videos'}
-            aria-label="Batch generate videos"
-            onClick={onBatchTakes}
-          >
-            <Film size={13} />
-          </button>
-        </>
-      )}
       <button
         type="button"
         className="vw-tl-icon-btn"
-        disabled={!clips.length || stitching}
-        title={clips.length ? `Download active takes (${clips.length})` : 'Check panels with active takes to download'}
+        disabled={!canEdit || !batchPanels.length || promptBusy || !canGeneratePrompt}
+        title={batchPanels.length ? `Generate prompts (${batchPanels.length})` : 'Check panels to batch generate prompts'}
+        aria-label="Batch generate prompts"
+        onClick={onBatchPrompts}
+      >
+        <Sparkles size={13} />
+      </button>
+      <button
+        type="button"
+        className="vw-tl-icon-btn"
+        disabled={!canEdit || !batchPanels.length || promptBusy || !canGenerateTake}
+        title={batchPanels.length ? `Generate videos (${batchPanels.length})` : 'Check panels to batch generate videos'}
+        aria-label="Batch generate videos"
+        onClick={onBatchTakes}
+      >
+        <Film size={13} />
+      </button>
+      <button
+        type="button"
+        className="vw-tl-icon-btn"
+        disabled={!exportClips.length || stitching}
+        title={exportClips.length ? `Download selected takes (${exportClips.length})` : 'Select a completed take for export'}
         aria-label="Download selected takes"
-        onClick={() => onDownload(clips, false)}
+        onClick={() => onDownload(exportClips, false)}
       >
         <Download size={13} />
       </button>
@@ -353,6 +366,7 @@ function SequenceTimeline({
       <label className="vw-tl-select-all" title="Select all panels for batch actions">
         <input
           type="checkbox"
+          aria-label="Select all panels for batch actions"
           checked={allChecked}
           ref={(node) => { if (node) node.indeterminate = someChecked }}
           onChange={(event) => setChecked(event.target.checked ? panels.map((p) => p.id) : [])}
@@ -394,19 +408,21 @@ function SequenceTimeline({
               const tip = `Panel ${panel.number} · ${shortTime(panel.duration)}${shotsText ? ` · ${shotsText}` : ''} · ${completedTakes.length} ${completedTakes.length === 1 ? 'take' : 'takes'}`
 
               return (
-                <button
-                  key={panel.id}
-                  type="button"
-                  className={`vw-tl-tile${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}`}
-                  aria-pressed={isActive}
-                  title={tip}
-                  onClick={() => choose(panel.id)}
-                >
-                  <span className="vw-tl-tile-label">P{panel.number}</span>
-                  <span className="vw-tl-tile-dur">{shortTime(panel.duration)}</span>
-                  {isRunning && <i className="vw-dot is-running" aria-label="Generating" />}
-                  {!isRunning && hasActiveTake && <i className="vw-dot is-ready" aria-label="Active take selected" />}
-                </button>
+                <div key={panel.id} className={`vw-tl-tile${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}`}>
+                  {panelCheckbox(panel, isChecked)}
+                  <button
+                    type="button"
+                    className="vw-tl-tile-btn"
+                    aria-pressed={isActive}
+                    title={tip}
+                    onClick={() => choose(panel.id)}
+                  >
+                    <span className="vw-tl-tile-label">P{panel.number}</span>
+                    <span className="vw-tl-tile-dur">{shortTime(panel.duration)}</span>
+                    {isRunning && <i className="vw-dot is-running" aria-label="Generating" />}
+                    {!isRunning && hasActiveTake && <i className="vw-dot is-ready" aria-label="Selected for export" />}
+                  </button>
+                </div>
               )
             })}
           </div>
@@ -486,18 +502,12 @@ function SequenceTimeline({
                       <strong>
                         <span>Panel {panel.number}</span>
                         {isRunning && <i className="vw-dot is-running" title="Generating" />}
-                        {!isRunning && panelTakes.some((t) => t.status === 'completed' && t.isSelected) && <i className="vw-dot is-ready" title="Active take selected" />}
+                        {!isRunning && panelTakes.some((t) => t.status === 'completed' && t.isSelected) && <i className="vw-dot is-ready" title="Selected for export" />}
                       </strong>
                       <small>{shortTime(panel.duration)}{shotsText ? ` · ${shotsText}` : ''} · {completedTakes.length} {completedTakes.length === 1 ? 'take' : 'takes'}</small>
                     </span>
                   </button>
-                  <input
-                    type="checkbox"
-                    className="vw-tl-clip-check"
-                    aria-label={`Select Panel ${panel.number} for batch actions`}
-                    checked={isChecked}
-                    onChange={(event) => setChecked(event.target.checked ? [...checked, panel.id] : checked.filter((id) => id !== panel.id))}
-                  />
+                  {panelCheckbox(panel, isChecked)}
                 </div>
               </div>
             )
@@ -702,7 +712,7 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
             {playing ? <Pause size={15} /> : <Play size={15} />}
           </button>
           <span className="sp-time">{formatClock(globalTime)} / {formatClock(offsets.total)}</span>
-          <span className="sp-meta">Panel {currentClip?.number} · {index + 1} of {clips.length}</span>
+          <span className="sp-meta">Panel {currentClip?.number} · Take {currentClip?.takeNumber} · {index + 1} of {clips.length}</span>
           <div className="sp-transport-right">
             <button type="button" className="vw-icon-btn" onClick={() => setMuted((m) => !m)} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>
               {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
@@ -748,9 +758,9 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
                     const localRatio = rect.width ? Math.max(0, Math.min(0.98, (e.clientX - rect.left) / rect.width)) : 0
                     seekGlobal(offsets.starts[i] + localRatio * durations[i])
                   }}
-                  title={`Panel ${clip.number} (${formatClock(durations[i])})`}
+                  title={`Panel ${clip.number} Take ${clip.takeNumber} (${formatClock(durations[i])})`}
                 >
-                  <span className="sp-clip-title">#{clip.number} · Panel {clip.number}</span>
+                  <span className="sp-clip-title">P{clip.number} · Take {clip.takeNumber}</span>
                   <Film size={13} className="sp-clip-icon" aria-hidden="true" />
                   <span className="sp-clip-dur">{formatClock(durations[i])}</span>
                 </button>
@@ -766,7 +776,15 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
   )
 }
 
-function AssetPicker({ assets, used, busy, error, onChoose, onClose }) {
+function PromptSpinner() {
+  return (
+    <div className="vw-prompt-spinner" role="status" aria-label="Updating video prompt">
+      <LoaderCircle size={24} className="production-spin" aria-hidden="true" />
+    </div>
+  )
+}
+
+function AssetPicker({ assets, used, busy, onChoose, onClose }) {
   const [query, setQuery] = useState('')
   const matches = assets.filter((asset) => !used.has(asset.id) && `${asset.name} ${asset.type}`.toLowerCase().includes(query.trim().toLowerCase()))
   return (
@@ -774,7 +792,6 @@ function AssetPicker({ assets, used, busy, error, onChoose, onClose }) {
       <label className="search video-asset-search">
         <input type="search" aria-label="Search project assets" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search project assets" data-initial-focus />
       </label>
-      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="video-asset-picker">
         {matches.map((asset) => (
           <button type="button" key={asset.id} disabled={busy} onClick={() => onChoose(asset.id)}>
@@ -801,14 +818,12 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     flushPanel, discardDraft, discardRefDraft, restoreDrafts, savePanel, currentRevision,
   } = useVideoPanelEdits(user, route)
   const [takeUpdates, setTakeUpdates] = useState({})
-  const [promptFailures, setPromptFailures] = useState({})
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [requests, setRequests] = useState({})
   const [pickerPanel, setPickerPanel] = useState(null)
   const [refinePanel, setRefinePanel] = useState(null)
   const [expandPrompt, setExpandPrompt] = useState(false)
   const [fullscreenTake, setFullscreenTake] = useState(null)
-  const [selectingTakeId, setSelectingTakeId] = useState('')
+  const [selectingTakeIds, setSelectingTakeIds] = useState(new Set())
   const [stitching, setStitching] = useState(false)
   const [playlist, setPlaylist] = useState(null)
   const [checked, setChecked] = useState([])
@@ -816,16 +831,14 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   const [timelineCollapsed, setTimelineCollapsed] = useState(() => {
     try { return localStorage.getItem('kronicle.video.timelineCollapsed') === 'true' } catch { return false }
   })
-  const [activeTakeIndex, setActiveTakeIndex] = useState(0)
-  const [dismissedRefNotice, setDismissedRefNotice] = useState(() => new Set())
-  const [showAllValidationIssues, setShowAllValidationIssues] = useState(false)
+  const [previewTakeId, setPreviewTakeId] = useState(null)
 
   useEffect(() => {
     try { localStorage.setItem('kronicle.video.timelineCollapsed', String(timelineCollapsed)) } catch { /* Optional */ }
   }, [timelineCollapsed])
 
   useEffect(() => { setChecked([]); setPlaylist(null) }, [route])
-  useEffect(() => { setActiveTakeIndex(0); setShotsOpen(false) }, [loadedPanel?.id])
+  useEffect(() => { setPreviewTakeId(null); setShotsOpen(false) }, [loadedPanel?.id])
 
   const update = loadedPanel && updates[loadedPanel.id]
   const basePanel = update && update.revision > loadedPanel.revision ? { ...loadedPanel, ...update } : loadedPanel
@@ -848,7 +861,29 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
         referencesChanged: Boolean((drafts[basePanel.id]?.text ?? basePanel.prompt).trim()) && basePanel.promptSignature !== derivedRefs.signature,
       }
     : basePanel
-  const pendingPrompt = usePendingProductionJob(user.uid, project.id, scriptId)
+  const pendingPanels = usePendingPromptPanels(user.uid, project.id, scriptId)
+  const [refreshingPanels, setRefreshingPanels] = useState([])
+  useEffect(() => {
+    if (!resource.refreshing && refreshingPanels.length) setRefreshingPanels([])
+  }, [resource.refreshing, refreshingPanels.length])
+
+  function panelBusy(id) {
+    return Boolean(requests[id] || pendingPanels.has(id) || refreshingPanels.includes(id))
+  }
+
+  function setPanelRequests(ids, operation) {
+    setRequests((current) => {
+      const next = { ...current }
+      for (const id of ids) {
+        if (operation) next[id] = operation
+        else delete next[id]
+      }
+      return next
+    })
+  }
+
+  const updatingPrompt = requests[panel?.id] === 'prompt' || pendingPanels.has(panel?.id) || refreshingPanels.includes(panel?.id)
+  const promptBusy = panelBusy(panel?.id)
   const panelRoute = panel ? `${route}/panels/${panel.id}` : null
   const canEdit = project.canEdit
   const panelEstimateRefCount = panel ? new Set(panel.references.map(({ imageNumber }) => imageNumber).filter(Boolean)).size : 0
@@ -872,6 +907,13 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   const pricingCatalog = useBilling()?.pricingCatalog ?? null
   const takeQuote = takeEstimate.quote
   const insufficientTakeCredits = Boolean(takeQuote && !takeQuote.canGenerate)
+  const takeEstimateError = !takeQuote && takeEstimate.error
+
+  useEffect(() => {
+    if (canEdit && takeEstimateError) {
+      toast.error('Could not estimate take credits', { description: takeEstimateError })
+    }
+  }, [canEdit, takeEstimateError])
 
   useEffect(() => {
     if (!data) return
@@ -888,7 +930,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     }
     function promptSettled({ detail }) {
       if (detail.projectId !== project.id || detail.scriptId !== scriptId || !detail.panelId) return
-      setPromptFailures((current) => ({ ...current, [detail.panelId]: detail.error || '' }))
+      const ids = detail.panelIds?.length ? detail.panelIds : [detail.panelId]
+      setRefreshingPanels((current) => [...current, ...ids])
       reload()
     }
     function assetUpdated({ detail }) {
@@ -906,7 +949,6 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
 
   function choosePanel(id) {
     if (panel && panel.id !== id) void flushPanel(panel.id).catch(() => {})
-    setError('')
     const next = new URLSearchParams(params)
     next.set('panel', id)
     setParams(next, { replace: true })
@@ -918,51 +960,50 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     return [...merged.values()].sort((first, second) => (second.createdAt ?? '').localeCompare(first.createdAt ?? ''))
   }
 
-  async function run(request, onSaved) {
-    setBusy(true)
-    setError('')
+  async function run(failureMessage, request, onSaved, operation = 'save') {
+    if (promptBusy) return
+    setPanelRequests([panel.id], operation)
+    let editsSaved = false
     try {
       await flushPanel(panel.id)
+      editsSaved = true
       const result = await request(currentRevision(panel))
       onSaved?.(result)
     } catch (err) {
-      setError(err.message)
+      if (editsSaved) toast.error(failureMessage, { description: err.message })
       if (err.status === 409) reload()
-    } finally { setBusy(false) }
+    } finally { setPanelRequests([panel.id], null) }
   }
 
   function updatePanel(values, onSaved) {
-    return run(() => savePanel(panel, values), onSaved)
+    return run('Could not save panel', () => savePanel(panel, values), onSaved)
   }
 
   function startPrompt(instructions = '') {
-    setPromptFailures((current) => ({ ...current, [panel.id]: '' }))
-    return run((revision) => api(user, `${panelRoute}/prompt`, { method: 'POST', body: { revision, instructions } }), ({ job }) => {
+    return run('Could not queue video prompt', (revision) => api(user, `${panelRoute}/prompt`, { method: 'POST', body: { revision, instructions } }), ({ job }) => {
       setRefinePanel(null)
       trackProductionJob(user.uid, project.id, job)
-    })
+      toast.info('Video prompt queued', { description: `Panel ${panel.number} will update in the background.` })
+    }, 'prompt')
   }
 
-  async function selectTake(takeId) {
-    if (!panelRoute || selectingTakeId) return
-    setSelectingTakeId(takeId)
-    setError('')
+  async function selectTake(takeId, selected) {
+    if (!panelRoute || selectingTakeIds.has(takeId)) return
+    setSelectingTakeIds((ids) => new Set(ids).add(takeId))
     try {
-      const { take } = await api(user, `${panelRoute}/takes/${encodeURIComponent(takeId)}/select`, { method: 'PATCH' })
-      setTakeUpdates((current) => {
-        const next = { ...current }
-        for (const item of takesFor(panel)) {
-          if (item.id === take.id) next[item.id] = { ...item, ...take, isSelected: true }
-          else if (item.isSelected) next[item.id] = { ...item, isSelected: false }
-        }
+      const { take } = await api(user, `${panelRoute}/takes/${encodeURIComponent(takeId)}/select`, {
+        method: 'PATCH', body: { selected },
+      })
+      setTakeUpdates((current) => ({ ...current, [take.id]: take }))
+      toast.success(`Panel ${panel.number} take ${selected ? 'added to' : 'removed from'} export`)
+    } catch (err) {
+      toast.error('Could not update export selection', { description: err.message })
+    } finally {
+      setSelectingTakeIds((ids) => {
+        const next = new Set(ids)
+        next.delete(takeId)
         return next
       })
-      toast.success('Take selected for stitching')
-    } catch (err) {
-      setError(err.message)
-      toast.error('Could not select take', { description: err.message })
-    } finally {
-      setSelectingTakeId('')
     }
   }
 
@@ -984,8 +1025,9 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   }
 
   async function generateBatch(items, prompts) {
-    setBusy(true)
-    setError('')
+    const ids = items.map(({ id }) => id)
+    if (!ids.length || ids.some(panelBusy)) return
+    setPanelRequests(ids, prompts ? 'prompt' : 'take')
     const failures = []
     try {
       if (prompts) {
@@ -1010,14 +1052,19 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
           } catch (err) { failures.push(`Panel ${item.number}: ${err.message}`) }
         }
         if (items.length > failures.length) toast.success(`Queued ${items.length - failures.length} takes`)
-        setError(failures.join(' · '))
+        if (failures.length) toast.error('Could not queue all takes', { description: failures.join(' · ') })
       }
-    } catch (err) { setError(err.message) }
-    finally { setBusy(false) }
+    } catch (err) {
+      toast.error('Could not queue batch', { description: err.message })
+    }
+    finally {
+      setPanelRequests(ids, null)
+    }
   }
 
   function startTake() {
-    return run((revision) => api(user, `${panelRoute}/takes`, {
+    if (!canStartTake) return
+    return run('Could not queue video take', (revision) => api(user, `${panelRoute}/takes`, {
       method: 'POST',
       body: {
         revision,
@@ -1028,8 +1075,9 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     }), ({ take }) => {
       notifyBillingUpdated()
       setTakeUpdates((current) => ({ ...current, [take.id]: take }))
-      setActiveTakeIndex(0)
+      setPreviewTakeId(take.id)
       trackVideoTakes(user.uid, project.id, scriptName, [take])
+      toast.info('Video take queued')
     })
   }
 
@@ -1069,13 +1117,18 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   const prompt = edit?.text ?? panel.prompt
   const hasPrompt = Boolean(prompt.trim())
   const takes = takesFor(panel)
-  const clampedTakeIndex = Math.min(activeTakeIndex, Math.max(0, takes.length - 1))
+  const previewIndex = takes.findIndex((take) => take.id === previewTakeId)
+  const activeTakeIndex = previewIndex >= 0 ? previewIndex : Math.max(0, takes.findIndex((take) => take.isSelected))
   const hasActiveTake = takes.some(pendingTake)
   const renderModel = data.renderModels.find(({ id }) => id === panel.renderModel)
   const referenceCount = new Set(panel.references.map(({ imageNumber }) => imageNumber).filter(Boolean)).size
   const tooManyReferences = renderModel.maxImages !== null && referenceCount > renderModel.maxImages
   const excludedCount = panel.references.filter(({ canInclude, included }) => canInclude && !included).length
-  const promptBusy = !!pendingPrompt || busy
+  const promptChecks = [
+    ...(panel.referencesChanged ? ['References changed. Review the @Image tags in the prompt.'] : []),
+    ...(tooManyReferences ? [`This panel uses ${referenceCount} images. Exclude references to stay within the ${renderModel.maxImages}-image limit for ${renderModel.name}.`] : []),
+    ...(panel.validation?.issues ?? []).map(({ message }) => message),
+  ]
   const canStartTake = canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences && !insufficientTakeCredits && !(takeEstimate.error && !takeQuote)
   const durations = Array.from({ length: renderModel.maxSeconds - renderModel.minSeconds + 1 }, (_, index) => renderModel.minSeconds + index)
   const firstShot = panel.shots[0]?.shotNumber
@@ -1084,6 +1137,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
 
   const batchPanels = data.panels.filter((item) => checked.includes(item.id))
   const toClips = (items) => items.flatMap((item) => takesFor(item)
+    .reverse()
+    .map((take, index) => ({ ...take, takeNumber: index + 1 }))
     .filter((take) => take.isSelected && take.status === 'completed' && take.videoUrl)
     .map((take) => {
       const s0 = item.shots?.[0]?.shotNumber
@@ -1091,6 +1146,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
       const range = s0 !== undefined ? (s0 === s1 ? `Shot ${s0}` : `Shots ${s0}–${s1}`) : ''
       return {
         id: take.id,
+        takeNumber: take.takeNumber,
         url: take.videoUrl,
         number: item.number,
         duration: take.duration ?? item.duration ?? 5,
@@ -1101,7 +1157,6 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   const clips = toClips(batchPanels)
   const allPlayableClips = toClips(data.panels)
 
-  const showRefChanged = panel.referencesChanged && !dismissedRefNotice.has(`${panel.id}:${panel.revision}`)
 
   const isDirty = Boolean(edit && edit.status !== 'saving')
   const autosaveStatus = edit?.status === 'failed'
@@ -1128,22 +1183,22 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   function handlePromptKeyDown(event) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault()
-      if (canEdit && !busy) void flushPanel(panel.id).catch(() => {})
+      if (canEdit && !promptBusy) void flushPanel(panel.id).catch(() => {})
     }
   }
 
   return (
     <section className={`vw-nle${timelineCollapsed ? ' is-timeline-collapsed' : ''}`} aria-label="Video Workspace">
-      <div className="vw-nle-main">
+      <fieldset className="vw-nle-main" disabled={updatingPrompt} aria-label={`Panel ${panel.number} controls`}>
         <TakeMonitor
           panel={panel}
           takes={takes}
-          activeTakeIndex={clampedTakeIndex}
-          setActiveTakeIndex={setActiveTakeIndex}
+          activeTakeIndex={activeTakeIndex}
+          onPreviewTake={setPreviewTakeId}
           models={data.renderModels}
           aspectRatio={data.aspectRatio}
           canEdit={canEdit}
-          selectingTakeId={selectingTakeId}
+          selectingTakeIds={selectingTakeIds}
           onSelectTake={selectTake}
           onFullscreen={setFullscreenTake}
         />
@@ -1160,41 +1215,37 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
               </div>
             </div>
             <div className="vw-nle-head-actions">
-              {canEdit && (
-                <>
-                  {hasPrompt ? (
-                    <button
-                      type="button"
-                      className="vw-nle-refine-btn"
-                      disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
-                      onClick={() => { setError(''); setRefinePanel(panel.id) }}
-                    >
-                      <Sparkles size={13} />
-                      <span>AI refine</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="vw-nle-refine-btn"
-                      disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
-                      onClick={() => startPrompt()}
-                    >
-                      <Sparkles size={13} />
-                      <span>Generate prompt</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="vw-pill-btn"
-                    disabled={!data.canGeneratePrompt || promptBusy || tooManyReferences}
-                    onClick={() => startPrompt()}
-                  >
-                    <RefreshCw size={12} />
-                    <span>Regenerate</span>
-                  </button>
-                </>
+              {hasPrompt ? (
+                <button
+                  type="button"
+                  className="vw-nle-refine-btn"
+                  disabled={!canEdit || !data.canGeneratePrompt || promptBusy || tooManyReferences}
+                  onClick={() => setRefinePanel(panel.id)}
+                >
+                  <Sparkles size={13} />
+                  <span>AI refine</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="vw-nle-refine-btn"
+                  disabled={!canEdit || !data.canGeneratePrompt || promptBusy || tooManyReferences}
+                  onClick={() => startPrompt()}
+                >
+                  <Sparkles size={13} />
+                  <span>Generate prompt</span>
+                </button>
               )}
-              <button type="button" className="vw-nav-btn" onClick={reload} aria-label="Refresh workspace" title="Refresh workspace">
+              <button
+                type="button"
+                className="vw-pill-btn"
+                disabled={!canEdit || !data.canGeneratePrompt || promptBusy || tooManyReferences}
+                onClick={() => startPrompt()}
+              >
+                <RefreshCw size={12} />
+                <span>Regenerate</span>
+              </button>
+              <button type="button" className="vw-nav-btn" disabled={promptBusy} onClick={reload} aria-label="Refresh workspace" title="Refresh workspace">
                 <RefreshCw size={13} />
               </button>
             </div>
@@ -1211,7 +1262,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     </span>
                   )}
                   {refAutosaveStatus && (
-                    <span className={`vw-save-pill ${refAutosaveStatus.cls}`} aria-live="polite" title={refDraft?.error || undefined}>
+                    <span className={`vw-save-pill ${refAutosaveStatus.cls}`} aria-live="polite">
                       <i aria-hidden="true" />
                       {refAutosaveStatus.text}
                     </span>
@@ -1220,7 +1271,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     <button
                       type="button"
                       className="vw-save-action-btn"
-                      disabled={busy}
+                      disabled={promptBusy}
                       title="Save reference changes now"
                       onClick={() => { void flushPanel(panel.id).catch(() => {}) }}
                     >
@@ -1231,7 +1282,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     <button
                       type="button"
                       className="vw-save-action-btn is-muted"
-                      disabled={busy}
+                      disabled={promptBusy}
                       onClick={() => discardRefDraft(basePanel)}
                     >
                       Discard
@@ -1242,7 +1293,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                   <button
                     type="button"
                     className="vw-text-btn"
-                    disabled={busy}
+                    disabled={promptBusy}
                     onClick={() => editReferences(basePanel, { ...effectiveRefs, excludedAssetIds: [] })}
                   >
                     Include all ({excludedCount})
@@ -1272,7 +1323,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                                 <button
                                   type="button"
                                   className="vw-ref-mini-btn"
-                                  disabled={busy}
+                                  disabled={promptBusy}
                                   title={excluded ? `Include ${asset.name}` : `Disable ${asset.name} for use`}
                                   aria-label={excluded ? `Include ${asset.name}` : `Disable ${asset.name} for use`}
                                   onClick={() => editReferences(basePanel, {
@@ -1288,7 +1339,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                               <button
                                 type="button"
                                 className="vw-ref-mini-btn is-remove"
-                                disabled={busy}
+                                disabled={promptBusy}
                                 title={`Remove ${asset.name}`}
                                 aria-label={`Remove ${asset.name}`}
                                 onClick={() => {
@@ -1323,15 +1374,14 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                 </div>
 
                 <div className="vw-nle-refs-fixed">
-                  {canEdit && (
-                    <button type="button" className="vw-ref-ctrl-btn" disabled={busy} onClick={() => { setError(''); setPickerPanel(panel.id) }}>
-                      <Plus size={13} aria-hidden="true" />
-                      <span>Add</span>
-                    </button>
-                  )}
+                  <button type="button" className="vw-ref-ctrl-btn" disabled={!canEdit || promptBusy} onClick={() => setPickerPanel(panel.id)}>
+                    <Plus size={13} aria-hidden="true" />
+                    <span>Add</span>
+                  </button>
                   <button
                     type="button"
                     className={`vw-ref-ctrl-btn${shotsOpen ? ' is-active' : ''}`}
+                    disabled={promptBusy}
                     aria-expanded={shotsOpen}
                     onClick={() => setShotsOpen((open) => !open)}
                   >
@@ -1364,7 +1414,16 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
               <div className="vw-nle-prompt-head">
                 <div className="vw-section-title">
                   <h3>Prompt</h3>
-                  <span className={`vw-save-pill ${autosaveStatus.cls}`} aria-live="polite">
+                  {promptChecks.length > 0 && (
+                    <button type="button" className="vw-pill-btn" disabled={updatingPrompt} onClick={() => toast.warning('Prompt checks', {
+                      description: <ul className="vw-toast-checks">{promptChecks.map((message, index) => <li key={index}>{message}</li>)}</ul>,
+                      duration: 12000,
+                    })}>
+                      <AlertTriangle size={12} aria-hidden="true" />
+                      Checks ({promptChecks.length})
+                    </button>
+                  )}
+                  <span hidden={updatingPrompt} className={`vw-save-pill ${autosaveStatus.cls}`} aria-live="polite">
                     <i aria-hidden="true" />
                     {autosaveStatus.text}
                   </span>
@@ -1372,7 +1431,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     <button
                       type="button"
                       className="vw-save-action-btn"
-                      disabled={busy}
+                      disabled={promptBusy}
                       title="Save prompt now (Ctrl+S)"
                       onClick={() => { void flushPanel(panel.id).catch(() => {}) }}
                     >
@@ -1383,7 +1442,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     <button
                       type="button"
                       className="vw-save-action-btn is-muted"
-                      disabled={busy}
+                      disabled={promptBusy}
                       onClick={() => discardDraft(panel)}
                     >
                       Discard
@@ -1395,87 +1454,26 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                   className="vw-nav-btn vw-nle-expand-head-btn"
                   aria-label="Expand prompt editor"
                   title="Expand prompt editor"
+                  disabled={promptBusy}
                   onClick={() => setExpandPrompt(true)}
                 >
                   <Maximize2 size={12} />
                 </button>
               </div>
 
-              <div className="vw-nle-prompt-box">
-                <VideoPromptInput
-                  key={panel.id}
-                  value={prompt}
-                  references={panel.references}
-                  readOnly={!canEdit || busy}
-                  onChange={(text) => { setPromptFailures((current) => ({ ...current, [panel.id]: '' })); editPrompt(panel, text) }}
-                  onBlur={() => { void flushPanel(panel.id).catch(() => {}) }}
-                />
-              </div>
-
-              <div className="vw-notices">
-                {pendingPrompt && <p className="vw-notice" role="status"><LoaderCircle size={13} className="production-spin" /> The production agent is updating this panel in the background.</p>}
-                {showRefChanged && (
-                  <p className="vw-notice is-warn vw-notice-dismiss" role="status">
-                    <AlertTriangle size={13} aria-hidden="true" />
-                    <span>References changed — review any @Image tags in the prompt.</span>
-                    <button type="button" aria-label="Dismiss notice" onClick={() => setDismissedRefNotice((prev) => new Set(prev).add(`${panel.id}:${panel.revision}`))}>
-                      <X size={13} />
-                    </button>
-                  </p>
-                )}
-                {tooManyReferences && <p className="vw-notice is-error" role="status">This panel uses {referenceCount} images. Exclude references to stay within {renderModel.name}’s {renderModel.maxImages}-image limit.</p>}
-                {canEdit && data.outputContract?.needsReview && (
-                  <p className="vw-notice is-error" role="alert">
-                    Project output settings need review ({data.aspectRatio}). Open Overview → Review output settings to confirm before rendering.
-                  </p>
-                )}
-                {panel.validation?.issues?.length > 0 && (
-                  <div className="vw-notice is-warn" role="status" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                        <AlertTriangle size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: showAllValidationIssues ? 'normal' : 'nowrap' }}>
-                          {panel.validation.issues.length === 1
-                            ? panel.validation.issues[0].message
-                            : `${panel.validation.issues.length} prompt checks: ${panel.validation.issues[0].message}`}
-                        </span>
-                      </span>
-                      {panel.validation.issues.length > 1 && (
-                        <button
-                          type="button"
-                          className="vw-pill-btn"
-                          style={{ flexShrink: 0, padding: '2px 8px', fontSize: 11 }}
-                          aria-expanded={showAllValidationIssues}
-                          onClick={() => setShowAllValidationIssues((v) => !v)}
-                        >
-                          {showAllValidationIssues ? 'Hide' : `Show all (${panel.validation.issues.length})`}
-                        </button>
-                      )}
-                    </div>
-                    {showAllValidationIssues && panel.validation.issues.length > 1 && (
-                      <ul style={{ margin: '2px 0 0 18px', padding: 0, fontSize: 12 }}>
-                        {panel.validation.issues.map((issue, idx) => (
-                          <li key={`${issue.code}-${idx}`}>{issue.message}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-                {canEdit && !data.canGenerateTake && <p className="vw-notice">Configure ArgoLink on the backend to generate takes.</p>}
-                {canEdit && takeQuote && insufficientTakeCredits && (
-                  <InsufficientCreditsNotice
-                    requiredCredits={takeQuote.requiredCredits}
-                    availableCredits={takeQuote.availableCredits}
-                    walletRestricted={takeQuote.walletRestricted}
-                    compact
+              <div className="vw-nle-prompt-box" aria-busy={updatingPrompt}>
+                {updatingPrompt ? <PromptSpinner /> : (
+                  <VideoPromptInput
+                    key={panel.id}
+                    value={prompt}
+                    references={panel.references}
+                    readOnly={!canEdit || promptBusy}
+                    onChange={(text) => editPrompt(panel, text)}
+                    onBlur={() => { void flushPanel(panel.id).catch(() => {}) }}
                   />
                 )}
-                {canEdit && takeEstimate.error && !takeQuote && <p className="vw-notice is-error" role="alert">{takeEstimate.error}</p>}
-                {refDraft?.error && <p className="vw-notice is-error" role="alert">{refDraft.error}</p>}
-                {edit?.error && <p className="vw-notice is-error" role="alert">{edit.error}</p>}
-                {promptFailures[panel.id] && <p className="vw-notice is-error" role="alert">{promptFailures[panel.id]}</p>}
-                {error && !pickerPanel && !refinePanel && <p className="vw-notice is-error" role="alert">{error}</p>}
               </div>
+
             </section>
           </div>
 
@@ -1541,8 +1539,10 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
               </div>
             </div>
 
-            {canEdit && (
-              <button type="button" className="vw-generate-btn vw-nle-gen-cta" disabled={!canStartTake} onClick={startTake}>
+            <div className="vw-nle-gen-actions">
+              <button type="button" className="vw-generate-btn vw-nle-gen-cta" disabled={!canStartTake}
+                title={canEdit && !data.canGenerateTake ? 'Configure ArgoLink on the backend to generate takes' : undefined}
+                onClick={startTake}>
                 {hasActiveTake ? <LoaderCircle size={15} className="production-spin" /> : <Clapperboard size={15} aria-hidden="true" />}
                 <span>
                   {hasActiveTake
@@ -1550,10 +1550,17 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                     : `Generate take${takeQuote ? ` · ${formatCredits(takeQuote.requiredCredits)} Credits` : takeEstimate.loading ? ' · …' : ''}`}
                 </span>
               </button>
-            )}
+              {!canEdit && <span className="vw-save-pill"><LockKeyhole size={12} aria-hidden="true" /> Read only</span>}
+              {canEdit && insufficientTakeCredits && (
+                <Link to="/app/billing" className="vw-pill-btn"
+                  title={takeQuote.walletRestricted ? 'Your credit wallet is restricted' : `Required ${formatCredits(takeQuote.requiredCredits)} credits, available ${formatCredits(takeQuote.availableCredits)}`}>
+                  {takeQuote.walletRestricted ? 'View billing status' : 'Purchase more credits'}
+                </Link>
+              )}
+            </div>
           </footer>
         </main>
-      </div>
+      </fieldset>
 
       <SequenceTimeline
         panels={data.panels}
@@ -1567,7 +1574,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
         canEdit={canEdit}
         canGeneratePrompt={data.canGeneratePrompt}
         canGenerateTake={data.canGenerateTake}
-        promptBusy={promptBusy}
+        promptBusy={batchPanels.some(({ id }) => panelBusy(id))}
         stitching={stitching}
         batchPanels={batchPanels}
         clips={clips}
@@ -1585,24 +1592,26 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
       )}
       {expandPrompt && (
         <Modal title={`Panel ${panel.number} — Prompt editor`} close={() => setExpandPrompt(false)} className="vw-expand-prompt-dialog">
-          <div className="vw-expanded-prompt" onKeyDownCapture={handlePromptKeyDown}>
-            <VideoPromptInput
-              key={`${panel.id}-expanded`}
-              value={prompt}
-              references={panel.references}
-              readOnly={!canEdit || busy}
-              onChange={(text) => { setPromptFailures((current) => ({ ...current, [panel.id]: '' })); editPrompt(panel, text) }}
-              onBlur={() => { void flushPanel(panel.id).catch(() => {}) }}
-            />
+          <div className="vw-expanded-prompt" aria-busy={updatingPrompt} onKeyDownCapture={handlePromptKeyDown}>
+            {updatingPrompt ? <PromptSpinner /> : (
+              <VideoPromptInput
+                key={`${panel.id}-expanded`}
+                value={prompt}
+                references={panel.references}
+                readOnly={!canEdit || promptBusy}
+                onChange={(text) => editPrompt(panel, text)}
+                onBlur={() => { void flushPanel(panel.id).catch(() => {}) }}
+              />
+            )}
             <div className="vw-expanded-footer">
               <span className={`vw-save-pill ${autosaveStatus.cls}`}><i aria-hidden="true" />{autosaveStatus.text}</span>
               {canEdit && isDirty && (
-                <button type="button" className="vw-save-action-btn" disabled={busy} onClick={() => { void flushPanel(panel.id).catch(() => {}) }}>
+                <button type="button" className="vw-save-action-btn" disabled={promptBusy} onClick={() => { void flushPanel(panel.id).catch(() => {}) }}>
                   {edit?.status === 'failed' ? 'Retry' : 'Save'}
                 </button>
               )}
               <span className="vw-char-count">{prompt.length.toLocaleString()} / 12,000</span>
-              <button type="button" className="button button-primary compact" onClick={() => { void flushPanel(panel.id).catch(() => {}); setExpandPrompt(false) }}>Done</button>
+              <button type="button" className="button button-primary compact" disabled={promptBusy} onClick={() => { void flushPanel(panel.id).catch(() => {}); setExpandPrompt(false) }}>Done</button>
             </div>
           </div>
         </Modal>
@@ -1612,9 +1621,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
         <AssetPicker
           assets={data.assets}
           used={new Set(panel.references.map(({ id }) => id))}
-          busy={busy}
-          error={error}
-          onClose={() => { setPickerPanel(null); setError('') }}
+          busy={promptBusy}
+          onClose={() => setPickerPanel(null)}
           onChoose={(id) => {
             if (effectiveRefs.removedAssetIds.includes(id)) {
               editReferences(basePanel, {
@@ -1632,14 +1640,13 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
         />
       )}
       {refinePanel === panel.id && (
-        <Modal title="Refine video prompt" busy={busy} close={() => { setRefinePanel(null); setError('') }}>
+        <Modal title="Refine video prompt" busy={promptBusy} close={() => setRefinePanel(null)}>
           <form className="project-form" onSubmit={(event) => {
             event.preventDefault()
             const instructions = new FormData(event.currentTarget).get('instructions').trim()
             if (instructions) startPrompt(instructions)
           }}>
-            <label>Requested changes<textarea name="instructions" placeholder="Describe what should change in the prompt" rows={5} required maxLength={4000} data-initial-focus /></label>
-            {error && <p className="form-error" role="alert">{error}</p>}
+            <label>Requested changes<textarea disabled={promptBusy} name="instructions" placeholder="Describe what should change in the prompt" rows={5} required maxLength={4000} data-initial-focus /></label>
             <div className="form-actions"><button type="submit" className="button button-primary" disabled={promptBusy}>Refine prompt</button></div>
           </form>
         </Modal>

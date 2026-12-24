@@ -523,7 +523,7 @@ function MediaLibraryPanel({ user, project }) {
 
 function JobCenterPanel({ user, project }) {
   const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/jobs`)
-  const runsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/production/runs`)
+  const runsRes = useResource(user, null)
   const txRes = useResource(user, '/billing/transactions?limit=30')
   const [statusFilter, setStatusFilter] = useSessionDraft(user, project.id + ':job-filter', '')
   const [receipt, setReceipt] = useState(null)
@@ -579,11 +579,12 @@ function JobCenterPanel({ user, project }) {
             <option value="cancelled">Cancelled</option>
           </select>
         </label>
-        <button type="button" className="vw-pill-btn" disabled={fetching} onClick={() => { res.reload(); runsRes.reload(); txRes.reload() }}>
+        <button type="button" className="vw-pill-btn" disabled={fetching} onClick={() => { res.reload(); txRes.reload() }}>
           <RefreshCw size={12} /> Refresh
         </button>
       </div>
 
+          {runsRes.data && <>
           <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Autonomous Production Runs ({runsRes.data ? runs.length : '…'})</strong>
           {!runsRes.data ? <Feedback resource={runsRes} loading="Loading production runs…" /> : runs.length === 0 ? (
             <p className="po-empty-note" style={{ marginBottom: 10 }}>No autonomous runs match this filter.</p>
@@ -606,6 +607,7 @@ function JobCenterPanel({ user, project }) {
             </ul>
           )}
 
+          </>}
           <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Workflow Jobs ({res.data ? jobs.length : '…'})</strong>
           {!res.data ? <Feedback resource={res} loading="Loading jobs…" /> : jobs.length === 0 ? (
             <p className="po-empty-note" style={{ marginBottom: 12 }}>No workflow jobs match this filter.</p>
@@ -686,7 +688,7 @@ export const studioOverviewTabs = [
   ['analytics', 'Analytics', BarChart3, 'Track accepted duration, credits, takes and job performance.'],
   ['preflight', 'Preflight & Arena', ShieldCheck, 'Check episode readiness and compare exact model quotes before rendering.'],
   ['library', 'Media Library', FolderSearch, 'Find reusable ready assets from your authorized projects.'],
-  ['jobs', 'Job Center', Layers, 'Monitor autonomous runs, workflow jobs and credit receipts.'],
+  ['jobs', 'Job Center', Layers, 'Monitor workflow jobs and credit receipts.'],
   ['bible', 'Continuity Bible', BookMarked, 'Maintain reusable, versioned creative guidance across episodes.'],
   ['reviews', 'Reviews', CheckCircle2, 'Request creative reviews and follow approval decisions.'],
   ['modes', 'Quality Modes', Sliders, 'Compare and apply output quality presets.'],

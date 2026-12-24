@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { api } from './auth'
 import { sameRefs } from './panelReferences'
 
@@ -183,6 +184,7 @@ export function useVideoPanelEdits(user, route) {
         }
       }
     })().catch((error) => {
+      toast.error('Could not save panel edits', { description: error.message })
       window.clearTimeout(entry.promptTimer)
       window.clearTimeout(entry.refTimer)
       entry.promptTimer = undefined

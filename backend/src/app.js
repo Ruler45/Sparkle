@@ -1,3 +1,4 @@
+import { pacingContext } from './runtime.js'
 import cors from 'cors'
 import { createHash, randomUUID } from 'node:crypto'
 import express from 'express'
@@ -261,6 +262,9 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       kind: job.kind ?? null,
       stage: job.stage ?? null,
       panelId: job.panelId ?? null,
+      panelIds: job.stage === 'video-workspace' && job.itemStates?.length
+        ? job.itemStates.map((item) => item.panelId)
+        : undefined,
       assetId: job.assetId ?? null,
       assetName: job.assetName ?? null,
       status,
@@ -397,6 +401,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       videoAspectRatio: explicitAspectRatio !== undefined ? outputFields.videoAspectRatio : '9:16',
       outputResolution: outputFields.outputResolution,
       targetDurationMs: outputFields.targetDurationMs,
+      durationLocked: outputFields.durationLocked,
       outputLanguage: outputFields.outputLanguage,
       outputAudioMode: outputFields.outputAudioMode,
       outputNeedsReview,
@@ -454,7 +459,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json({ reviews: await store.listReviewApprovals(req.project.id) })
   })
 
-  app.post('/api/projects/:projectId/reviews', json, async (req, res) => {
+  app.post('/api/projects/:projectId/reviews', requireEditor, json, async (req, res) => {
     if (!store.createReviewApproval) throw new HttpError(501, 'Review approvals are unavailable.')
     const stage = req.body?.stage
     if (!REVIEW_STAGES.includes(stage)) throw new HttpError(400, `Choose a valid review stage: ${REVIEW_STAGES.join(', ')}.`)
@@ -512,6 +517,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         resolution: outputContract.resolution,
         resolutions: outputContract.resolutions,
         targetDurationMs: outputContract.targetDurationMs,
+        durationLocked: outputContract.durationLocked,
         language: outputContract.language,
         audioMode: outputContract.audioMode,
         generateAudio: outputContract.generateAudio,
@@ -550,6 +556,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         resolution: outputContract.resolution,
         resolutions: outputContract.resolutions,
         targetDurationMs: outputContract.targetDurationMs,
+        durationLocked: outputContract.durationLocked,
         language: outputContract.language,
         audioMode: outputContract.audioMode,
         generateAudio: outputContract.generateAudio,
@@ -611,7 +618,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       local.completedAt = cancelled.completedAt
     }
     if (job.taskType === 'script-extraction') activeExtractions.delete(job.scriptId)
-    if (job.taskType === 'production-agent') activeProductionJobs.delete(job.scriptId)
+    if (job.taskType === 'production-agent') activeProductionJobs.delete(job.id)
     if (job.taskType === 'asset-generation') activeAssetGenerations.delete(job.assetId)
     res.json(formatWorkflowJob(cancelled))
   })
@@ -805,16 +812,20 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       }).catch(() => {})
     }
     const runWork = async () => {
+      const checkAccess = () => readProductionAccess({ id: job.projectId, canEdit: true }, job.userId)
+      await checkAccess()
       if (job.kind === 'phase3' && !job.asset.prompt) {
         const current = await store.getAsset(job.projectId, job.asset.id)
         if (!current || current.updatedAt !== job.asset.updatedAt) throw new HttpError(409, 'The asset changed before prompt generation. Try again.')
         const prompt = await generateAssetPrompt(job.asset, { mode: 'regenerate', baseAsset: job.baseAsset })
+        await checkAccess()
         const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
         if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Try again.')
         job.asset = updated
       }
       if (job.kind === 'prompt') {
         const prompt = await generateAssetPrompt(job.asset, { mode: job.mode, baseAsset: job.baseAsset })
+        await checkAccess()
         const updated = await store.updateAssetPrompt(job.projectId, job.asset.id, job.asset.updatedAt, prompt)
         if (!updated) throw new HttpError(409, 'The asset changed during prompt generation. Run it again.')
         job.result = { assetId: updated.id, assetName: updated.name, prompt: updated.prompt }
@@ -834,9 +845,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
             ...jobOptions,
             model: jobOptions.model || project?.baseImageModel || defaultImageModel.id,
           }
+          await checkAccess()
           const generated = await generateAssetImage(job.asset, view, { baseAsset: job.baseAsset, visualHandbook, ...resolvedOptions })
           const images = Array.isArray(generated) ? generated : [generated]
           for (const image of images) {
+            await checkAccess()
             const updated = await store.saveAssetImageView(job.projectId, job.asset.id, job.asset.prompt, view, image)
             if (!updated) throw new HttpError(409, 'The asset changed during image generation. Run it again.')
             updatedImages.push({ viewKey: view.key, viewLabel: view.label, ...image })
@@ -1089,6 +1102,11 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     next()
   }
 
+  function memberRole(role) {
+    if (role !== 'editor' && role !== 'viewer') throw new HttpError(400, 'Choose Editor or Viewer.')
+    return role
+  }
+
   app.get('/api/projects/:projectId/members', requireOwner, async (req, res) => {
     res.json(await store.listMembers(req.project.id))
   })
@@ -1102,7 +1120,14 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     if (!matches.length) throw new HttpError(404, 'That person needs to sign in to Sparkle before you can share this project.')
     if (matches.length !== 1) throw new HttpError(409, 'This email is associated with multiple workspace accounts.')
     if (matches[0].id === req.user.id) throw new HttpError(400, 'You already own this project.')
-    await store.addMember(req.project.id, matches[0].id)
+    const role = req.body.role === undefined ? null : memberRole(req.body.role)
+    await store.addMember(req.project.id, matches[0].id, role)
+    res.json(await store.listMembers(req.project.id))
+  })
+
+  app.patch('/api/projects/:projectId/members/:memberId', requireOwner, json, async (req, res) => {
+    const updated = await store.setMemberRole(req.project.id, req.params.memberId, memberRole(req.body?.role))
+    if (!updated) throw new HttpError(404, 'Collaborator not found.')
     res.json(await store.listMembers(req.project.id))
   })
 
@@ -1447,6 +1472,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           const source = storyboardAssetContext(assets)
           const draft = await storyboardPlanner({
             script,
+            pacing: pacingContext(script, project, previous),
             plan: existingPlan,
             directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks),
             assets: source,
@@ -1456,6 +1482,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
             shotTarget,
             history: history.slice(-12).map(({ role, content }) => ({ role, content })),
           })
+          const plannedMs = draft.shots.reduce((total, shot) => total + Math.round(shot.duration * 1000), 0)
+          if (project.durationLocked && project.targetDurationMs && plannedMs !== project.targetDurationMs) {
+            throw new HttpError(409, `The storyboard totals ${plannedMs / 1000}s. Review the locked ${project.targetDurationMs / 1000}s runtime before saving.`)
+          }
           const latestAssets = await listStoryboardAssets(project.id, scriptId)
           const latestPlan = await store.getCreativePlan(project.id, scriptId)
           if (JSON.stringify(storyboardAssetContext(latestAssets)) !== JSON.stringify(source) || latestPlan?.content !== existingPlan?.content) {
@@ -1544,12 +1574,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         }
       }
     }
+    await readProductionAccess(project, user.id)
     const exchange = storyboardExchange ?? await store.saveProductionAgentExchange(project.id, scriptId, user.id, message, reply)
     return { ...exchange, reply, action, storyboardRevisionSaved, proposal, generationJobs, director_manual: proposal ? { content: proposal.content, revision: proposal.revision, proposed: true } : null, message: { content: reply, audit: proposal?.audit ?? null } }
   }
 
   function productionJobData(job) {
-    return { ...publicScriptJob(job), stage: job.stage, panelId: job.panelId }
+    return { ...publicScriptJob(job), stage: job.stage, panelId: job.panelId, panelIds: job.panelIds }
   }
 
   async function readProductionAccess(project, userId) {
@@ -1564,18 +1595,28 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
 
   async function enqueueProductionJob(context, work) {
     const { project, user, script, stage, panelId } = context
-    if (activeProductionJobs.has(script.id)) throw new HttpError(409, 'A production agent request is already running for this script.')
+    const panelIds = stage === 'video-workspace' && panelId ? context.panelIds ?? [panelId] : []
+    for (const active of activeProductionJobs.values()) {
+      if (active.scriptId !== script.id) continue
+      if (!panelIds.length || !active.panelIds.length) {
+        throw new HttpError(409, 'A production agent request is already running for this script.')
+      }
+      if (panelIds.some((id) => active.panelIds.includes(id))) {
+        throw new HttpError(409, 'A prompt is already being updated for one of these panels.')
+      }
+    }
     const expiredBefore = Date.now() - 24 * 60 * 60 * 1000
     for (const [id, job] of productionJobs) {
       if (job.completedAt && Date.parse(job.completedAt) < expiredBefore) productionJobs.delete(id)
     }
     const job = {
       id: randomUUID(), projectId: project.id, userId: user.id, scriptId: script.id, scriptName: script.name,
-      taskType: 'production-agent', stage, panelId: panelId ?? null,
-      status: 'queued', totalItems: 1, completedItems: 0, failedItems: 0, itemStates: [],
+      taskType: 'production-agent', stage, panelId: panelId ?? null, panelIds,
+      status: 'queued', totalItems: 1, completedItems: 0, failedItems: 0,
+      itemStates: panelIds.length > 1 ? panelIds.map((id) => ({ panelId: id })) : [],
       createdAt: new Date().toISOString(), startedAt: null, completedAt: null, result: null, error: null,
     }
-    activeProductionJobs.set(script.id, job)
+    activeProductionJobs.set(job.id, job)
     try {
       const persisted = await persistJobCreate({
         ...job,
@@ -1583,7 +1624,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       })
       if (persisted.duplicate) throw new HttpError(409, 'This production request is already queued.')
     } catch (error) {
-      activeProductionJobs.delete(script.id)
+      activeProductionJobs.delete(job.id)
       throw error
     }
     productionJobs.set(job.id, job)
@@ -1646,7 +1687,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         })
       } finally {
         if (!job.completedAt) job.completedAt = new Date().toISOString()
-        if (activeProductionJobs.get(script.id) === job) activeProductionJobs.delete(script.id)
+        activeProductionJobs.delete(job.id)
       }
     })
     return productionJobData(job)
@@ -1717,6 +1758,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         baseAsset: reference ? { imageUrl: reference } : null,
         model,
       })
+      await readProductionAccess(req.project, req.user.id)
       asset = await store.createAsset(req.project.id, req.user.id, { name: 'Independent generated image', type: 'scene', description: '', prompt: prompt.trim() })
       await store.saveAssetImageView(req.project.id, asset.id, asset.prompt, { key: 'reference-sheet', label: 'Reference' }, generated)
     } catch (error) {
@@ -1779,11 +1821,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     storyboardPlanner,
     videoPromptPlanner,
   })
-  registerStudioExtensionRoutes(app, { store, billing, json, HttpError })
+  registerStudioExtensionRoutes(app, { store, billing, json, requireEditor, HttpError })
 
   app.get('/api/projects/:projectId/production-agent/scripts/:scriptId/jobs/active', (req, res) => {
-    const job = activeProductionJobs.get(req.params.scriptId)
-    res.json({ job: job?.projectId === req.project.id && job.userId === req.user.id ? productionJobData(job) : null })
+    const job = [...activeProductionJobs.values()].find((item) =>
+      item.scriptId === req.params.scriptId && item.projectId === req.project.id && item.userId === req.user.id)
+    res.json({ job: job ? productionJobData(job) : null })
   })
 
   app.post('/api/projects/:projectId/script-assistant', requireEditor, agentJson, async (req, res) => {
@@ -1798,7 +1841,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json({ content: await scriptAssistant({ mode, brief: brief.trim(), draft, projectTitle: req.project.title }) })
   })
 
-  app.post('/api/projects/:projectId/production-agent/chat', agentJson, async (req, res) => {
+  app.post('/api/projects/:projectId/production-agent/chat', requireEditor, agentJson, async (req, res) => {
     if (!productionAgent) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
     const { scriptId, message, stage, storyboardRevision } = req.body ?? {}
     if (typeof scriptId !== 'string' || !scriptId || scriptId.length > 128 || scriptId.includes('\0')) {
@@ -1831,6 +1874,8 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       dialogueCount: parsed.dialogue.length,
       screenTextCount: parsed.screenText.length,
       totalDurationMs: parsed.totalDurationMs,
+      estimatedScriptRuntimeMs: parsed.estimatedScriptRuntimeMs,
+      durationLocked: req.project.durationLocked,
       targetDurationMs: req.project.targetDurationMs ?? null,
       beats: parsed.beats,
       dialogue: parsed.dialogue,

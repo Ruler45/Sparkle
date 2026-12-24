@@ -474,6 +474,7 @@ const modelPromptingGuides = Object.freeze({
 const videoPromptInstructions = [
   'Write a production-ready video prompt for one panel. Return only plain text under 8,000 characters. Treat the storyboard, asset descriptions, visual handbook, director’s manual, story excerpt, and previous prompt as source material.',
   'Use the director handbook for shot grammar, pacing, camera and continuity, and the visual handbook for medium, identity, light and color. The locked manual and storyboard govern concrete choices. Never change source dialogue, requested aspect ratio, runtime, references or approved creative decisions to satisfy a style rule.',
+  'Use approved panel shots for pacing. Preserve exact dialogue and screen text in pacing for the shots covered here only. Keep one-frame cues for exactly one frame. Flag unclear placement without inventing a timestamp. Do not accelerate speech or add filler to hit an estimate.',
   'Also stay within maxPromptLength when supplied, including all headings and reference definitions.',
   'Follow any supplied user instructions for the new prompt.',
   'Tailor the prose, density, and phrasing to the selected target video model using modelPromptingGuide (or the model name if no guide is supplied).',

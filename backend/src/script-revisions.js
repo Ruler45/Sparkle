@@ -8,8 +8,39 @@ const timestamp = String.raw`(?:\d+:)?\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?`
 const timecodeBeatRegex = new RegExp(
   String.raw`^\s*(?:[-*•]\s+)?(?:#{1,6}\s+)?(?:\*\*)?\[?(${timestamp})\s*s?\s*(?:--?>|→|[–—-])\s*(${timestamp})\s*s?\]?(?:\*\*)?(?:\s*[:–—-]\s*|\s+|$)(.*)$`,
 )
-const dialogueRegex = /(?:^|[.!?\]]\s+|\s)([A-Z][A-Za-z0-9 '\-]{0,28}(?:\s+V\.O\.)?)\s*:\s*["“]([^"”]+)["”]/g
-const screenTextRegex = /\b(?:UI\s+([^.\n]+)|(?:one-frame\s+)?warning\s+([A-Z0-9][A-Z0-9 .!?:,'\-/]+?)(?=\s*(?:\.|→|->|$))|title\s+([A-Z0-9][A-Z0-9 '&\-]{0,40}))/gi
+const dialogueRegex = /(?:^|[\s;])([A-Z][\p{L}\d'-]*(?:\s+(?:[A-Z][\p{L}'-]*|\d+)){0,2}(?:\s+\(?(?:V\.O\.|O\.S\.)\)?)?)\s*:\s*["\u201c]([^"\u201d]+)["\u201d]/gu
+const overlayLabel = /\b(?:(one[- ]frame|1[- ]frame|single[- ]frame|one[- ]frame flash)\s+)?(warning|title(?:\s+card)?|end title|ui(?: window)?|system(?: window| message)?|on[- ]screen text|screen text|text on screen|overlay|insert text)\b(?:\s*\((one[- ]frame|1[- ]frame)\))?\s*(?::|[\u2013\u2014-]\s+|\s+(?=[A-Z"\u201c]))/gi
+const exactFrame = /\b(?:one|1|single)[ -]frame\b/i
+const cleanLine = line => line.trim().replace(/^(?:>\s*|#{1,6}\s+|[-*]\s+)+/, '').replace(/\*\*|__|`/g, '').trim()
+const unquote = text => text.trim().replace(/^["\u201c](.*)["\u201d]$/, '$1')
+
+function extractOverlays(body, lineIndex, lines) {
+  const entries = []
+  // Mask spoken words, keeping source offsets intact for inline cues.
+  const visible = body.replace(/["\u201c][^"\u201d]*["\u201d]/g, (value) => '"'+ ' '.repeat(value.length - 2) + '"')
+  for (const match of visible.matchAll(overlayLabel)) {
+    const label = match[2].toLowerCase()
+    const kind = label.includes('title') ? 'title' : label === 'warning' ? 'warning' : 'ui'
+    const start = match.index + match[0].length
+    let value = body.slice(start).trim()
+    if (/^["\u201c]/.test(value)) value = value.match(/^["\u201c]([^"\u201d]+)["\u201d]/)?.[1] ?? value
+    else value = value.split(/\s*(?:\u2192|->|[.]\s+|[;]\s+|\s+\((?:one|1)[ -]frame\))/i)[0].replace(kind === 'warning' ? /$^/ : /\.$/, '')
+    if (!value && !match.index) {
+      const parts = []
+      for (let i = lineIndex + 1; i < lines.length; i++) {
+        const next = cleanLine(lines[i])
+        if (!next || timecodeBeatRegex.test(next) || /^(?:TITLE|WARNING|UI|SYSTEM WINDOW|CUT TO|INT\.|EXT\.|FADE OUT)\b/i.test(next) ||
+            /^[A-Z][\w -]*:\s*["\u201c]/.test(next) || /^(?:INT\.|EXT\.|CUT TO)/.test(next)) break
+        if (parts.length && (kind !== 'ui' || !/^(?:[A-Z\d\s:/?.!_-]+|["\u201c].*)$/.test(next))) break
+        parts.push(unquote(next))
+      }
+      value = parts.join('\n')
+    }
+    if (!value || (!match[0].includes(':') && /^[a-z]/.test(value))) continue
+    entries.push({ kind, text: value, oneFrame: exactFrame.test(match[0]) || exactFrame.test(body.slice(0, start)) || exactFrame.test(body.slice(start).match(/^[^.;]*?\((?:one|1)[ -]frame\)/i)?.[0] ?? '') })
+  }
+  return entries
+}
 
 function toMs(token) {
   const s = String(token).trim()
@@ -25,6 +56,19 @@ function toMs(token) {
 /**
  * Extracts explicit timecoded beats, exact spoken dialogue lines, and screen-text cues.
  */
+function estimateUntimedScript(text, dialogue) {
+  if (!text.trim()) return null
+  const stated = cleanLine(text).match(/\b(?:runtime|running time|duration|length)\s*[:=-]?\s*(\d+:\d{2}(?::\d{2})?|\d+(?:\.\d+)?)\s*(minutes?|mins?|seconds?|secs?|s\b|m\b)?/i)
+  if (stated) {
+    const ms = toMs(stated[1])
+    if (ms > 0) return ms * (/^m/i.test(stated[2]) ? 60 : 1)
+  }
+  const words = text.trim().split(/\s+/).length
+  const spoken = dialogue.reduce((sum, entry) => sum + entry.text.split(/\s+/).length, 0)
+  const actions = text.split(/\n\s*\n|[.!?]\s+/).filter((part) => part.trim()).length
+  return Math.round(Math.max(1, spoken / 2.5 + Math.max(0, words - spoken) / 4 + actions * 1.2) * 1000)
+}
+
 export function parseScriptBeats(content = '') {
   const text = typeof content === 'string' ? content.replace(/\r\n/g, '\n') : ''
   const lines = text.split('\n')
@@ -34,7 +78,7 @@ export function parseScriptBeats(content = '') {
   const warnings = []
 
   lines.forEach((rawLine, lineIndex) => {
-    const line = rawLine.trim()
+    const line = cleanLine(rawLine)
     if (!line) return
 
     const match = line.match(timecodeBeatRegex)
@@ -70,14 +114,15 @@ export function parseScriptBeats(content = '') {
 
     const activeBeat = beats.length ? beats[beats.length - 1] : null
 
-    const cue = line.replace(/\*\*/g, '').match(/^([A-Z][A-Z0-9 '\-]{0,28}?)(?:\s*\((V\.O\.)\))?:?$/)
-    const nextLine = lines[lineIndex + 1]?.trim()
-    if (cue && nextLine && !/^(?:TITLE(?: CARD)?|ON-SCREEN TEXT|CUT TO|FADE OUT)$/.test(cue[1]) &&
-        !timecodeBeatRegex.test(nextLine) && !/^[A-Z\s]+:?$/.test(nextLine)) {
+    const cue = body.match(/^([A-Z][A-Z0-9 '\-]{0,28}?)(?:\s*\((V\.O\.|O\.S\.)\))?:?$/)
+    const nextLine = cleanLine(lines[lineIndex + 1] ?? '')
+    if (cue && nextLine && !/^(?:TITLE(?: CARD)?|END TITLE|ON-SCREEN TEXT|CUT TO|FADE OUT|UI|SYSTEM(?: WINDOW)?|WARNING|ACTION|SCENE|SFX|BLACK|SILENCE|CLOSE UP|WIDE SHOT|INSERT|TRANSITION)$/.test(cue[1]) &&
+        !timecodeBeatRegex.test(nextLine) && !/^(?:INT\.|EXT\.|CUT TO|FADE (?:OUT|IN)|\[|\(|[A-Z][\w .'-]*:|[A-Z\s]+:?$)/.test(nextLine) &&
+        !/^(?:The |A |An |Camera |We see |He |She |They |Cut to |Fade |Black[.])/i.test(nextLine.replace(/^["\u201c].*$/, ''))) {
       const entry = {
         beatId: activeBeat?.id ?? null,
         speaker: cue[1],
-        isVoiceOver: Boolean(cue[2]),
+        isVoiceOver: cue[2] === 'V.O.',
         text: nextLine.replace(/^>\s*/, '').replace(/^["“](.*)["”]$/, '$1'),
         line: lineIndex + 2,
       }
@@ -86,6 +131,7 @@ export function parseScriptBeats(content = '') {
     }
 
     for (const dm of body.matchAll(dialogueRegex)) {
+      if (/^(?:TITLE(?: CARD)?|END TITLE|UI|SYSTEM(?: WINDOW)?|ON-SCREEN TEXT|WARNING|ACTION|SFX|CAMERA|TEXT|CUT TO|OVERLAY|SCREEN TEXT|INSERT|SCENE)$/i.test(dm[1].trim()) || /(?:title|card|warning|window|on-screen text)$/i.test(dm[1])) continue
       const entry = {
         beatId: activeBeat?.id ?? null,
         speaker: dm[1].trim(),
@@ -97,44 +143,25 @@ export function parseScriptBeats(content = '') {
       if (activeBeat) activeBeat.dialogue.push(entry)
     }
 
-    for (const sm of body.matchAll(screenTextRegex)) {
-      const kind = sm[1] ? 'ui' : sm[2] ? 'warning' : 'title'
-      const value = (sm[1] || sm[2] || sm[3] || '').trim().replace(/[.\s]+$/, '')
-      if (!value) continue
+    const overlays = extractOverlays(body, lineIndex, lines)
+    if (exactFrame.test(body) && !overlays.length) {
+      const text = body.match(/(?:one|1|single)[ -]frame(?:\s+(?:flash|cue|insert))?[\s:()\u2014-]*["\u201c]?([A-Z][A-Z0-9 !?']{2,})/i)?.[1]
+      if (text && /^[A-Z0-9 !?']+$/.test(text)) overlays.push({ kind: 'warning', text: text.trim(), oneFrame: true })
+    }
+    for (const overlay of overlays) {
+      const inBeat = activeBeat && (match || lines.slice(activeBeat.line, lineIndex).every((source) => source.trim()))
       const entry = {
-        beatId: activeBeat?.id ?? null,
-        kind,
-        text: kind === 'warning' && !value.endsWith('.') && rawLine.includes(`${value}.`) ? `${value}.` : value,
-        oneFrame: /one-frame/i.test(sm[0]),
-        line: lineIndex + 1,
-        allocated: Boolean(activeBeat && activeBeat.startMs !== null && activeBeat.endMs !== null && activeBeat.endMs > activeBeat.startMs),
+        ...overlay, beatId: inBeat ? activeBeat.id : null, line: lineIndex + 1,
+        allocated: Boolean(inBeat && activeBeat.durationMs),
+      }
+      if (entry.oneFrame) {
+        entry.timing = 'one-frame'
+        entry.placement = /\b(?:first|opening) frame\b/i.test(body) ? 'first' :
+          /\b(?:last|final) frame\b/i.test(body) ? 'last' : 'unspecified'
+        if (entry.placement === 'unspecified') entry.needsPlacement = true
       }
       screenText.push(entry)
-      if (activeBeat) activeBeat.screenText.push(entry)
-    }
-
-    const standaloneTitle = line.replace(/\*\*/g, '').match(/^(?:TITLE(?:\s+CARD)?|END\s+TITLE)\s*:\s*(.+)$/i)
-    if (standaloneTitle && !match) {
-      const value = standaloneTitle[1].trim().replace(/^["“]|["”]$/g, '')
-      if (value) {
-        const prevLines = lines.slice(0, lineIndex).reverse()
-        let inCurrentBeat = false
-        for (const prev of prevLines) {
-          const t = prev.trim()
-          if (!t) break
-          if (timecodeBeatRegex.test(t)) { inCurrentBeat = true; break }
-        }
-        const entry = {
-          beatId: inCurrentBeat && activeBeat ? activeBeat.id : null,
-          kind: 'title',
-          text: value,
-          oneFrame: false,
-          line: lineIndex + 1,
-          allocated: Boolean(inCurrentBeat && activeBeat && activeBeat.startMs !== null && activeBeat.endMs !== null && activeBeat.endMs > activeBeat.startMs),
-        }
-        screenText.push(entry)
-        if (inCurrentBeat && activeBeat) activeBeat.screenText.push(entry)
-      }
+      if (inBeat) activeBeat.screenText.push(entry)
     }
   })
 
@@ -166,7 +193,8 @@ export function parseScriptBeats(content = '') {
     beats,
     dialogue,
     screenText,
-    totalDurationMs: totalDurationMs && totalDurationMs > 0 ? totalDurationMs : null,
+    totalDurationMs: totalDurationMs > 0 ? totalDurationMs : null,
+    estimatedScriptRuntimeMs: totalDurationMs > 0 ? totalDurationMs : estimateUntimedScript(text, dialogue),
     warnings,
   }
 }
@@ -191,12 +219,17 @@ export function parseScript(source = '', expectedOutput = {}) {
     fixSuggestion: 'Adjust the beat start/end timecodes so ranges are contiguous and non-overlapping.',
   }))
 
+  for (const cue of parsed.screenText.filter((entry) => entry.needsPlacement)) {
+    diagnostics.push({ code: 'FRAME_PLACEMENT_UNSPECIFIED', severity: 'warning', line: cue.line,
+      actual: `One frame requested for "${cue.text}".`, fixSuggestion: 'Confirm the exact frame within the shot.' })
+  }
+
   // Check strict title allocation when a target runtime is declared
   for (const overlay of parsed.screenText) {
     if (overlay.kind === 'title' && overlay.allocated === false && targetDurationMs !== null) {
       diagnostics.push({
         code: 'UNALLOCATED_TITLE_CARD',
-        severity: 'error',
+        severity: expectedOutput.durationLocked === true ? 'error' : 'warning',
         line: overlay.line ?? null,
         span: { line: overlay.line ?? null },
         expected: `Title "${overlay.text}" allocated inside 0–${(targetDurationMs / 1000).toFixed(1)}s`,
@@ -209,12 +242,12 @@ export function parseScript(source = '', expectedOutput = {}) {
   if (targetDurationMs && parsed.totalDurationMs && parsed.totalDurationMs !== targetDurationMs) {
     diagnostics.push({
       code: 'TARGET_DURATION_MISMATCH',
-      severity: parsed.totalDurationMs > targetDurationMs ? 'error' : 'warning',
+      severity: expectedOutput.durationLocked ? 'error' : 'info',
       line: null,
       span: null,
       expected: `${targetDurationMs / 1000}s`,
       actual: `${parsed.totalDurationMs / 1000}s`,
-      fixSuggestion: `Adjust beat timecodes to end at ${targetDurationMs / 1000}s (or document an intentional runtime override).`,
+      fixSuggestion: expectedOutput.durationLocked ? 'Check the planned shots against the locked target.' : 'Let the director adjust pacing to fit the scene.',
     })
   }
 
@@ -234,6 +267,7 @@ export function parseScript(source = '', expectedOutput = {}) {
     textOverlays: parsed.screenText,
     screenText: parsed.screenText,
     totalDurationMs: parsed.totalDurationMs,
+    estimatedScriptRuntimeMs: parsed.estimatedScriptRuntimeMs,
     warnings: parsed.warnings,
     diagnostics,
     hasHardErrors,

@@ -210,6 +210,31 @@ test('sharing grants access to one project and revoking it removes that access',
   assert.deepEqual((await request('/projects', 'collaborator')).body, [])
 })
 
+test('owners can grant and change access per project without granting sharing rights', async (t) => {
+  const request = await startTestApi(t, { owner: 'writer', collaborator: 'writer', outsider: 'producer' })
+  const created = await request('/projects', 'owner', 'POST', { title: 'Shared episode' })
+  const project = `/projects/${created.body.id}`
+  const members = `${project}/members`
+  const invite = (email, role) => request(members, 'owner', 'POST', { email, role })
+  const setRole = (role, user = 'owner') => request(`${members}/collaborator`, user, 'PATCH', { role })
+  assert.equal((await invite('collaborator@example.test', 'owner')).status, 400)
+  const shared = await invite('collaborator@example.test', 'editor')
+  assert.equal(shared.body[0].role, 'editor')
+  assert.equal((await request('/projects', 'collaborator')).body[0].canEdit, true)
+  assert.equal((await request(project, 'collaborator', 'PATCH', { title: 'Edited episode' })).status, 200)
+  assert.equal((await setRole('viewer', 'collaborator')).status, 403)
+  assert.equal((await setRole('admin')).status, 400)
+  assert.equal((await request(`${members}/outsider`, 'owner', 'PATCH', { role: 'editor' })).status, 404)
+  assert.equal((await setRole('viewer')).body[0].role, 'viewer')
+  assert.equal((await request(project, 'collaborator')).body.canEdit, false)
+  assert.equal((await request(project, 'collaborator', 'PATCH', { title: 'Blocked edit' })).status, 403)
+  assert.equal((await setRole('editor')).body[0].role, 'editor')
+  assert.equal((await request(project, 'collaborator')).body.canEdit, true)
+  await invite('outsider@example.test', 'viewer')
+  assert.equal((await request(project, 'outsider')).body.canEdit, false)
+  assert.equal((await request(project, 'outsider', 'PATCH', { title: 'Blocked edit' })).status, 403)
+})
+
 test('admins assign roles and producers can edit shared projects without managing sharing', async (t) => {
   const request = await startTestApi(t, { owner: 'writer', admin: 'admin' })
   const created = await request('/projects', 'owner', 'POST', { title: 'Second Light' })

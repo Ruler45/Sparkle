@@ -38,7 +38,7 @@ export const videoWorkspaceSchema = `
 const panelFields = `id, prompt, added_asset_ids AS "addedAssetIds", excluded_asset_ids AS "excludedAssetIds",
   removed_asset_ids AS "removedAssetIds", prompt_signature AS "promptSignature", render_model AS "renderModel",
   render_duration AS "renderDuration", render_resolution AS resolution, render_audio AS "generateAudio", revision`
-const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, status,
+const takeFields = `id, panel_id AS "panelId", script_id AS "scriptId", model, duration, media_duration_ms AS "mediaDurationMs", status,
   video_url AS "videoUrl", progress, error, is_selected AS "isSelected", output_snapshot AS "outputSnapshot", created_at AS "createdAt",
   COALESCE(json_extract(settings, '$.resolution'), '720p') AS resolution,
   COALESCE(json_extract(settings, '$.aspectRatio'), '9:16') AS "aspectRatio",
@@ -90,14 +90,13 @@ export function createVideoWorkspaceStore(db) {
     WHERE id = ? AND status = 'queued'`)
   const confirmSubmission = db.prepare(`UPDATE production_video_takes SET status = 'running', request_id = ?, updated_at = ?
     WHERE id = ? AND status = 'submitting'`)
-  const updateTake = db.prepare(`UPDATE production_video_takes SET status = ?, video_url = ?, progress = ?, error = ?, updated_at = ?
+  const updateTake = db.prepare(`UPDATE production_video_takes SET status = ?, video_url = ?, progress = ?, error = ?, updated_at = ?, media_duration_ms = COALESCE(?, media_duration_ms)
     WHERE id = ? AND status IN ('submitting', 'running')`)
   const failInterrupted = db.prepare(`UPDATE production_video_takes SET status = 'failed', error = ?, updated_at = ?
     WHERE status = 'submitting' AND updated_at < ?`)
-  const clearSelectedTake = db.prepare(`UPDATE production_video_takes SET is_selected = 0
-    WHERE project_id = ? AND script_id = ? AND panel_id = ?`)
-  const markSelectedTake = db.prepare(`UPDATE production_video_takes SET is_selected = 1, updated_at = ?
-    WHERE project_id = ? AND script_id = ? AND panel_id = ? AND id = ? AND status = 'completed'`)
+  const markSelectedTake = db.prepare(`UPDATE production_video_takes SET is_selected = ?, updated_at = ?
+    WHERE project_id = ? AND script_id = ? AND panel_id = ? AND id = ? AND status = 'completed'
+    RETURNING ${takeFields}`)
 
   return {
     listVideoPanels: (scriptId, modelId) => listPanels.all(scriptId, modelId).map(readPanel),
@@ -138,29 +137,14 @@ export function createVideoWorkspaceStore(db) {
     pendingVideoTakes: (before) => pendingTakes.all(before),
     claimVideoTake: (id) => Boolean(claimTake.run(new Date().toISOString(), id).changes),
     confirmVideoSubmission: (id, requestId) => confirmSubmission.run(requestId, new Date().toISOString(), id),
-    updateVideoTake(id, { status, videoUrl = null, progress = null, error = null }) {
-      updateTake.run(status, videoUrl, progress, error, new Date().toISOString(), id)
+    updateVideoTake(id, { status, videoUrl = null, progress = null, error = null, duration }) {
+      updateTake.run(status, videoUrl, progress, error, new Date().toISOString(), status === 'completed' && duration > 0 ? Math.round(duration * 1000) : null, id)
     },
     failInterruptedVideoSubmissions(before) {
       failInterrupted.run('The server stopped before it could confirm the submission. Check ArgoLink Generation Tasks before starting another take.', new Date().toISOString(), before)
     },
-    selectVideoTake(projectId, scriptId, panelId, takeId) {
-      db.exec('BEGIN IMMEDIATE')
-      try {
-        const now = new Date().toISOString()
-        const existing = getTake.get(projectId, takeId)
-        if (!existing || existing.scriptId !== scriptId || existing.panelId !== panelId || existing.status !== 'completed') {
-          db.exec('ROLLBACK')
-          return null
-        }
-        clearSelectedTake.run(projectId, scriptId, panelId)
-        markSelectedTake.run(now, projectId, scriptId, panelId, takeId)
-        db.exec('COMMIT')
-        return readTake(getTake.get(projectId, takeId))
-      } catch (error) {
-        if (db.isTransaction) db.exec('ROLLBACK')
-        throw error
-      }
+    selectVideoTake(projectId, scriptId, panelId, takeId, selected = true) {
+      return readTake(markSelectedTake.get(selected ? 1 : 0, new Date().toISOString(), projectId, scriptId, panelId, takeId))
     },
   }
 }

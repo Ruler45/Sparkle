@@ -39,8 +39,9 @@ export function createPostgresPlanningStore(pool) {
     revision, locked, updated_at AS "updatedAt" FROM creative_plans WHERE project_id=$1 AND script_id=$2`, [projectId, scriptId])
   const authorize = async (client, projectId, userId) => {
     const user = await one(client, 'SELECT * FROM users WHERE id=$1', [userId])
-    const project = await one(client, `SELECT id, owner_id AS "ownerId", type FROM projects WHERE id=$1 AND
-      (owner_id=$2 OR EXISTS (SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2))`, [projectId, userId])
+    const project = await one(client, `SELECT p.id, p.owner_id AS "ownerId", p.type, m.member_role AS "memberRole"
+      FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=$2
+      WHERE p.id=$1 AND (p.owner_id=$2 OR m.user_id IS NOT NULL)`, [projectId, userId])
     let activePlan = null
     if (user && !workspaceRoles.has(user.role)) {
       activePlan = await one(client, `SELECT plan_id AS "planId", plan_name_snapshot AS "planName", plan_price_paise_snapshot AS "pricePaise"
