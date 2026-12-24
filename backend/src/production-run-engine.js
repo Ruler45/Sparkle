@@ -412,6 +412,86 @@ export function createProductionRunEngine({
       }
     }
 
+    async function compilePanelsForRun({ run, project, user, script, outputContract, memo }) {
+      let panels = memo.panels ?? []
+      if (!panels.length) {
+        const table = memo.table || await store.getStoryboardTable(project.id, script.id)
+        if (table?.shots?.length) {
+          const shots = table.shots.map((shot, idx) => ({
+            ...shot,
+            shotNumber: shot.shotNumber ?? shot.number ?? idx + 1,
+            duration: Number(shot.duration || 5),
+          }))
+          panels = groupVideoShots({ shots }, outputContract.model)
+          memo.panels = panels
+        }
+      }
+      if (!panels.length) {
+        return { ok: false, status: 'blocked', errorCode: 'MISSING_DEPENDENCY', message: 'Storyboard has no grouped panels to compile.' }
+      }
+      const allAssets = [...(await getScriptAssetsList(project.id, script.id)), ...(await getScriptVariantsList(project.id, script.id))]
+      const readyAssets = allAssets.filter((a) => Boolean(a.imageUrl))
+      const manual = memo.plan || await store.getCreativePlan(project.id, script.id)
+      const compiled = []
+      const jobIds = []
+      const receiptIds = []
+      let totalCaptured = 0
+
+      for (let idx = 0; idx < panels.length; idx += 1) {
+        const panel = panels[idx]
+        const refAssets = readyAssets.slice(0, outputContract.model.maxImages ?? readyAssets.length)
+        const renderSeconds = Math.max(
+          outputContract.model.minSeconds ?? 1,
+          Math.min(outputContract.model.maxSeconds ?? 15, Math.round(panel.renderSeconds ?? panel.duration ?? 5)),
+        )
+        let promptText = ''
+        if (videoPromptPlanner) {
+          const metered = await runMeteredLlm({
+            run, project, user, label: `Run ${run.id.slice(0, 8)} — video prompt (panel ${idx + 1})`,
+            // EXACT production signature from backend/src/video-workspace.js
+            fn: () => videoPromptPlanner({
+              modelId: outputContract.model.id,
+              model: outputContract.model.name,
+              maxPromptLength: outputContract.model.maxPromptLength ?? 8000,
+              duration: panel.duration ?? renderSeconds,
+              renderSeconds,
+              aspectRatio: outputContract.aspectRatio,
+              generateAudio: outputContract.generateAudio,
+              visualHandbook: memo.handbooks.visual,
+              directorsHandbook: memo.handbooks.director,
+              directorManual: manual?.content,
+              storyName: script.name,
+              storyExcerpt: script.content.slice(0, 1500),
+              shots: (panel.shots || [panel]).map((s, sIdx) => ({
+                shotNumber: s.shotNumber ?? sIdx + 1,
+                duration: s.duration ?? renderSeconds,
+                videoDescription: s.videoDescription || s.description || '',
+                assetIds: s.assetIds ?? [],
+              })),
+              referenceImageCount: refAssets.length,
+              references: refAssets.map((a, i) => ({ tag: `@Image ${i + 1}`, id: a.id, name: a.name, description: a.description })),
+            }),
+          })
+          promptText = typeof metered.value === 'string' ? metered.value : String(metered.value?.prompt || '')
+          jobIds.push(...metered.jobIds)
+          receiptIds.push(...metered.receiptIds)
+          totalCaptured += metered.totalCaptured
+        } else {
+          const refTags = refAssets.map((a, i) => `@Image ${i + 1} (${a.name})`).join(', ')
+          const shotDesc = (panel.shots || [panel]).map((s) => s.description || s.action || s.lines || '').filter(Boolean).join(' ')
+          promptText = `${outputContract.aspectRatio} cinematic shot (${renderSeconds}s). ${shotDesc}${refTags ? ` References: ${refTags}.` : ''}`
+        }
+        compiled.push({
+          index: idx + 1,
+          duration: renderSeconds,
+          prompt: dedupeAdjacentReferenceTags(promptText.trim()),
+          referenceIds: refAssets.map((a) => a.id),
+        })
+      }
+      memo.compiledPanels = compiled
+      return { ok: true, compiled, jobIds, receiptIds, totalCaptured }
+    }
+
     switch (toolName) {
       case 'get_run_context': {
         const assets = await getScriptAssetsList(project.id, script.id)
@@ -987,86 +1067,16 @@ export function createProductionRunEngine({
       }
 
       case 'compile_video_prompt': {
-        let panels = memo.panels ?? []
-        if (!panels.length) {
-          const table = memo.table || await store.getStoryboardTable(project.id, script.id)
-          if (table?.shots?.length) {
-            const shots = table.shots.map((shot, idx) => ({
-              ...shot,
-              shotNumber: shot.shotNumber ?? shot.number ?? idx + 1,
-              duration: Number(shot.duration || 5),
-            }))
-            panels = groupVideoShots({ shots }, outputContract.model)
-            memo.panels = panels
-          }
-        }
-        const allAssets = [...(await getScriptAssetsList(project.id, script.id)), ...(await getScriptVariantsList(project.id, script.id))]
-        const readyAssets = allAssets.filter((a) => Boolean(a.imageUrl))
-        const manual = memo.plan || await store.getCreativePlan(project.id, script.id)
-        const compiled = []
-        const jobIds = []
-        const receiptIds = []
-        let totalCaptured = 0
-
-        for (let idx = 0; idx < panels.length; idx += 1) {
-          const panel = panels[idx]
-          const refAssets = readyAssets.slice(0, outputContract.model.maxImages ?? readyAssets.length)
-          const renderSeconds = Math.max(
-            outputContract.model.minSeconds ?? 1,
-            Math.min(outputContract.model.maxSeconds ?? 15, Math.round(panel.renderSeconds ?? panel.duration ?? 5)),
-          )
-          let promptText = ''
-          if (videoPromptPlanner) {
-            const metered = await runMeteredLlm({
-              run, project, user, label: `Run ${run.id.slice(0, 8)} — video prompt (panel ${idx + 1})`,
-              // EXACT production signature from backend/src/video-workspace.js
-              fn: () => videoPromptPlanner({
-                modelId: outputContract.model.id,
-                model: outputContract.model.name,
-                maxPromptLength: outputContract.model.maxPromptLength ?? 8000,
-                duration: panel.duration ?? renderSeconds,
-                renderSeconds,
-                aspectRatio: outputContract.aspectRatio,
-                generateAudio: outputContract.generateAudio,
-                visualHandbook: memo.handbooks.visual,
-                directorsHandbook: memo.handbooks.director,
-                directorManual: manual?.content,
-                storyName: script.name,
-                storyExcerpt: script.content.slice(0, 1500),
-                shots: (panel.shots || [panel]).map((s, sIdx) => ({
-                  shotNumber: s.shotNumber ?? sIdx + 1,
-                  duration: s.duration ?? renderSeconds,
-                  videoDescription: s.videoDescription || s.description || '',
-                  assetIds: s.assetIds ?? [],
-                })),
-                referenceImageCount: refAssets.length,
-                references: refAssets.map((a, i) => ({ tag: `@Image ${i + 1}`, id: a.id, name: a.name, description: a.description })),
-              }),
-            })
-            promptText = typeof metered.value === 'string' ? metered.value : String(metered.value?.prompt || '')
-            jobIds.push(...metered.jobIds)
-            receiptIds.push(...metered.receiptIds)
-            totalCaptured += metered.totalCaptured
-          } else {
-            const refTags = refAssets.map((a, i) => `@Image ${i + 1} (${a.name})`).join(', ')
-            const shotDesc = (panel.shots || [panel]).map((s) => s.description || s.action || s.lines || '').filter(Boolean).join(' ')
-            promptText = `${outputContract.aspectRatio} cinematic shot (${renderSeconds}s). ${shotDesc}${refTags ? ` References: ${refTags}.` : ''}`
-          }
-          compiled.push({
-            index: idx + 1,
-            duration: renderSeconds,
-            prompt: dedupeAdjacentReferenceTags(promptText.trim()),
-            referenceIds: refAssets.map((a) => a.id),
-          })
-        }
-        memo.compiledPanels = compiled
+        const compiledResult = await compilePanelsForRun({ run, project, user, script, outputContract, memo })
+        if (!compiledResult.ok) return compiledResult
         return {
           ok: true,
-          message: `Compiled ${compiled.length} render-ready video prompt(s). Ledger-captured: ${totalCaptured} credits.`,
-          artifactIds: compiled.map((p) => `${script.id}:prompt:${p.index}`),
-          jobIds, receiptIds,
-          output: { panelCount: compiled.length, panels: compiled },
-          chargeDelta: totalCaptured,
+          message: `Compiled ${compiledResult.compiled.length} render-ready video prompt(s). Ledger-captured: ${compiledResult.totalCaptured} credits.`,
+          artifactIds: compiledResult.compiled.map((p) => `${script.id}:prompt:${p.index}`),
+          jobIds: compiledResult.jobIds,
+          receiptIds: compiledResult.receiptIds,
+          output: { panelCount: compiledResult.compiled.length, panels: compiledResult.compiled },
+          chargeDelta: compiledResult.totalCaptured,
           alreadySettledBudget: true,
         }
       }
@@ -1074,13 +1084,35 @@ export function createProductionRunEngine({
       case 'preflight_and_quote': {
         const billingCheck = assertBillingAvailable()
         if (!billingCheck.ok) return billingCheck
-        let compiled = memo.compiledPanels ?? []
+        let compiled = Array.isArray(memo.compiledPanels) && memo.compiledPanels.length ? memo.compiledPanels : []
+        let compileTask = null
         if (!compiled.length) {
           const runTasks = await store.listRunTasks(run.id)
-          const compileTask = runTasks.find((t) => t.taskType === 'compile_video_prompt' && t.status === 'succeeded')
-          if (Array.isArray(compileTask?.output?.panels)) {
+          compileTask = runTasks.find((t) => t.taskType === 'compile_video_prompt' && t.status === 'succeeded') || null
+          if (Array.isArray(compileTask?.output?.panels) && compileTask.output.panels.length) {
             compiled = compileTask.output.panels
             memo.compiledPanels = compiled
+          }
+        }
+        let recoveryChargeDelta = 0
+        let recoveryJobIds = []
+        let recoveryReceiptIds = []
+        if (!compiled.length) {
+          // Recover runs where an earlier version marked compile_video_prompt succeeded with 0 panels after resume.
+          const compiledResult = await compilePanelsForRun({ run, project, user, script, outputContract, memo })
+          if (!compiledResult.ok) return compiledResult
+          compiled = compiledResult.compiled
+          recoveryChargeDelta = compiledResult.totalCaptured
+          recoveryJobIds = compiledResult.jobIds
+          recoveryReceiptIds = compiledResult.receiptIds
+          if (compileTask) {
+            await store.updateRunTask(compileTask.id, {
+              output: { panelCount: compiled.length, panels: compiled },
+              artifactIds: compiled.map((p) => `${script.id}:prompt:${p.index}`),
+              capturedCredits: (compileTask.capturedCredits || 0) + recoveryChargeDelta,
+              jobIds: [...(compileTask.jobIds || []), ...recoveryJobIds],
+              receiptIds: [...(compileTask.receiptIds || []), ...recoveryReceiptIds],
+            })
           }
         }
         if (!compiled.length) {
@@ -1130,7 +1162,8 @@ export function createProductionRunEngine({
         return {
           ok: true,
           message: `RENDER_READY receipt created: ${quotes.length} panel(s) preflight passed, exact catalog quote ${totalRenderCredits} credits. Zero video jobs submitted.`,
-          receiptIds: quotes.map((q) => q.quoteId).filter(Boolean),
+          jobIds: recoveryJobIds,
+          receiptIds: [...recoveryReceiptIds, ...quotes.map((q) => q.quoteId).filter(Boolean)],
           output: {
             stopBoundary: 'RENDER_READY',
             videoJobsSubmitted: 0,
@@ -1140,7 +1173,8 @@ export function createProductionRunEngine({
             modelId: outputContract.videoModelId,
             quotes,
           },
-          chargeDelta: 0,
+          chargeDelta: recoveryChargeDelta,
+          ...(recoveryChargeDelta > 0 ? { alreadySettledBudget: true } : {}),
         }
       }
 

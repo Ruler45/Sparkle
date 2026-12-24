@@ -428,9 +428,11 @@ test('Handbooks: autonomous preparation snapshots selected catalog entries and p
   }
 })
 
-test('Resume at 15/16 hydrates compiledPanels from persisted compile_video_prompt output', async (t) => {
+test('Resume at 15/16 hydrates compiledPanels or recovers empty compile_video_prompt output', async (t) => {
   const { store, request, seedMoonseedProject, waitForRunTerminal } = await startAutonomousTestApi(t)
   const { project, script } = await seedMoonseedProject()
+  const { asset } = store.createAssetForScript(project.id, 'owner', script.id, { name: 'Nia', description: 'Hero', prompt: '', type: 'character' })
+  store.saveStoryboardExchange(project.id, 'owner', script, null, [{ number: 1, duration: 5, description: 'Nia on bridge.', lines: '', assetIds: [asset.id] }], 'Draft', 'Ready')
   const start = await request(`/projects/${project.id}/production/runs`, 'owner', 'POST', {
     scriptId: script.id, mode: 'prepare', prepCap: 3000, autoExecute: false,
   })
@@ -443,7 +445,7 @@ test('Resume at 15/16 hydrates compiledPanels from persisted compile_video_promp
     } else if (task.taskType === 'compile_video_prompt') {
       await store.updateRunTask(task.id, {
         status: 'succeeded',
-        output: { panelCount: 1, panels: [{ index: 1, duration: 5, prompt: '16:9 anime bridge shot.', referenceIds: [] }] },
+        output: { panelCount: 0, panels: [] },
       })
     } else {
       await store.updateRunTask(task.id, { status: 'succeeded' })
@@ -455,4 +457,6 @@ test('Resume at 15/16 hydrates compiledPanels from persisted compile_video_promp
   const terminal = await waitForRunTerminal(project.id, runId)
   assert.equal(terminal.run.state, 'RENDER_READY', JSON.stringify(terminal.run))
   assert.ok(terminal.run.summary?.renderQuote?.totalRenderCredits > 0)
+  const updatedCompile = (await store.listRunTasks(runId)).find((tk) => tk.taskType === 'compile_video_prompt')
+  assert.ok(updatedCompile?.output?.panels?.length > 0)
 })
