@@ -7888,3 +7888,7 @@ body:has(.pl-page) { overflow: hidden; }
 .autonomous-run-form input, .autonomous-run-form select { display:block; box-sizing:border-box; width:100%; min-width:0; min-height:36px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:#171a21; color:inherit; font:inherit; }
 .autonomous-run-form input:focus-visible, .autonomous-run-form select:focus-visible { outline:2px solid #eabb68; outline-offset:2px; }
 @media(max-width:680px) { .autonomous-run-form .field-pair { grid-template-columns:1fr; } }
+/* Shared P2 controls, aligned rather than browser-native inline inputs. */
+.p2-form label { display:grid; gap:6px; min-width:0; font-size:.8rem; color:var(--muted); }
+.p2-form input:not([type="checkbox"]), .p2-form textarea, .p2-form select, .p2-panel > label > select { box-sizing:border-box; width:100%; min-width:0; min-height:36px; padding:8px 10px; color:inherit; font:inherit; background:#171a21; border:1px solid var(--line); border-radius:7px; }
+.p2-form :is(input,select,textarea):focus-visible { outline:2px solid #eabb68; outline-offset:2px; }

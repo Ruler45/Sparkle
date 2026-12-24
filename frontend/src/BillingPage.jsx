@@ -1,8 +1,9 @@
 import { CheckCircle2, Coins, CreditCard, FileText, HelpCircle, History, LoaderCircle, Lock, Receipt, RefreshCw, Sparkles } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api } from './auth'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import {
   computeCreditMeter,
   formatCredits,
@@ -95,41 +96,24 @@ const billingTerms = [
 export function BillingPage() {
   const { user, profile, refreshProfile } = useOutletContext()
   const billing = useBilling()
-  const [tab, setTab] = useState('plans')
-  const [plans, setPlans] = useState([])
-  const [paymentsEnabled, setPaymentsEnabled] = useState(false)
-  const [transactions, setTransactions] = useState([])
-  const [payments, setPayments] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [tab, setTab] = useSessionDraft(user, 'billing:tab', 'plans')
+  const planResource = useResource(user, '/billing/plans')
+  const txResource = useResource(user, '/billing/transactions?limit=100')
+  const paymentResource = useResource(user, '/billing/payments?limit=100')
+  const plans = planResource.data?.plans ?? []
+  const transactions = txResource.data?.transactions ?? []
+  const payments = paymentResource.data?.payments ?? []
+  const paymentsEnabled = Boolean(planResource.data?.paymentsEnabled)
+  const resources = [planResource, txResource, paymentResource]
+  const loading = resources.some(r => r.loading || r.refreshing)
+  const activeResource = ({ plans: planResource, usage: txResource, payments: paymentResource })[tab]
   const [buyingPlanId, setBuyingPlanId] = useState('')
   const [confirmation, setConfirmation] = useState(null)
   const [error, setError] = useState('')
 
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [plansData, txData, payData] = await Promise.all([
-        api(user, '/billing/plans'),
-        api(user, '/billing/transactions?limit=100'),
-        api(user, '/billing/payments?limit=100'),
-      ])
-      setPlans(plansData.plans ?? [])
-      setPaymentsEnabled(Boolean(plansData.paymentsEnabled))
-      setTransactions(txData.transactions ?? [])
-      setPayments(payData.payments ?? [])
-      await billing?.refreshWallet()
-    } catch (err) {
-      setError(err.message || 'Could not load billing details.')
-    } finally {
-      setLoading(false)
-    }
-  }, [user, billing?.refreshWallet])
-
-  useEffect(() => {
-    void loadAll()
-  }, [user])
-
+  async function loadAll() {
+    await Promise.all([...resources.map(r => r.reload()), billing?.refreshWallet()])
+  }
   async function purchasePlan(plan) {
     if (!paymentsEnabled) {
       toast.error('Payments are not yet configured on the server.')
@@ -273,6 +257,7 @@ export function BillingPage() {
         )}
 
         {error && <p className="form-error" role="alert">{error}</p>}
+        {activeResource?.data && activeResource.error && <Feedback resource={activeResource} />}
 
         <div className="billing-wallet-grid" aria-label="Wallet summary">
           <article className="billing-stat-card is-primary">
@@ -333,13 +318,13 @@ export function BillingPage() {
                 <h2>Purchase Sparkle Credits</h2>
                 <p>One-time prepaid packs with no automatic renewals or expiry. Credits are used for image &amp; video generation, prompt generation, and AI agent usage across your workspace.</p>
               </div>
-              {!paymentsEnabled && (
+              {planResource.data && !paymentsEnabled && (
                 <span className="billing-tag is-warn">Payments unavailable — gateway not configured</span>
               )}
             </div>
 
-            {loading && !plans.length ? (
-              <p className="feedback" role="status"><LoaderCircle size={15} className="asset-spinner" /> Loading plans…</p>
+            {!planResource.data ? (
+              <Feedback resource={planResource} loading="Loading plans…" />
             ) : (
               <div className="billing-plans-grid">
                 {plans.map((plan) => {
@@ -392,7 +377,7 @@ export function BillingPage() {
                 <p>Immutable ledger of purchases, generation holds, completed charges, and restored credits.</p>
               </div>
             </div>
-            {!transactions.length ? (
+            {!txResource.data ? <Feedback resource={txResource} loading="Loading credit history…" /> : !transactions.length ? (
               <div className="empty section-empty">
                 <span className="empty-icon"><History size={22} /></span>
                 <h3>No credit activity yet</h3>
@@ -437,7 +422,7 @@ export function BillingPage() {
                 <p>Invoices and payment confirmations for your Sparkle plan purchases.</p>
               </div>
             </div>
-            {!payments.length ? (
+            {!paymentResource.data ? <Feedback resource={paymentResource} loading="Loading payment history…" /> : !payments.length ? (
               <div className="empty section-empty">
                 <span className="empty-icon"><Receipt size={22} /></span>
                 <h3>No payments yet</h3>

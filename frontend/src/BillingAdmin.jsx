@@ -12,10 +12,11 @@ import {
   SlidersHorizontal,
   Unlock,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Navigate, useOutletContext } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api } from './auth'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { formatCredits, formatInr, formatInrFromPaise, notifyBillingUpdated } from './billing'
 import { Modal } from './Modal'
 
@@ -27,75 +28,35 @@ const dateTimeFmt = new Intl.DateTimeFormat('en-IN', {
 export function BillingAdmin() {
   const { user, profile } = useOutletContext()
   const isAdmin = profile?.role === 'admin'
-  const [tab, setTab] = useState('overview')
-  const [overview, setOverview] = useState(null)
-  const [plans, setPlans] = useState([])
-  const [models, setModels] = useState([])
-  const [wallets, setWallets] = useState([])
-  const [directoryUsers, setDirectoryUsers] = useState([])
-  const [payments, setPayments] = useState([])
-  const [jobs, setJobs] = useState([])
-  const [auditLogs, setAuditLogs] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [tab, setTab] = useSessionDraft(user, 'admin:billing-tab', 'overview')
+  const ov = useResource(user, isAdmin ? '/admin/billing/overview' : null)
+  const pl = useResource(user, isAdmin ? '/admin/billing/plans' : null)
+  const mp = useResource(user, isAdmin ? '/admin/billing/model-pricing' : null)
+  const wa = useResource(user, isAdmin ? '/admin/billing/wallets' : null)
+  const pa = useResource(user, isAdmin ? '/admin/billing/payments' : null)
+  const jb = useResource(user, isAdmin ? '/admin/billing/generation-jobs' : null)
+  const au = useResource(user, isAdmin ? '/admin/billing/audit' : null)
+  const us = useResource(user, isAdmin ? '/admin/users' : null)
+  const overview = ov.data
+  const plans = pl.data?.plans ?? []
+  const models = mp.data?.models ?? []
+  const wallets = wa.data?.wallets ?? []
+  const payments = pa.data?.payments ?? []
+  const jobs = jb.data?.jobs ?? []
+  const auditLogs = au.data?.logs ?? []
+  const directoryUsers = Array.isArray(us.data) ? us.data : []
+  const resources = [ov, pl, mp, wa, pa, jb, au, us]
+  const loading = resources.some(r => r.loading || r.refreshing)
+  const activeResource = ({ overview: ov, plans: pl, models: mp, wallets: wa, payments: pa, jobs: jb, audit: au })[tab]
   const [reconciling, setReconciling] = useState(false)
-
   const [planDialog, setPlanDialog] = useState(null)
   const [modelDialog, setModelDialog] = useState(null)
   const [adjustDialog, setAdjustDialog] = useState(null)
   const [saving, setSaving] = useState(false)
 
-  const loadAll = useCallback(async () => {
-    if (!isAdmin) return
-    setLoading(true)
-    setError('')
-    try {
-      const results = await Promise.allSettled([
-        api(user, '/admin/billing/overview'),
-        api(user, '/admin/billing/plans'),
-        api(user, '/admin/billing/model-pricing'),
-        api(user, '/admin/billing/wallets'),
-        api(user, '/admin/billing/payments'),
-        api(user, '/admin/billing/generation-jobs'),
-        api(user, '/admin/billing/audit'),
-        api(user, '/admin/users'),
-      ])
-      const labels = ['Overview', 'Plans', 'Model pricing', 'Wallets', 'Payments', 'Generation jobs', 'Audit log', 'Users']
-      const failures = []
-      const pick = (index) => {
-        const res = results[index]
-        if (res.status === 'fulfilled') return res.value
-        failures.push(`${labels[index]}: ${res.reason?.message || 'Failed to load'}`)
-        return null
-      }
-      const ov = pick(0)
-      const pl = pick(1)
-      const mp = pick(2)
-      const wa = pick(3)
-      const pa = pick(4)
-      const jb = pick(5)
-      const au = pick(6)
-      const us = pick(7)
-      if (ov) setOverview(ov)
-      if (pl) setPlans(pl.plans ?? [])
-      if (mp) setModels(mp.models ?? [])
-      if (wa) setWallets(wa.wallets ?? [])
-      if (pa) setPayments(pa.payments ?? [])
-      if (jb) setJobs(jb.jobs ?? [])
-      if (au) setAuditLogs(au.logs ?? [])
-      if (Array.isArray(us)) setDirectoryUsers(us)
-      if (failures.length) setError(failures.join(' · '))
-    } catch (err) {
-      setError(err.message || 'Could not load admin billing dashboard.')
-    } finally {
-      setLoading(false)
-    }
-  }, [user, isAdmin])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
-
+  async function loadAll() {
+    if (isAdmin) await Promise.all(resources.map(r => r.reload()))
+  }
   if (!isAdmin) return <Navigate to="/app" replace />
 
   async function runReconcile() {
@@ -258,7 +219,7 @@ export function BillingAdmin() {
             {cfg && <span className="asset-studio-count">Config {cfg.pricingVersion}</span>}
           </div>
           <div className="asset-studio-actions">
-            <button type="button" className="vw-pill-btn" onClick={() => void runReconcile()} disabled={reconciling}>
+            <button type="button" className="vw-pill-btn" onClick={() => void runReconcile()} disabled={reconciling || ov.loading || !ov.data}>
               <Activity size={14} className={reconciling ? 'asset-spinner' : ''} />
               <span>{reconciling ? 'Reconciling…' : 'Run reconciliation'}</span>
             </button>
@@ -286,7 +247,8 @@ export function BillingAdmin() {
       </header>
 
       <div className="billing-scroll">
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {activeResource && (!activeResource.data || activeResource.error) && <Feedback resource={activeResource} loading="Loading this billing section…" />}
+        {tab === 'wallets' && us.error && <Feedback resource={us} />}
 
         {pb?.alertTriggered && (
           <div className="billing-banner is-danger" role="alert">
@@ -424,7 +386,7 @@ export function BillingAdmin() {
           </div>
         )}
 
-        {tab === 'plans' && (
+        {tab === 'plans' && activeResource?.data && (
           <div className="billing-section">
             <div className="billing-section-head">
               <div><h2>Plans Management</h2><p>Whole-rupee one-time credit packs. Credit allocations derive automatically from BILLING_CREDITS_PER_INR.</p></div>
@@ -451,7 +413,7 @@ export function BillingAdmin() {
           </div>
         )}
 
-        {tab === 'models' && (
+        {tab === 'models' && activeResource?.data && (
           <div className="billing-section">
             <div className="billing-section-head">
               <div><h2>Model Pricing Catalogue</h2><p>Versioned ArgoLink USD rates. Edits bump the pricing version and do not retroactively affect existing reservations.</p></div>
@@ -480,7 +442,7 @@ export function BillingAdmin() {
           </div>
         )}
 
-        {tab === 'wallets' && (
+        {tab === 'wallets' && activeResource?.data && (
           <div className="billing-section">
             <div className="billing-section-head">
               <div><h2>User Wallets &amp; Adjustments</h2><p>Gifted credits are tracked separately from purchases and require confirmation, reason, and an immutable audit record.</p></div>
@@ -527,7 +489,7 @@ export function BillingAdmin() {
           </div>
         )}
 
-        {tab === 'payments' && (
+        {tab === 'payments' && activeResource?.data && (
           <div className="billing-section">
             <div className="billing-section-head"><div><h2>Payment Investigation</h2><p>Inspect Razorpay orders, captures, failures, and refunds needing review.</p></div></div>
             <div className="billing-table-wrap">
@@ -560,7 +522,7 @@ export function BillingAdmin() {
           </div>
         )}
 
-        {tab === 'jobs' && (
+        {tab === 'jobs' && activeResource?.data && (
           <div className="billing-section">
             <div className="billing-section-head"><div><h2>Generation Cost Investigation</h2><p>Inspect credit reservations, actual provider costs, retries, and ambiguous submissions.</p></div></div>
             <div className="billing-table-wrap">
@@ -594,7 +556,7 @@ export function BillingAdmin() {
           </div>
         )}
 
-        {tab === 'audit' && (
+        {tab === 'audit' && activeResource?.data && (
           <div className="billing-section">
             <div className="billing-section-head"><div><h2>Admin Audit Log</h2></div></div>
             <div className="billing-table-wrap">

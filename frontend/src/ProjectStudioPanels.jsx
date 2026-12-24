@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { BarChart3, BookMarked, CheckCircle2, Film, FolderSearch, Layers, Plus, RefreshCw, ShieldCheck, Sliders } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './auth'
-import { Feedback, useResource } from './Resource'
+import { Feedback, useResource, useSessionDraft } from './Resource'
 import { formatCredits } from './billing'
 
 const categories = ['style', 'character', 'voice', 'prop', 'location', 'state']
@@ -310,9 +310,9 @@ function PreflightArenaPanel({ user, project }) {
     user,
     activeScriptId ? `/projects/${encodeURIComponent(project.id)}/scripts/${encodeURIComponent(activeScriptId)}/preflight-summary` : null,
   )
-  const [modelA, setModelA] = useState('')
-  const [modelB, setModelB] = useState('')
-  const [duration, setDuration] = useState(5)
+  const [modelA, setModelA] = useSessionDraft(user, project.id + ':arena-model-a', '')
+  const [modelB, setModelB] = useSessionDraft(user, project.id + ':arena-model-b', '')
+  const [duration, setDuration] = useSessionDraft(user, project.id + ':arena-duration', 5)
   const [arenaResult, setArenaResult] = useState(null)
   const [manifest, setManifest] = useState(null)
   const [runtimeOverride, setRuntimeOverride] = useState(false)
@@ -320,7 +320,9 @@ function PreflightArenaPanel({ user, project }) {
   const [error, setError] = useState('')
 
   const effectiveA = modelA || models[0]?.id || ''
-  const effectiveB = modelB || models[1]?.id || models[0]?.id || ''
+  const effectiveB = modelB || models.find(m => m.id === project.baseVideoModel && m.id !== effectiveA)?.id || models.find(m => m.id !== effectiveA)?.id || models[0]?.id || ''
+  const quoteScope = JSON.stringify([effectiveA, effectiveB, Number(duration), project.outputResolution || '480p'])
+  const visibleArena = arenaResult?.scope === quoteScope ? arenaResult.data : null
 
   async function runCompare(event) {
     event.preventDefault()
@@ -332,7 +334,7 @@ function PreflightArenaPanel({ user, project }) {
         method: 'POST',
         body: { modelIds: [effectiveA, effectiveB], duration: Number(duration), resolution: project.outputResolution || '480p' },
       })
-      setArenaResult(data)
+      setArenaResult({ scope: quoteScope, data })
     } catch (err) {
       setError(err.message || 'Could not compare models.')
     } finally {
@@ -362,12 +364,15 @@ function PreflightArenaPanel({ user, project }) {
       {scripts.length > 0 && (
         <label style={{ display: 'block', marginBottom: 10 }}>
           Episode / script for preflight &amp; finishing
-          <select value={activeScriptId} onChange={(e) => { setScriptId(e.target.value); setManifest(null) }}>
+          <select value={activeScriptId} disabled={busy} onChange={(e) => { setScriptId(e.target.value); setManifest(null) }}>
             {scripts.map((s) => <option key={s.id} value={s.id}>EP {s.scriptNumber} — {s.name}</option>)}
           </select>
         </label>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
+      {!scriptsRes.data && <Feedback resource={scriptsRes} loading="Loading episodes…" />}
+      {activeScriptId && !preflight.data && <Feedback resource={preflight} loading="Checking episode readiness…" />}
+      {preflight.data && preflight.error && <Feedback resource={preflight} />}
       {preflight.data && (
         <div style={{ marginBottom: 14 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
@@ -390,7 +395,7 @@ function PreflightArenaPanel({ user, project }) {
           )}
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
             <label className="billing-checkbox" style={{ fontSize: 12 }}>
-              <input type="checkbox" checked={runtimeOverride} onChange={(e) => setRuntimeOverride(e.target.checked)} />
+              <input type="checkbox" checked={runtimeOverride} disabled={busy} onChange={(e) => { setRuntimeOverride(e.target.checked); setManifest(null) }} />
               Preserve intentional shortened runtime
             </label>
             <button type="button" className="vw-pill-btn" disabled={busy || !activeScriptId} onClick={() => void loadManifest()}>
@@ -415,6 +420,8 @@ function PreflightArenaPanel({ user, project }) {
         </div>
       )}
 
+      {!videoOpts.data && <Feedback resource={videoOpts} loading="Loading available models…" />}
+      {videoOpts.data && models.length === 0 && <p className="po-empty-note">No compatible models available.</p>}
       {models.length >= 1 && (
         <form onSubmit={runCompare} className="p2-form" style={{ borderTop: '1px solid var(--border, #2b2f38)', paddingTop: 12 }}>
           <strong style={{ fontSize: 13 }}>Model Arena — Side-by-side quote comparison (0 video jobs submitted)</strong>
@@ -436,14 +443,14 @@ function PreflightArenaPanel({ user, project }) {
             </label>
             <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy}>Compare exact quotes</button>
           </div>
-          {arenaResult && (
+          {visibleArena && (
             <div className="billing-table-wrap" style={{ marginTop: 10 }}>
               <table className="billing-table">
                 <thead>
                   <tr><th>Model</th><th>Supported</th><th>Duration / Res</th><th>Audio</th><th>Max refs</th><th className="is-num">Exact quote</th></tr>
                 </thead>
                 <tbody>
-                  {arenaResult.comparisons.map((c) => (
+                  {visibleArena.comparisons.map((c) => (
                     <tr key={c.modelId}>
                       <td><strong>{c.name}</strong></td>
                       <td>{c.supported ? 'Yes' : 'No'}</td>
@@ -543,7 +550,7 @@ function JobCenterPanel({ user, project }) {
     return r.state === 'PLANNED'
   })
   const receipts = txRes.data?.transactions ?? []
-  const loadingAll = !res.data && !runsRes.data
+  const fetching = [res, runsRes, txRes].some(r => r.loading || r.refreshing)
 
   return (
     <div className="p2-panel">
@@ -558,15 +565,13 @@ function JobCenterPanel({ user, project }) {
             <option value="cancelled">Cancelled</option>
           </select>
         </label>
-        <button type="button" className="vw-pill-btn" onClick={() => { res.reload(); runsRes.reload(); txRes.reload() }}>
+        <button type="button" className="vw-pill-btn" disabled={fetching} onClick={() => { res.reload(); runsRes.reload(); txRes.reload() }}>
           <RefreshCw size={12} /> Refresh
         </button>
       </div>
 
-      {loadingAll ? <Feedback resource={res} loading="Loading jobs & runs…" /> : (
-        <>
-          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Autonomous Production Runs ({runs.length})</strong>
-          {runs.length === 0 ? (
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Autonomous Production Runs ({runsRes.data ? runs.length : '…'})</strong>
+          {!runsRes.data ? <Feedback resource={runsRes} loading="Loading production runs…" /> : runs.length === 0 ? (
             <p className="po-empty-note" style={{ marginBottom: 10 }}>No autonomous runs match this filter.</p>
           ) : (
             <ul className="p2-list" style={{ marginBottom: 12 }}>
@@ -587,8 +592,8 @@ function JobCenterPanel({ user, project }) {
             </ul>
           )}
 
-          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Workflow Jobs ({jobs.length})</strong>
-          {jobs.length === 0 ? (
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Workflow Jobs ({res.data ? jobs.length : '…'})</strong>
+          {!res.data ? <Feedback resource={res} loading="Loading jobs…" /> : jobs.length === 0 ? (
             <p className="po-empty-note" style={{ marginBottom: 12 }}>No workflow jobs match this filter.</p>
           ) : (
             <ul className="p2-list" style={{ marginBottom: 12 }}>
@@ -610,8 +615,8 @@ function JobCenterPanel({ user, project }) {
             </ul>
           )}
 
-          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Recent Credit &amp; Ledger Receipts ({receipts.length})</strong>
-          {receipts.length === 0 ? (
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Recent Credit &amp; Ledger Receipts ({txRes.data ? receipts.length : '…'})</strong>
+          {!txRes.data ? <Feedback resource={txRes} loading="Loading ledger receipts…" /> : receipts.length === 0 ? (
             <p className="po-empty-note">No billing receipts recorded yet.</p>
           ) : (
             <ul className="p2-list" style={{ maxHeight: 200, overflowY: 'auto' }}>
@@ -626,8 +631,7 @@ function JobCenterPanel({ user, project }) {
               ))}
             </ul>
           )}
-        </>
-      )}
+      {[res, runsRes, txRes].map((r, index) => r.data && r.error ? <Feedback key={index} resource={r} /> : null)}
       {receipt && (
         <div className="po-card" style={{ marginTop: 10, padding: 10 }}>
           <strong>Job receipt: <span className="billing-mono">{receipt.job.id}</span></strong>
@@ -642,7 +646,7 @@ function JobCenterPanel({ user, project }) {
 }
 
 export function ProjectStudioPanels({ user, project }) {
-  const [tab, setTab] = useState('analytics')
+  const [tab, setTab] = useSessionDraft(user, project.id + ':studio-tab', 'analytics')
   const tabs = [
     ['analytics', 'Analytics', BarChart3],
     ['preflight', 'Preflight & Arena', ShieldCheck],
