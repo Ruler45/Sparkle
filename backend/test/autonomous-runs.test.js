@@ -427,3 +427,32 @@ test('Handbooks: autonomous preparation snapshots selected catalog entries and p
     assert.match(item.manual, /Director Manual/)
   }
 })
+
+test('Resume at 15/16 hydrates compiledPanels from persisted compile_video_prompt output', async (t) => {
+  const { store, request, seedMoonseedProject, waitForRunTerminal } = await startAutonomousTestApi(t)
+  const { project, script } = await seedMoonseedProject()
+  const start = await request(`/projects/${project.id}/production/runs`, 'owner', 'POST', {
+    scriptId: script.id, mode: 'prepare', prepCap: 3000, autoExecute: false,
+  })
+  assert.ok([200, 201, 202].includes(start.status))
+  const runId = start.body.run.id
+  const tasks = await store.listRunTasks(runId)
+  for (const task of tasks) {
+    if (task.taskType === 'preflight_and_quote') {
+      await store.updateRunTask(task.id, { status: 'blocked', errorCode: 'MISSING_DEPENDENCY', errorMessage: 'No compiled panels to preflight.' })
+    } else if (task.taskType === 'compile_video_prompt') {
+      await store.updateRunTask(task.id, {
+        status: 'succeeded',
+        output: { panelCount: 1, panels: [{ index: 1, duration: 5, prompt: '16:9 anime bridge shot.', referenceIds: [] }] },
+      })
+    } else {
+      await store.updateRunTask(task.id, { status: 'succeeded' })
+    }
+  }
+  await store.updateProductionRun(runId, { state: 'BLOCKED', failureCode: 'MISSING_DEPENDENCY', failureMessage: 'No compiled panels to preflight.' })
+  const res = await request(`/projects/${project.id}/production/runs/${runId}/resume`, 'owner', 'POST', {})
+  assert.ok([200, 202].includes(res.status), JSON.stringify(res.body))
+  const terminal = await waitForRunTerminal(project.id, runId)
+  assert.equal(terminal.run.state, 'RENDER_READY', JSON.stringify(terminal.run))
+  assert.ok(terminal.run.summary?.renderQuote?.totalRenderCredits > 0)
+})

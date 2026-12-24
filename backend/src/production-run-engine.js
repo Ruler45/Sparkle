@@ -987,7 +987,19 @@ export function createProductionRunEngine({
       }
 
       case 'compile_video_prompt': {
-        const panels = memo.panels ?? []
+        let panels = memo.panels ?? []
+        if (!panels.length) {
+          const table = memo.table || await store.getStoryboardTable(project.id, script.id)
+          if (table?.shots?.length) {
+            const shots = table.shots.map((shot, idx) => ({
+              ...shot,
+              shotNumber: shot.shotNumber ?? shot.number ?? idx + 1,
+              duration: Number(shot.duration || 5),
+            }))
+            panels = groupVideoShots({ shots }, outputContract.model)
+            memo.panels = panels
+          }
+        }
         const allAssets = [...(await getScriptAssetsList(project.id, script.id)), ...(await getScriptVariantsList(project.id, script.id))]
         const readyAssets = allAssets.filter((a) => Boolean(a.imageUrl))
         const manual = memo.plan || await store.getCreativePlan(project.id, script.id)
@@ -1062,7 +1074,15 @@ export function createProductionRunEngine({
       case 'preflight_and_quote': {
         const billingCheck = assertBillingAvailable()
         if (!billingCheck.ok) return billingCheck
-        const compiled = memo.compiledPanels ?? []
+        let compiled = memo.compiledPanels ?? []
+        if (!compiled.length) {
+          const runTasks = await store.listRunTasks(run.id)
+          const compileTask = runTasks.find((t) => t.taskType === 'compile_video_prompt' && t.status === 'succeeded')
+          if (Array.isArray(compileTask?.output?.panels)) {
+            compiled = compileTask.output.panels
+            memo.compiledPanels = compiled
+          }
+        }
         if (!compiled.length) {
           return { ok: false, status: 'blocked', errorCode: 'MISSING_DEPENDENCY', message: 'No compiled panels to preflight.' }
         }
