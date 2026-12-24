@@ -155,18 +155,21 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
       }
     },
     storyboardPlanner: async ({ assets, previous, history, directorsHandbook }) => {
-      // Assert REAL production signature returning an ARRAY of shots
+      // Assert REAL production signature returning { summary, shots } (matching createStoryboardPlanner)
       assert.ok(Array.isArray(assets))
       assert.ok(Array.isArray(history))
       spyArgs.storyboard.push({ assetCount: assets.length, hasPrevious: Boolean(previous), handbook: directorsHandbook })
       calls.storyboard += 1
       const baseIds = assets.filter((a) => !a.baseAssetId).map((a) => a.id)
-      return [
-        { number: 1, duration: 3, description: 'Nia steps onto bridge, shadow clears.', lines: "It's me.", assetIds: baseIds.slice(0, 2) },
-        { number: 2, duration: 3, description: 'Moonseed lantern ignites amber.', lines: '', assetIds: baseIds.slice(2, 3) },
-        { number: 3, duration: 3, description: 'Slow push-in as rain sparkles.', lines: '', assetIds: baseIds },
-        { number: 4, duration: 1, description: 'Title card: MOONSEED.', lines: '', assetIds: [] },
-      ]
+      return {
+        summary: 'Drafted 4 shots covering Moonseed beats.',
+        shots: [
+          { number: 1, duration: 3, description: 'Nia steps onto bridge, shadow clears.', lines: "It's me.", assetIds: baseIds.slice(0, 2) },
+          { number: 2, duration: 3, description: 'Moonseed lantern ignites amber.', lines: '', assetIds: baseIds.slice(2, 3) },
+          { number: 3, duration: 3, description: 'Slow push-in as rain sparkles.', lines: '', assetIds: baseIds },
+          { number: 4, duration: 1, description: 'Title card: MOONSEED.', lines: '', assetIds: [] },
+        ],
+      }
     },
     videoPromptPlanner: async (input) => {
       // Assert REAL production signature from video-workspace.js

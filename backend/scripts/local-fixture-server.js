@@ -215,12 +215,15 @@ export async function createOfflineFixtureServer() {
     },
     storyboardPlanner: async ({ assets }) => {
       const bases = assets.filter((a) => !a.baseAssetId).map((a) => a.id)
-      return [
-        { number: 1, duration: 3, description: 'Nia steps onto bridge, shadow clears.', lines: "It's me.", assetIds: bases.slice(0, 2) },
-        { number: 2, duration: 3, description: 'Moonseed lantern ignites amber.', lines: '', assetIds: bases.slice(2, 3) },
-        { number: 3, duration: 3, description: 'Slow push-in as rain sparkles.', lines: '', assetIds: bases },
-        { number: 4, duration: 1, description: 'Title card: MOONSEED.', lines: '', assetIds: [] },
-      ]
+      return {
+        summary: 'Drafted 4 shots covering Moonseed beats.',
+        shots: [
+          { number: 1, duration: 3, description: 'Nia steps onto bridge, shadow clears.', lines: "It's me.", assetIds: bases.slice(0, 2) },
+          { number: 2, duration: 3, description: 'Moonseed lantern ignites amber.', lines: '', assetIds: bases.slice(2, 3) },
+          { number: 3, duration: 3, description: 'Slow push-in as rain sparkles.', lines: '', assetIds: bases },
+          { number: 4, duration: 1, description: 'Title card: MOONSEED.', lines: '', assetIds: [] },
+        ],
+      }
     },
     videoPromptPlanner: async (input) => `16:9 anime shot (${input.renderSeconds}s). Smooth camera push-in.`,
   })

@@ -877,8 +877,11 @@ export function createProductionRunEngine({
           return { ok: false, status: 'blocked', errorCode: 'MISSING_CAPABILITY', message: 'Storyboard table planner is not configured on this server.' }
         }
         const plan = memo.plan || await store.getCreativePlan(project.id, script.id)
-        const assets = [...(await getScriptAssetsList(project.id, script.id)), ...(await getScriptVariantsList(project.id, script.id))]
-        // EXACT production signature from backend/src/storyboard-planner.js:135
+        const rawAssets = [...(await getScriptAssetsList(project.id, script.id)), ...(await getScriptVariantsList(project.id, script.id))]
+        const assets = rawAssets.map(({ id, name, type, baseAssetId, description, remarks }) => ({
+          id, name, type, baseAssetId, description, remarks,
+        }))
+        // EXACT production signature from backend/src/storyboard-planner.js:135 (returns { shots, summary })
         const metered = await runMeteredLlm({
           run, project, user, label: `Run ${run.id.slice(0, 8)} — draft storyboard table`,
           fn: () => storyboardPlanner({
@@ -892,16 +895,21 @@ export function createProductionRunEngine({
             history: [],
           }),
         })
-        const shots = Array.isArray(metered.value) ? metered.value : null
+        const shots = Array.isArray(metered.value?.shots)
+          ? metered.value.shots
+          : (Array.isArray(metered.value) ? metered.value : null)
         if (!shots || !shots.length) {
           return { ok: false, status: 'blocked', errorCode: 'INVALID_OUTPUT', message: 'Storyboard planner returned no valid shot array.' }
         }
+        const summary = typeof metered.value?.summary === 'string' && metered.value.summary.trim()
+          ? metered.value.summary.trim()
+          : `Drafted Storyboard Table with ${shots.length} shot(s).`
         const exchange = await store.saveStoryboardExchange(
           project.id, user.id, script,
           existing ? existing.revision : null,
           shots,
           `Autonomous run ${run.id}: draft storyboard table.`,
-          `Drafted Storyboard Table with ${shots.length} shot(s).`,
+          summary,
         )
         const saved = exchange?.table ?? await store.getStoryboardTable(project.id, script.id)
         if (!saved) return { ok: false, status: 'blocked', errorCode: 'STALE_VERSION', message: 'Script or storyboard changed while drafting table.' }
