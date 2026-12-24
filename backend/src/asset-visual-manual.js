@@ -57,6 +57,7 @@ export function buildAssetImagePrompt(asset, visualManual = defaultProjectVisual
       : asset.type
 
   return [
+    'Apply the visual handbook to rendering, light, color and visual consistency. Asset layout and the supplied canonical subject details take precedence; preserve exact required text and markings. Do not introduce cinematic staging into neutral reference sheets.',
     `PROJECT VISUAL MANUAL — ${visualManual.name}: ${visualManual.instructions}`,
     `ASSET TYPE PRESET — ${label}: ${preset}`,
     `SUBJECT DESCRIPTION — Preserve these supplied details as the sole source for the subject’s appearance and condition: ${asset.prompt.trim()}`,

@@ -327,12 +327,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     next()
   })
 
-  let cachedHandbookCatalog = null
+  // Handbooks are small; read the current catalog instead of caching stale admin edits across workers.
   async function handbookCatalog() {
-    if (cachedHandbookCatalog) return cachedHandbookCatalog
     const rows = store.listHandbooks ? await store.listHandbooks() : []
-    cachedHandbookCatalog = mergeHandbooks(rows)
-    return cachedHandbookCatalog
+    return mergeHandbooks(rows)
   }
 
   async function readActivePlan(user) {
@@ -2085,6 +2083,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const instructions = typeof body?.instructions === 'string' ? body.instructions.trim() : ''
     if (!name || name.length > 120) throw new HttpError(400, 'Enter a handbook name between 1 and 120 characters.')
     if (summary.length > 400) throw new HttpError(400, 'Use 400 characters or fewer for the summary.')
+    if (!instructions) throw new HttpError(400, 'Enter handbook instructions.')
     if (instructions.length > 8000) throw new HttpError(400, 'Use 8,000 characters or fewer for the instructions.')
     return { name, summary, instructions }
   }
@@ -2096,7 +2095,6 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)
     const id = `${slug || 'handbook'}-${randomUUID().slice(0, 6)}`
     const handbook = await store.upsertHandbook({ id, kind, name, summary, instructions })
-    cachedHandbookCatalog = null
     res.status(201).json({ handbook, ...(await handbookCatalog()) })
   })
 
@@ -2104,9 +2102,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const { kind, id } = req.params
     if (kind !== 'visual' && kind !== 'director') throw new HttpError(400, 'Choose visual or director as the handbook type.')
     if (!id || id.length > 80 || !/^[a-z0-9-]+$/.test(id)) throw new HttpError(400, 'Invalid handbook ID.')
+    const catalog = await handbookCatalog()
+    const items = kind === 'visual' ? catalog.visualHandbooks : catalog.directorsHandbooks
+    if (!items.some(item => item.id === id)) throw new HttpError(404, 'Handbook not found.')
+    if (id === 'custom') throw new HttpError(400, 'The Custom option is configured per project.')
     const { name, summary, instructions } = readHandbookBody(req.body)
     const handbook = await store.upsertHandbook({ id, kind, name, summary, instructions })
-    cachedHandbookCatalog = null
     res.json({ handbook, ...(await handbookCatalog()) })
   })
   app.patch('/api/admin/users/:userId', json, async (req, res) => {

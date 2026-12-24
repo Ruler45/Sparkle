@@ -99,7 +99,7 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
   }
 
   const calls = { extract: 0, prompts: 0, images: 0, plan: 0, derivPlan: 0, storyboard: 0, videoPrompt: 0 }
-  const spyArgs = { prompt: [], image: [], derivative: [], storyboard: [], videoPrompt: [] }
+  const spyArgs = { prompt: [], image: [], plan: [], derivative: [], storyboard: [], videoPrompt: [] }
 
   const defaults = {
     extractAssets: async (script) => {
@@ -124,7 +124,7 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
       assert.equal(typeof view.key, 'string')
       assert.equal(opts.size, '1024x576')
       assert.equal(opts.n, 1)
-      spyArgs.image.push({ assetName: asset.name, viewKey: view.key, model: opts.model, size: opts.size })
+      spyArgs.image.push({ assetName: asset.name, viewKey: view.key, model: opts.model, size: opts.size, handbook: opts.visualHandbook })
       calls.images += 1
       return {
         imageUrl: `https://mock.sparkle.local/assets/${encodeURIComponent(asset.id)}.png`,
@@ -133,7 +133,8 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
         aspectRatio: '16:9',
       }
     },
-    creativePlanner: async ({ script }) => {
+    creativePlanner: async ({ script, directorsHandbook }) => {
+      spyArgs.plan.push(directorsHandbook)
       calls.plan += 1
       return {
         content: `# Director Manual\n16:9 anime framing for ${script.name}.\nNia's shadow clears before the glow.\nTitle MOONSEED at 00:09–00:10.`,
@@ -153,11 +154,11 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
         notes: [],
       }
     },
-    storyboardPlanner: async ({ assets, previous, history }) => {
+    storyboardPlanner: async ({ assets, previous, history, directorsHandbook }) => {
       // Assert REAL production signature returning an ARRAY of shots
       assert.ok(Array.isArray(assets))
       assert.ok(Array.isArray(history))
-      spyArgs.storyboard.push({ assetCount: assets.length, hasPrevious: Boolean(previous) })
+      spyArgs.storyboard.push({ assetCount: assets.length, hasPrevious: Boolean(previous), handbook: directorsHandbook })
       calls.storyboard += 1
       const baseIds = assets.filter((a) => !a.baseAssetId).map((a) => a.id)
       return [
@@ -172,7 +173,7 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
       assert.equal(typeof input.modelId, 'string')
       assert.equal(typeof input.renderSeconds, 'number')
       assert.ok(Array.isArray(input.shots))
-      spyArgs.videoPrompt.push({ modelId: input.modelId, renderSeconds: input.renderSeconds, refCount: input.referenceImageCount })
+      spyArgs.videoPrompt.push({ modelId: input.modelId, renderSeconds: input.renderSeconds, refCount: input.referenceImageCount, visual: input.visualHandbook, director: input.directorsHandbook, manual: input.directorManual })
       calls.videoPrompt += 1
       const tags = (input.references || []).map((r) => r.tag).join(' ')
       return `16:9 anime shot (${input.renderSeconds}s). ${tags} ${tags} Smooth camera push-in.`
@@ -220,12 +221,13 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
     throw new Error(`Timed out waiting for run ${runId}`)
   }
 
-  async function seedMoonseedProject() {
+  async function seedMoonseedProject(overrides = {}) {
     const { body: project } = await request('/projects', 'owner', 'POST', {
       title: 'QA — Moonseed (Agentic)',
       type: 'complete',
       videoAspectRatio: '16:9',
       outputSettings: { aspectRatio: '16:9', resolution: '480p', targetDurationMs: 10000, audioMode: 'generated', language: 'English', videoModelId: 'happywan' },
+      ...overrides,
     })
     await request(`/projects/${project.id}/members`, 'owner', 'POST', { email: 'viewer@example.test' })
     const { body: script } = await request(`/projects/${project.id}/sections/script-management`, 'owner', 'POST', {
@@ -388,4 +390,37 @@ test('E05/E07/E08/E10: fail-closed billing, cap block, stale hash, PROVIDER_UNKN
   assert.equal(revoked.body.run.state, 'PAUSED')
   assert.equal(revoked.body.run.failureCode, 'SCOPE_REVOKED')
   assert.equal((await codirect.request(`/projects/${cdSeed.project.id}/production/runs/${waiting.run.id}/resume`, 'owner', 'POST', {})).status, 403)
+})
+
+test('Handbooks: autonomous preparation snapshots selected catalog entries and passes them through every generation phase', async (t) => {
+  const { request, waitForRunTerminal, seedMoonseedProject, spyArgs } = await startAutonomousTestApi(t)
+  const { project, script } = await seedMoonseedProject({
+    visualHandbookId: 'anime-micro-episode',
+    directorsHandbookId: 'shonen-micro-cliffhanger',
+  })
+  const start = await request('/projects/' + project.id + '/production/runs', 'owner', 'POST', { scriptId: script.id, mode: 'prepare', autoExecute: false, prepCap: 3000 })
+  assert.ok([200, 201, 202].includes(start.status), JSON.stringify(start.body))
+  const runId = start.body.run.id
+  const visual = start.body.run.inputOutputSnapshot.handbooks.visual
+  const director = start.body.run.inputOutputSnapshot.handbooks.director
+  assert.equal(visual.id, 'anime-micro-episode')
+  assert.equal(director.id, 'shonen-micro-cliffhanger')
+  assert.match(visual.instructions, /RENDERING:/)
+  assert.match(director.instructions, /PACING:/)
+  const updated = await request('/admin/handbooks/visual/anime-micro-episode', 'admin', 'PUT', { name: 'Later revision', summary: 'Later change', instructions: 'Different instructions' })
+  assert.equal(updated.status, 200)
+  const res = await request('/projects/' + project.id + '/production/runs/' + runId + '/resume', 'owner', 'POST', {})
+  assert.ok([200, 202].includes(res.status), JSON.stringify(res.body))
+  const terminal = await waitForRunTerminal(project.id, runId)
+  assert.equal(terminal.run.state, 'RENDER_READY', JSON.stringify(terminal.run))
+  assert.ok(spyArgs.image.length > 0)
+  for (const item of spyArgs.image) assert.deepEqual(item.handbook, visual)
+  for (const item of spyArgs.plan) assert.deepEqual(item, director)
+  for (const item of spyArgs.storyboard) assert.deepEqual(item.handbook, director)
+  assert.ok(spyArgs.videoPrompt.length > 0)
+  for (const item of spyArgs.videoPrompt) {
+    assert.deepEqual(item.visual, visual)
+    assert.deepEqual(item.director, director)
+    assert.match(item.manual, /Director Manual/)
+  }
 })

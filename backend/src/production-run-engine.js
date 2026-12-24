@@ -1,3 +1,4 @@
+import { mergeHandbooks, resolveVisualHandbook, resolveDirectorsHandbook } from './handbooks.js'
 import { createHash } from 'node:crypto'
 import { parseScript } from './script-revisions.js'
 import { getAssetImageViews } from './asset-image-views.js'
@@ -180,7 +181,7 @@ export function createProductionRunEngine({
    * reservations, REAL production generateAssetImage(asset, view, options) signature,
    * and REAL settlement/refund receipts. Fails closed on missing pricing or cap deficit.
    */
-  async function generateImagesWithRealBilling({ run, task, project, user, targets, outputContract, isDerivative = false }) {
+  async function generateImagesWithRealBilling({ run, task, project, user, targets, outputContract, visualHandbook, isDerivative = false }) {
     const billingCheck = assertBillingAvailable()
     if (!billingCheck.ok) return billingCheck
 
@@ -284,7 +285,7 @@ export function createProductionRunEngine({
           // EXACT production signature from backend/src/asset-generation.js:252
           const image = await generateAssetImage(asset, view, {
             baseAsset,
-            visualHandbook: project.visualHandbook || undefined,
+            visualHandbook,
             model: quote.modelId,
             size: imageSize,
             quality: 'auto',
@@ -612,7 +613,7 @@ export function createProductionRunEngine({
         if (!generateAssetImage) {
           return { ok: false, status: 'blocked', errorCode: 'MISSING_CAPABILITY', message: 'Base image generation provider is not configured on this server.' }
         }
-        const res = await generateImagesWithRealBilling({ run, task, project, user, targets: missing, outputContract, isDerivative: false })
+        const res = await generateImagesWithRealBilling({ run, task, project, user, targets: missing, outputContract, visualHandbook: memo.handbooks.visual, isDerivative: false })
         memo.baseAssets = (await getScriptAssetsList(project.id, script.id)).filter((a) => !a.baseAssetId)
         return res
       }
@@ -642,7 +643,7 @@ export function createProductionRunEngine({
             decisions: run.goal || 'Prepare autonomous render-ready plan within output contract.',
             history: [],
             decisionLedger: [],
-            directorsHandbook: project.directorsHandbook || null,
+            directorsHandbook: memo.handbooks.director,
           }),
         })
         const saved = await store.saveCreativePlan(
@@ -687,7 +688,7 @@ export function createProductionRunEngine({
               script, assets, previous: plan,
               decisions: `Apply minimal reversible fixes for hard violations: ${fixNote}`,
               history: [], decisionLedger: [],
-              directorsHandbook: project.directorsHandbook || null,
+              directorsHandbook: memo.handbooks.director,
             }),
           })
           plan = await store.saveCreativePlan(
@@ -855,7 +856,7 @@ export function createProductionRunEngine({
             variant.prompt = promptText
           }
         }
-        const res = await generateImagesWithRealBilling({ run, task, project, user, targets: missing, outputContract, isDerivative: true })
+        const res = await generateImagesWithRealBilling({ run, task, project, user, targets: missing, outputContract, visualHandbook: memo.handbooks.visual, isDerivative: true })
         memo.variants = await getScriptVariantsList(project.id, script.id)
         return res
       }
@@ -883,7 +884,7 @@ export function createProductionRunEngine({
           fn: () => storyboardPlanner({
             script,
             plan,
-            directorsHandbook: project.directorsHandbook || null,
+            directorsHandbook: memo.handbooks.director,
             assets,
             previous: existing || null,
             message: run.goal || 'Draft the storyboard table covering every beat and dialogue verbatim.',
@@ -981,6 +982,7 @@ export function createProductionRunEngine({
         const panels = memo.panels ?? []
         const allAssets = [...(await getScriptAssetsList(project.id, script.id)), ...(await getScriptVariantsList(project.id, script.id))]
         const readyAssets = allAssets.filter((a) => Boolean(a.imageUrl))
+        const manual = memo.plan || await store.getCreativePlan(project.id, script.id)
         const compiled = []
         const jobIds = []
         const receiptIds = []
@@ -1006,6 +1008,9 @@ export function createProductionRunEngine({
                 renderSeconds,
                 aspectRatio: outputContract.aspectRatio,
                 generateAudio: outputContract.generateAudio,
+                visualHandbook: memo.handbooks.visual,
+                directorsHandbook: memo.handbooks.director,
+                directorManual: manual?.content,
                 storyName: script.name,
                 storyExcerpt: script.content.slice(0, 1500),
                 shots: (panel.shots || [panel]).map((s, sIdx) => ({
@@ -1132,6 +1137,11 @@ export function createProductionRunEngine({
       }
 
       const outputContract = resolveEffectiveOutputContract({ ...access.project, ...(run.inputOutputSnapshot || {}) })
+      const catalog = mergeHandbooks(store.listHandbooks ? await store.listHandbooks() : [])
+      memo.handbooks = run.inputOutputSnapshot?.handbooks ?? {
+        visual: resolveVisualHandbook(access.project, catalog.visualHandbooks),
+        director: resolveDirectorsHandbook(access.project, catalog.directorsHandbooks),
+      }
       run = await store.updateProductionRun(runId, { state: 'RUNNING', failureCode: null, failureMessage: null })
       await store.appendRunEvent(runId, { eventType: 'run.started', summary: `Run active (${run.mode} mode, cap ${run.maxPrepCredits} credits).`, status: 'RUNNING' })
 
@@ -1321,6 +1331,11 @@ export function createProductionRunEngine({
     }
     const outputContract = resolveEffectiveOutputContract(project)
     const parsed = parseScript(script.content, { targetDurationMs: outputContract.targetDurationMs })
+    const catalog = mergeHandbooks(store.listHandbooks ? await store.listHandbooks() : [])
+    const handbooks = {
+      visual: resolveVisualHandbook(project, catalog.visualHandbooks),
+      director: resolveDirectorsHandbook(project, catalog.directorsHandbooks),
+    }
     const policy = defaultPolicyForMode(mode, maxPrepCredits, policyOverrides)
     const tasks = PREPARE_DAG.map((step) => ({
       ...step,
@@ -1343,6 +1358,7 @@ export function createProductionRunEngine({
           targetDurationMs: outputContract.targetDurationMs,
           outputLanguage: outputContract.language,
           outputAudioMode: outputContract.audioMode,
+          handbooks,
         },
         policy,
         maxPrepCredits: policy.maxPrepCredits,

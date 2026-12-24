@@ -8,7 +8,7 @@ import express from 'express'
 import { randomUUID } from 'node:crypto'
 import { startVideoTakeWorker, VideoGenerationError } from './video-generation.js'
 import { updateBillingContext } from './billing/context.js'
-import { mergeHandbooks, resolveVisualHandbook } from './handbooks.js'
+import { mergeHandbooks, resolveVisualHandbook, resolveDirectorsHandbook } from './handbooks.js'
 import { downloadMediaToFile, stitchVideos, VideoStitchError } from './video-stitching.js'
 import {
   OutputContractError,
@@ -774,6 +774,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         references: references.filter((asset) => asset.available).map(({ id, type, name, description, imageNumber }) => ({ id, type, name, description, imageNumber })),
         referenceImageCount: imageUrls.length,
         visualHandbook: resolveVisualHandbook(current.project, catalog?.visualHandbooks),
+        directorsHandbook: resolveDirectorsHandbook(current.project, catalog?.directorsHandbooks),
         directorManual: manual?.content,
         previousPrompt: draft.prompt,
         instructions,

@@ -1,3 +1,5 @@
+import { animeVisualHandbooks, animeDirectorHandbooks } from './anime-handbooks.js'
+
 export const visualHandbooks = Object.freeze([
   {
     id: 'us-drama',
@@ -79,6 +81,7 @@ export const visualHandbooks = Object.freeze([
       'Avoid logos, watermarks, or garbled screen text.',
     ].join(' '),
   },
+  ...animeVisualHandbooks,
   {
     id: 'custom',
     name: 'Custom Visual Handbook',
@@ -153,6 +156,7 @@ export const directorsHandbooks = Object.freeze([
       'Use precise dolly/push-in movements, clean sightlines, and disciplined continuity across complex environments.',
     ].join(' '),
   },
+  ...animeDirectorHandbooks,
   {
     id: 'custom',
     name: "Custom Director's Handbook",
@@ -178,14 +182,14 @@ export function mergeHandbooks(rows = []) {
     for (const item of defaults) {
       if (item.id === 'custom') continue
       seen.add(item.id)
-      merged.push(overrides.get(item.id) ?? item)
+      merged.push({ ...item, ...overrides.get(item.id), origin: overrides.has(item.id) ? 'overridden' : 'builtin' })
     }
     for (const [id, item] of overrides) {
       if (id === 'custom' || seen.has(id)) continue
-      merged.push(item)
+      merged.push({ ...item, origin: 'custom' })
     }
     const customDefault = defaults.find((item) => item.id === 'custom')
-    if (customDefault) merged.push(overrides.get('custom') ?? customDefault)
+    if (customDefault) merged.push({ ...customDefault, ...overrides.get('custom'), origin: 'project' })
     return merged
   }
 
