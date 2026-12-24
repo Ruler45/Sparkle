@@ -651,14 +651,21 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
                   }
                 }}
                 onTimeUpdate={(e) => { if (!offset) setClipTime(e.currentTarget.currentTime || 0) }}
+                onCanPlay={(e) => {
+                  if (!offset && playing && e.currentTarget.paused) {
+                    e.currentTarget.play().catch(() => {})
+                  }
+                }}
                 onPlay={() => { if (!offset) { setPlaying(true); setMessage('') } }}
-                onPause={() => { if (!offset) setPlaying(false) }}
+                onPause={(e) => {
+                  if (!offset && !e.currentTarget.ended) setPlaying(false)
+                }}
                 onError={() => { if (!offset) setMessage(`Panel ${clip.number} could not be played.`) }}
                 onEnded={() => {
                   if (!offset) {
                     if (index + 1 < clips.length) {
                       setClipTime(0)
-                      setIndex(index + 1)
+                      setIndex((curr) => curr + 1)
                     } else {
                       setPlaying(false)
                     }
@@ -709,36 +716,48 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
           </div>
         </div>
 
-        <div className="sp-timeline" onClick={handleTimelineClick} role="slider" aria-label="Episode timeline scrubber" aria-valuemin={0} aria-valuemax={Math.round(offsets.total)} aria-valuenow={Math.round(globalTime)} tabIndex={0}>
-          <div className="sp-ruler">
-            {rulerTicks.map((t) => (
-              <span key={t} className="sp-tick" style={{ left: `${(t / offsets.total) * 100}%` }}>
-                {formatClock(t)}
-              </span>
-            ))}
+        <div className="sp-timeline">
+          <div className="sp-track-area" onClick={handleTimelineClick} role="slider" aria-label="Episode timeline scrubber" aria-valuemin={0} aria-valuemax={Math.round(offsets.total)} aria-valuenow={Math.round(globalTime)} tabIndex={0}>
+            <div className="sp-ruler">
+              {rulerTicks.map((t) => {
+                const pct = (t / offsets.total) * 100
+                return (
+                  <span
+                    key={t}
+                    className="sp-tick"
+                    style={{
+                      left: `${pct}%`,
+                      transform: pct === 0 ? 'translateX(0)' : pct >= 99 ? 'translateX(-100%)' : 'translateX(-50%)',
+                    }}
+                  >
+                    {formatClock(t)}
+                  </span>
+                )
+              })}
+            </div>
+            <div className="sp-tracks">
+              {clips.map((clip, i) => (
+                <button
+                  key={clip.id}
+                  type="button"
+                  className={`sp-clip${i === index ? ' is-active' : ''}`}
+                  style={{ flex: `${Math.max(1, durations[i])} 1 0%` }}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const localRatio = rect.width ? Math.max(0, Math.min(0.98, (e.clientX - rect.left) / rect.width)) : 0
+                    seekGlobal(offsets.starts[i] + localRatio * durations[i])
+                  }}
+                  title={`Panel ${clip.number} (${formatClock(durations[i])})`}
+                >
+                  <span className="sp-clip-title">#{clip.number} · Panel {clip.number}</span>
+                  <Film size={13} className="sp-clip-icon" aria-hidden="true" />
+                  <span className="sp-clip-dur">{formatClock(durations[i])}</span>
+                </button>
+              ))}
+            </div>
+            <div className="sp-playhead" style={{ left: `${progressPct}%` }} aria-hidden="true" />
           </div>
-          <div className="sp-tracks">
-            {clips.map((clip, i) => (
-              <button
-                key={clip.id}
-                type="button"
-                className={`sp-clip${i === index ? ' is-active' : ''}`}
-                style={{ flex: `${Math.max(1, durations[i])} 1 0%` }}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  const localRatio = rect.width ? Math.max(0, Math.min(0.98, (e.clientX - rect.left) / rect.width)) : 0
-                  seekGlobal(offsets.starts[i] + localRatio * durations[i])
-                }}
-                title={`Panel ${clip.number} (${formatClock(durations[i])})`}
-              >
-                <span className="sp-clip-title">#{clip.number} · Panel {clip.number}</span>
-                <Film size={13} className="sp-clip-icon" aria-hidden="true" />
-                <span className="sp-clip-dur">{formatClock(durations[i])}</span>
-              </button>
-            ))}
-          </div>
-          <div className="sp-playhead" style={{ left: `${progressPct}%` }} aria-hidden="true" />
         </div>
 
         {message && <p className="sp-status" role="status">{message}</p>}
