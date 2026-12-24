@@ -513,43 +513,235 @@ function SequenceTimeline({
   )
 }
 
-function SequencePreview({ clips, close, download, downloading }) {
+function formatClock(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloading }) {
   const [index, setIndex] = useState(0)
+  const [playing, setPlaying] = useState(true)
+  const [muted, setMuted] = useState(false)
+  const [rate, setRate] = useState(1)
+  const [clipTime, setClipTime] = useState(0)
+  const [durations, setDurations] = useState(() => clips.map((c) => Math.max(1, Number(c.duration) || 5)))
   const [message, setMessage] = useState('')
   const active = useRef(null)
+  const stageRef = useRef(null)
+  const pendingSeek = useRef(null)
+
+  const offsets = useMemo(() => {
+    const starts = []
+    let acc = 0
+    for (const d of durations) {
+      starts.push(acc)
+      acc += d
+    }
+    return { starts, total: Math.max(1, acc) }
+  }, [durations])
+
+  const globalTime = (offsets.starts[index] ?? 0) + clipTime
+  const progressPct = Math.min(100, Math.max(0, (globalTime / offsets.total) * 100))
+
+  useEffect(() => {
+    const video = active.current
+    if (!video) return
+    video.playbackRate = rate
+    video.muted = muted
+  }, [rate, muted, index])
+
   useEffect(() => {
     let current = true
-    active.current?.play().catch((error) => {
-      if (current && error.name !== 'AbortError') setMessage('Use the player controls to start playback.')
-    })
+    const video = active.current
+    if (!video) return
+    if (pendingSeek.current != null) {
+      video.currentTime = pendingSeek.current
+      pendingSeek.current = null
+    }
+    if (playing) {
+      video.play().catch((error) => {
+        if (current && error.name !== 'AbortError') {
+          setPlaying(false)
+          setMessage('Click play to start preview playback.')
+        }
+      })
+    } else {
+      video.pause()
+    }
     return () => { current = false }
-  }, [index])
+  }, [index, playing])
+
+  function togglePlay() {
+    const video = active.current
+    if (!video) return
+    if (video.paused) {
+      setPlaying(true)
+      video.play().catch(() => setPlaying(false))
+    } else {
+      setPlaying(false)
+      video.pause()
+    }
+  }
+
+  function seekGlobal(targetSec) {
+    const clamped = Math.max(0, Math.min(offsets.total - 0.05, targetSec))
+    let targetIdx = 0
+    for (let i = 0; i < durations.length; i++) {
+      const start = offsets.starts[i]
+      if (clamped >= start && clamped < start + durations[i]) {
+        targetIdx = i
+        break
+      }
+      targetIdx = i
+    }
+    const localTime = Math.max(0, clamped - offsets.starts[targetIdx])
+    setClipTime(localTime)
+    if (targetIdx === index && active.current) {
+      active.current.currentTime = localTime
+    } else {
+      pendingSeek.current = localTime
+      setIndex(targetIdx)
+    }
+  }
+
+  function handleTimelineClick(event) {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (!rect.width) return
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+    seekGlobal(ratio * offsets.total)
+  }
+
+  function toggleFullscreen() {
+    const el = stageRef.current || active.current
+    if (!el) return
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
+    else el.requestFullscreen?.().catch(() => {})
+  }
+
+  const rulerTicks = useMemo(() => {
+    const step = offsets.total <= 30 ? 5 : offsets.total <= 90 ? 15 : 30
+    const marks = []
+    for (let t = 0; t <= offsets.total; t += step) marks.push(t)
+    return marks
+  }, [offsets.total])
+
+  const currentClip = clips[index] || clips[0]
+
   return (
-    <Modal title="Sequence preview" close={close} className="asset-image-dialog">
-      <div className="video-stitched-preview">
-        {clips.slice(index, index + 2).map((clip, offset) => (
-          <video
-            key={clip.id}
-            className="video-take-fullscreen"
-            style={offset ? { display: 'none' } : undefined}
-            ref={offset ? null : active}
-            src={clip.url}
-            preload="auto"
-            controls={!offset}
-            playsInline
-            onPlaying={() => setMessage('')}
-            onError={() => { if (!offset) setMessage(`Panel ${clip.number} could not be played.`) }}
-            onEnded={() => { if (!offset && index + 1 < clips.length) setIndex(index + 1) }}
-          />
-        ))}
-        <div className="video-sequence-footer">
-          <span>Panel {clips[index].number} · {index + 1} of {clips.length}</span>
-          {index > 0 && <button type="button" className="button button-outline compact" onClick={() => setIndex(0)}>Restart</button>}
-          <button type="button" className="button button-primary compact" disabled={downloading} onClick={download}>
-            <Download size={15} />{downloading ? 'Preparing MP4…' : 'Download stitched MP4'}
-          </button>
+    <Modal title="Episode preview" close={close} className="sequence-preview-dialog">
+      <div className="sp-shell">
+        <div className="sp-stage">
+          <div className={`sp-player${aspectRatio === '9:16' ? ' is-portrait' : ''}`} ref={stageRef}>
+            {clips.slice(index, index + 2).map((clip, offset) => (
+              <video
+                key={clip.id}
+                style={offset ? { display: 'none' } : undefined}
+                ref={offset ? null : active}
+                src={clip.url}
+                preload="auto"
+                playsInline
+                onClick={() => { if (!offset) togglePlay() }}
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration
+                  if (Number.isFinite(d) && d > 0) {
+                    const targetIdx = index + offset
+                    setDurations((prev) => prev[targetIdx] === d ? prev : prev.map((v, i) => (i === targetIdx ? d : v)))
+                  }
+                }}
+                onTimeUpdate={(e) => { if (!offset) setClipTime(e.currentTarget.currentTime || 0) }}
+                onPlay={() => { if (!offset) { setPlaying(true); setMessage('') } }}
+                onPause={() => { if (!offset) setPlaying(false) }}
+                onError={() => { if (!offset) setMessage(`Panel ${clip.number} could not be played.`) }}
+                onEnded={() => {
+                  if (!offset) {
+                    if (index + 1 < clips.length) {
+                      setClipTime(0)
+                      setIndex(index + 1)
+                    } else {
+                      setPlaying(false)
+                    }
+                  }
+                }}
+              />
+            ))}
+            {!playing && (
+              <button type="button" className="sp-center-play" onClick={togglePlay} aria-label="Play sequence">
+                <Play size={22} />
+              </button>
+            )}
+            <button type="button" className="sp-fs-btn" onClick={toggleFullscreen} aria-label="Fullscreen preview" title="Fullscreen">
+              <Maximize2 size={14} />
+            </button>
+          </div>
+
+          <aside className="sp-notes">
+            <div className="sp-notes-head">
+              <FileText size={13} aria-hidden="true" />
+              <span>Panel {currentClip?.number} notes</span>
+              {currentClip?.shotsRange && <small>{currentClip.shotsRange}</small>}
+            </div>
+            <div className="sp-notes-body">
+              {currentClip?.prompt?.trim()
+                ? <p>{currentClip.prompt}</p>
+                : <p className="sp-notes-empty">No prompt text for Panel {currentClip?.number}.</p>}
+            </div>
+          </aside>
         </div>
-        {message && <p role="status">{message}</p>}
+
+        <div className="sp-transport">
+          <button type="button" className="sp-play-btn" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'}>
+            {playing ? <Pause size={15} /> : <Play size={15} />}
+          </button>
+          <span className="sp-time">{formatClock(globalTime)} / {formatClock(offsets.total)}</span>
+          <span className="sp-meta">Panel {currentClip?.number} · {index + 1} of {clips.length}</span>
+          <div className="sp-transport-right">
+            <button type="button" className="vw-icon-btn" onClick={() => setMuted((m) => !m)} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>
+              {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+            </button>
+            <select className="sp-rate-select" aria-label="Playback speed" value={rate} onChange={(e) => setRate(Number(e.target.value))}>
+              {[1, 1.25, 1.5, 2].map((r) => <option key={r} value={r}>{r}×</option>)}
+            </select>
+            <button type="button" className="button button-primary compact" disabled={downloading} onClick={download}>
+              <Download size={14} />{downloading ? 'Preparing…' : 'Download stitched MP4'}
+            </button>
+          </div>
+        </div>
+
+        <div className="sp-timeline" onClick={handleTimelineClick} role="slider" aria-label="Episode timeline scrubber" aria-valuemin={0} aria-valuemax={Math.round(offsets.total)} aria-valuenow={Math.round(globalTime)} tabIndex={0}>
+          <div className="sp-ruler">
+            {rulerTicks.map((t) => (
+              <span key={t} className="sp-tick" style={{ left: `${(t / offsets.total) * 100}%` }}>
+                {formatClock(t)}
+              </span>
+            ))}
+          </div>
+          <div className="sp-tracks">
+            {clips.map((clip, i) => (
+              <button
+                key={clip.id}
+                type="button"
+                className={`sp-clip${i === index ? ' is-active' : ''}`}
+                style={{ flex: `${Math.max(1, durations[i])} 1 0%` }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  const localRatio = rect.width ? Math.max(0, Math.min(0.98, (e.clientX - rect.left) / rect.width)) : 0
+                  seekGlobal(offsets.starts[i] + localRatio * durations[i])
+                }}
+                title={`Panel ${clip.number} (${formatClock(durations[i])})`}
+              >
+                <span className="sp-clip-title">#{clip.number} · Panel {clip.number}</span>
+                <Film size={13} className="sp-clip-icon" aria-hidden="true" />
+                <span className="sp-clip-dur">{formatClock(durations[i])}</span>
+              </button>
+            ))}
+          </div>
+          <div className="sp-playhead" style={{ left: `${progressPct}%` }} aria-hidden="true" />
+        </div>
+
+        {message && <p className="sp-status" role="status">{message}</p>}
       </div>
     </Modal>
   )
@@ -874,7 +1066,19 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   const batchPanels = data.panels.filter((item) => checked.includes(item.id))
   const toClips = (items) => items.flatMap((item) => takesFor(item)
     .filter((take) => take.isSelected && take.status === 'completed' && take.videoUrl)
-    .map((take) => ({ id: take.id, url: take.videoUrl, number: item.number })))
+    .map((take) => {
+      const s0 = item.shots?.[0]?.shotNumber
+      const s1 = item.shots?.at(-1)?.shotNumber
+      const range = s0 !== undefined ? (s0 === s1 ? `Shot ${s0}` : `Shots ${s0}–${s1}`) : ''
+      return {
+        id: take.id,
+        url: take.videoUrl,
+        number: item.number,
+        duration: take.duration ?? item.duration ?? 5,
+        prompt: drafts[item.id]?.text ?? item.prompt ?? '',
+        shotsRange: range,
+      }
+    }))
   const clips = toClips(batchPanels)
   const allPlayableClips = toClips(data.panels)
 
@@ -1384,7 +1588,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
           </div>
         </Modal>
       )}
-      {playlist && <SequencePreview clips={playlist} close={() => setPlaylist(null)} downloading={stitching} download={() => download(playlist, true)} />}
+      {playlist && <SequencePreview clips={playlist} aspectRatio={data.aspectRatio} close={() => setPlaylist(null)} downloading={stitching} download={() => download(playlist, true)} />}
       {pickerPanel === panel.id && (
         <AssetPicker
           assets={data.assets}
