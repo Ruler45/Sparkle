@@ -1,3 +1,4 @@
+import { canAccessResearch } from './project-access.js'
 // Private research discovery: metadata only. Never retrieves a video stream.
 const chartUrl = 'https://netshort.com/toplist/trending-short-dramas'
 const observedAt = '2026-12-24T17:56:00Z'
@@ -53,7 +54,7 @@ export function makeResearchSearch({key=process.env.BRAVE_SEARCH_API_KEY,fetchIm
 }
 export function registerMicrodramaResearch(app,{enabled, search, json, HttpError, maxDailyCalls=10}) {
   const perUser=new Map(); let globalCount=0; let day=''
-  function guard(req) { if(!enabled)throw new HttpError(404,'Research is not enabled.'); if(!req.user?.id)throw new HttpError(401,'Sign in to continue.') }
+  function guard(req) { if(!enabled)throw new HttpError(404,'Research is not enabled.'); if(!req.user?.id)throw new HttpError(401,'Sign in to continue.'); if(!canAccessResearch(req.user))throw new HttpError(403,'Researcher or admin access is required.') }
   function filters(raw) {
     const genre=typeof raw?.genre==='string'?raw.genre:'All genres'
     const platform=typeof raw?.platform==='string'?raw.platform:'All platforms'

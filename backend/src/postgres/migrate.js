@@ -27,6 +27,7 @@ const migrations = [
   { version: 20, file: new URL('./migrations/020_production_runs.sql', import.meta.url) },
   { version: 21, file: new URL('./migrations/021_project_member_roles.sql', import.meta.url) },
   { version: 22, file: new URL('./migrations/022_runtime.sql', import.meta.url) },
+  { version: 23, file: new URL('./migrations/023_researcher_role.sql', import.meta.url) },
 ]
 
 export async function migratePostgres(pool) {

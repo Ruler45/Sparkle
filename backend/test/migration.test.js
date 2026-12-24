@@ -140,3 +140,36 @@ test('existing script titles and summaries migrate to names and content', (t) =>
     archive.close()
   }
 })
+
+test('v37 role migration preserves user IDs, project ownership and membership and allows researcher', (t) => {
+  const path = temporaryDatabase(t)
+  const store = openStore(path)
+  store.upsertUser('owner','owner@example.test','Owner')
+  store.upsertUser('member','member@example.test','Member')
+  store.setRole('owner','admin')
+  store.close()
+  const old = new DatabaseSync(path)
+  old.exec(`PRAGMA foreign_keys=OFF;
+    CREATE TABLE users_v37 (id TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin','producer','writer')));
+    INSERT INTO users_v37 SELECT id,email,name,role FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_v37 RENAME TO users;
+    CREATE INDEX users_email ON users(email);
+    INSERT INTO projects(id,owner_id,title,description,format,status,created_at,updated_at)
+      VALUES('research-project','owner','Preserved','','Series','Development','2026-12-24','2026-12-24');
+    INSERT INTO project_members(project_id,user_id) VALUES('research-project','member');
+    PRAGMA user_version=37;`)
+  old.close()
+  const migrated=openStore(path)
+  try {
+    assert.equal(migrated.getUser('owner').role,'admin')
+    assert.equal(migrated.setRole('member','researcher').role,'researcher')
+    assert.equal(migrated.getProject('research-project','member').title,'Preserved')
+    assert.equal(migrated.listMembers('research-project')[0].id,'member')
+    assert.throws(()=>migrated.setRole('member','made-up-role'),/CHECK constraint/)
+  } finally { migrated.close() }
+  const disk=new DatabaseSync(path)
+  assert.equal(disk.prepare('PRAGMA user_version').get().user_version,38)
+  assert.deepEqual(disk.prepare('PRAGMA foreign_key_check').all(),[])
+  disk.close()
+})

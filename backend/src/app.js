@@ -23,7 +23,7 @@ import {
   REVIEW_STATUSES,
   validateBibleEntry,
 } from './p2-features.js'
-import { canAccessProjectType, canEditProject, isIndependentOnlyUser, workspaceRoles } from './project-access.js'
+import { canAccessProjectType, canEditProject, isIndependentOnlyUser, workspaceRoles, canAccessResearch } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
@@ -43,7 +43,7 @@ import {
   sliceHandbookForStage,
 } from './handbooks.js'
 
-const roles = new Set(['user', ...workspaceRoles])
+const roles = new Set(['user', 'researcher', ...workspaceRoles])
 const formats = new Set(['Feature film', 'Short film', 'Series', 'Documentary', 'Other'])
 const statuses = new Set(['Development', 'Pre-production', 'Production', 'Post-production', 'Complete'])
 const maxScriptContent = 200_000
@@ -209,7 +209,7 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined, researchEnabled = process.env.MICRODRAMA_RESEARCH_ENABLED === '1', researchSearch = undefined }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined, researchEnabled = process.env.MICRODRAMA_RESEARCH_ENABLED !== '0', researchSearch = undefined }) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -366,7 +366,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       pricePaise: Number(req.activePlan.pricePaise),
     } : null,
     independentOnly: req.independentOnly,
-    microdramaResearchEnabled: researchEnabled,
+    microdramaResearchEnabled: researchEnabled && canAccessResearch(req.user),
   }))
   registerMicrodramaResearch(app, { enabled: researchEnabled, search: researchSearch === undefined ? (researchEnabled && process.env.MICRODRAMA_ONLINE_SEARCH === '1' ? makeResearchSearch() : null) : researchSearch, json, HttpError })
   app.get('/api/handbooks', async (_req, res) => res.json(await handbookCatalog()))

@@ -16,7 +16,7 @@ import { ProjectOverviewTabs, ProjectProgressSummary, ProjectStudioPanels, studi
 const formats = ['Feature film', 'Short film', 'Series', 'Documentary', 'Other']
 const projectTypes = { independent: 'Independent', 'video-production': 'Video production', complete: 'Complete' }
 const projectUrl = ({ id, type }) => `/app/project${type === 'independent' ? '/independent-videos' : ''}?projectId=${encodeURIComponent(id)}`
-const roles = ['user', 'writer', 'producer', 'admin']
+const roles = ['user', 'researcher', 'writer', 'producer', 'admin']
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function Avatar({ name }) {
@@ -100,7 +100,7 @@ export function Workspace() {
   const location = useLocation()
   const projectView = location.pathname === '/app/project' || location.pathname.startsWith('/app/project/')
   const independentOnly = Boolean(profile.data?.independentOnly)
-  const homeRoute = independentOnly ? '/app/independent-videos' : '/app'
+  const homeRoute = independentOnly ? (profile.data?.role === 'researcher' && profile.data?.microdramaResearchEnabled ? '/app/research' : '/app/independent-videos') : '/app'
 
   async function leave() {
     setSignOutError('')
@@ -127,9 +127,9 @@ export function Workspace() {
       || location.pathname === '/app/project/independent-videos'
     )
     if (!allowedTopLevel && !projectView) {
-      navigate('/app/independent-videos', { replace: true })
+      navigate(homeRoute, { replace: true })
     }
-  }, [independentOnly, location.pathname, projectView, navigate, profile.data?.microdramaResearchEnabled])
+  }, [independentOnly, location.pathname, projectView, navigate, homeRoute, profile.data?.microdramaResearchEnabled])
 
   if (ready && !user) return <Navigate to="/" replace />
   return (
@@ -412,7 +412,7 @@ export function Projects({ independent = false }) {
   }
 
   if (independentOnly && !independent) {
-    return <Navigate to="/app/independent-videos" replace />
+    return <Navigate to={profile?.role === 'researcher' && profile?.microdramaResearchEnabled ? '/app/research' : '/app/independent-videos'} replace />
   }
 
   async function create(values) {
@@ -619,7 +619,7 @@ function ProjectView({ projectId }) {
   )
 
   if (independentOnly && project.type !== 'independent') {
-    return <Navigate to="/app/independent-videos" replace />
+    return <Navigate to={profile?.role === 'researcher' && profile?.microdramaResearchEnabled ? '/app/research' : '/app/independent-videos'} replace />
   }
   if (
     independentOnly
@@ -650,6 +650,7 @@ function ProjectView({ projectId }) {
             <NavLink key={path} to={`${projectPath}/${path}${projectQuery}`} title={title}><Icon size={15} aria-hidden="true" /><span className="project-sidebar-label">{title}</span></NavLink>
           ))}
         </div>
+        {profile.microdramaResearchEnabled && <div className="sidebar-nav-group"><NavLink to="/app/research" title="Research"><Search size={15}/><span className="project-sidebar-label">Research</span></NavLink></div>}
         {profile.role === 'admin' && (
           <div className="sidebar-nav-group">
             <span className="sidebar-section-label project-sidebar-label">Admin</span>
@@ -665,6 +666,7 @@ function ProjectView({ projectId }) {
           ...(!independentOnly && project.type === 'complete' ? [{ label: 'Script assistant', to: projectPath + '/script-assistant' + projectQuery }] : []),
           ...(!independentOnly && project.type !== 'independent' ? projectPages.map(({ path, title }) => ({ label: title, to: projectPath + '/' + path + projectQuery })) : []),
           { label: 'Billing & credits', to: '/app/billing' },
+          ...(profile.microdramaResearchEnabled ? [{ label: 'Research', to: '/app/research' }] : []),
           ...(profile.role === 'admin' ? [{ label: 'Billing admin', to: '/app/admin/billing' }, { label: 'Team', to: '/app/team' }, { label: 'Handbooks', to: '/app/handbooks' }] : []),
         ]} />
         <div className="sidebar-credit-slot"><CreditBadge compact={!sidebarExpanded} /></div>
@@ -953,7 +955,7 @@ export function Team() {
   if (!isAdmin) return <Navigate to="/app" replace />
   return (
     <>
-      <div className="app-title"><div><h1>Team</h1><p>Manage workspace roles for people who have signed in.</p></div></div>
+      <div className="app-title"><div><h1>Team</h1><p>Manage workspace roles for people who have signed in. Researchers can use Research; production access depends on their existing plan.</p></div></div>
       <section className="surface team-surface" aria-label="Workspace members">
         {error && <p className="form-error" role="alert">{error}</p>}
         {!resource.data ? <Feedback resource={resource} loading="Loading team…" /> : (

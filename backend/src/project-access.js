@@ -1,4 +1,6 @@
 export const workspaceRoles = new Set(['admin', 'producer', 'writer'])
+export const researchRoles = new Set(['admin', 'researcher'])
+export const canAccessResearch = user => Boolean(user && researchRoles.has(user.role))
 export const STARTER_PLAN_MAX_PAISE = 9900
 
 export function canEditProject(project, user) {

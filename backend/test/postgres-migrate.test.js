@@ -26,6 +26,8 @@ test('PostgreSQL migration applies under a transaction and releases the connecti
   assert.equal(calls[0].sql, 'BEGIN')
   assert.match(calls[1].sql, /pg_advisory_xact_lock/)
   assert.ok(calls.some(({ sql }) => sql.includes('CREATE TABLE production_video_takes')))
+  assert.ok(calls.some(({sql})=>sql.includes('ADD CONSTRAINT users_role_check') && sql.includes('researcher')))
+  assert.ok(calls.some(({params})=>params?.[0]===23))
   assert.equal(calls.at(-1).sql, 'COMMIT')
   assert.equal(released, true)
 })

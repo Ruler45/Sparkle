@@ -21,7 +21,7 @@ const userColumns = `
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
   name TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'producer', 'writer'))
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'producer', 'writer', 'researcher'))
 `
 
 function migrate(db, version, apply) {
@@ -328,6 +328,21 @@ CREATE INDEX independent_uploads_project ON independent_uploads(project_id, crea
     ALTER TABLE projects ADD COLUMN duration_locked INTEGER NOT NULL DEFAULT 0 CHECK (duration_locked IN (0, 1));
     ALTER TABLE production_video_takes ADD COLUMN media_duration_ms INTEGER;
   `))
+
+  if (db.prepare('PRAGMA user_version').get().user_version < 38) {
+    db.exec('PRAGMA foreign_keys = OFF')
+    try {
+      migrate(db, 38, () => {
+        const schema = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'users'").get()?.sql || ''
+        if (!schema.includes("'researcher'")) {
+          db.exec(`CREATE TABLE users_research_migration (${userColumns});\n            INSERT INTO users_research_migration (id,email,name,role) SELECT id,email,name,role FROM users;\n            DROP TABLE users;\n            ALTER TABLE users_research_migration RENAME TO users;\n            CREATE INDEX users_email ON users(email);`)
+          if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Research role migration would violate workspace references.')
+        }
+      })
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON')
+    }
+  }
 
   const projectFields = `
     p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
