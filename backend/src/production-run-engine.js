@@ -1134,7 +1134,8 @@ export function createProductionRunEngine({
     activeRunLoops.add(runId)
     const memo = {}
     try {
-      let run = await store.getProductionRun(runId)
+      try {
+        let run = await store.getProductionRun(runId)
       if (!run || ['RENDER_READY', 'FAILED', 'CANCELED', 'PAUSED', 'BLOCKED'].includes(run.state)) return
 
       const access = await verifyAccessPolicyAndScript(run)
@@ -1298,27 +1299,39 @@ export function createProductionRunEngine({
         } catch (error) {
           const isCap = error?.code === 'RUN_CAP_EXCEEDED' || error?.code === 'INSUFFICIENT_CREDITS' || error?.code === 'MODEL_PRICING_MISSING' || error?.code === 'BILLING_UNAVAILABLE'
           const code = error?.code || (error instanceof BillingError ? error.code : 'TOOL_ERROR')
-          await store.updateRunTask(task.id, {
-            status: isCap ? 'blocked' : 'failed',
-            reservedCredits: 0,
-            errorCode: code,
-            errorMessage: error?.message || 'Task failed unexpectedly.',
-            retryable: !isCap,
-            completedAt: new Date().toISOString(),
-          })
-          await store.appendRunEvent(runId, {
-            taskId: task.id,
-            eventType: `task.${task.taskType}.${isCap ? 'blocked' : 'failed'}`,
-            summary: `${task.label} ${isCap ? 'blocked' : 'failed'}: ${error?.message || 'Unknown error'}`,
-            status: isCap ? 'blocked' : 'failed',
-          })
-          await store.updateProductionRun(runId, {
-            state: isCap ? 'BLOCKED' : 'FAILED',
-            failureCode: code,
-            failureMessage: error?.message || 'Task failed.',
-          })
+          try {
+            await store.updateRunTask(task.id, {
+              status: isCap ? 'blocked' : 'failed',
+              reservedCredits: 0,
+              errorCode: code,
+              errorMessage: error?.message || 'Task failed unexpectedly.',
+              retryable: !isCap,
+              completedAt: new Date().toISOString(),
+            })
+            await store.appendRunEvent(runId, {
+              taskId: task.id,
+              eventType: `task.${task.taskType}.${isCap ? 'blocked' : 'failed'}`,
+              summary: `${task.label} ${isCap ? 'blocked' : 'failed'}: ${error?.message || 'Unknown error'}`,
+              status: isCap ? 'blocked' : 'failed',
+            })
+            await store.updateProductionRun(runId, {
+              state: isCap ? 'BLOCKED' : 'FAILED',
+              failureCode: code,
+              failureMessage: error?.message || 'Task failed.',
+            })
+          } catch (persistErr) {
+            console.error(`[production-run-engine] Failed to persist task failure for run ${runId}:`, persistErr)
+          }
           return
         }
+      }
+      } catch (fatalError) {
+        console.error(`[production-run-engine] Run loop aborted for run ${runId}:`, fatalError)
+        await store.updateProductionRun(runId, {
+          state: 'FAILED',
+          failureCode: fatalError?.code || 'RUN_LOOP_ERROR',
+          failureMessage: fatalError?.message || 'Database or network interruption during autonomous run.',
+        }).catch(() => {})
       }
     } finally {
       activeRunLoops.delete(runId)
@@ -1378,7 +1391,11 @@ export function createProductionRunEngine({
     })
 
     if (autoExecute && !created.duplicate) {
-      setImmediate(() => { void executeRunLoop(created.run.id) })
+      setImmediate(() => {
+        executeRunLoop(created.run.id).catch((err) => {
+          console.error('[production-run-engine] Background run loop error:', err)
+        })
+      })
     }
     return created
   }
@@ -1420,7 +1437,11 @@ export function createProductionRunEngine({
       await executeRunLoop(runId)
       return await store.getProductionRun(runId, projectId)
     }
-    setImmediate(() => { void executeRunLoop(runId) })
+    setImmediate(() => {
+      executeRunLoop(runId).catch((err) => {
+        console.error('[production-run-engine] Background resume loop error:', err)
+      })
+    })
     return updated
   }
 
