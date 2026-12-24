@@ -7892,3 +7892,27 @@ body:has(.pl-page) { overflow: hidden; }
 .p2-form label { display:grid; gap:6px; min-width:0; font-size:.8rem; color:var(--muted); }
 .p2-form input:not([type="checkbox"]), .p2-form textarea, .p2-form select, .p2-panel > label > select { box-sizing:border-box; width:100%; min-width:0; min-height:36px; padding:8px 10px; color:inherit; font:inherit; background:#171a21; border:1px solid var(--line); border-radius:7px; }
 .p2-form :is(input,select,textarea):focus-visible { outline:2px solid #eabb68; outline-offset:2px; }
+
+/* Automation is a dedicated view, outside the numbered manual stages. */
+.production-page .production-nav-tools { display:flex; align-items:center; min-width:0; gap:8px; flex:0 1 auto; }
+.production-page .production-nav-tools .production-stage-nav { flex:1 1 auto; min-width:0; overflow-x:auto; }
+.production-automation-trigger { display:inline-flex; align-items:center; flex:none; gap:6px; margin-left:2px; border:1px solid #3a3c44; border-radius:7px; background:#191b22; color:#e7e4df; min-height:32px; padding:5px 9px; font:600 .76rem var(--heading); cursor:pointer; white-space:nowrap; }
+.production-automation-trigger:hover,.production-automation-trigger.is-active { border-color:#eabb68; color:#eabb68; background:#eabb6812; }
+.production-run-indicator { padding:2px 4px; border-radius:4px; font-size:.65rem; color:#eabb68; background:#eabb6815; }
+.production-page [hidden] { display:none!important; }
+.production-automation-page { flex:1; min-height:0; overflow:auto; width:100%; background:#111216; padding:22px clamp(16px,3vw,40px) 30px; }
+.production-automation-heading { max-width:1120px; margin:0 auto 18px; display:flex; align-items:flex-start; justify-content:space-between; gap:18px; }
+.production-automation-heading h1 { display:flex; align-items:center; gap:9px; font:700 1.45rem var(--heading); margin:5px 0 9px; }
+.production-automation-heading p { color:var(--muted); font-size:.85rem; margin:0; }
+.production-automation-eyebrow { font-size:.67rem; text-transform:uppercase; letter-spacing:.12em; color:#eabb68; }
+.production-automation-content { max-width:1120px; margin:auto; }
+@media(max-width:1120px) { .production-page .production-nav-tools { padding-right:10px; } }
+@media(max-width:650px) { .production-automation-heading { flex-direction:column; } .production-automation-page { padding:16px; } .production-page .production-nav-tools { gap:3px; } .production-automation-trigger { padding:5px 7px; } }
+
+/* The recommended-next row must never consume the workspace's flexible height. */
+.production-page { display:flex; flex-direction:column; }
+.production-page > .production-topbar, .production-page > .production-next-bar { flex:0 0 auto; }
+.production-page > .production-next-bar { border-radius:0; border-width:0 0 1px; min-height:35px; }
+.production-page > .production-workspace, .production-page > .production-automation-page, .production-page > .vw-nle, .production-page > .video-workspace-empty { flex:1 1 0; height:auto; min-height:0; }
+.production-stage-feedback { display:grid; justify-items:center; align-content:center; padding:28px; }
+@media(max-width:900px) { .production-page > .production-workspace,.production-page > .production-automation-page,.production-page > .vw-nle { flex:1 1 auto; } }

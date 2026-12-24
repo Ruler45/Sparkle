@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bot, Clapperboard, FileText, Film, LoaderCircle, PanelRightClose, PanelRightOpen, PanelsTopLeft, Pencil, Send, Sparkles } from 'lucide-react'
+import { Bot, Clapperboard, FileText, Film, PanelRightOpen, PanelsTopLeft, Pencil } from 'lucide-react'
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource, useSessionDraft } from './Resource'
@@ -12,11 +12,10 @@ import { Storyboard } from './Storyboard'
 import { StoryboardTable } from './StoryboardTable'
 import { VideoWorkspace } from './VideoWorkspace'
 import { AutonomousRunPanel } from './AutonomousRunPanel'
+import { ProductionAgentChat } from './ProductionAgentChat'
+import { ProductionStageBoundary } from './ProductionStageBoundary'
 
-const quickPrompts = [
-  { label: 'Start production', icon: Clapperboard, prompt: 'Help me start production.' },
-]
-
+const EMPTY_MESSAGES = Object.freeze([])
 const defaultChatWidth = 360
 const minChatWidth = 280
 const maxChatWidth = 640
@@ -31,26 +30,6 @@ function loadChatWidth() {
   return defaultChatWidth
 }
 
-function ChatMessage({ message }) {
-  const fromUser = message.role === 'user'
-  if (fromUser) {
-    return (
-      <article className="production-message is-user">
-        <div className="production-message-bubble">{message.content}</div>
-      </article>
-    )
-  }
-  return (
-    <article className="production-message is-agent">
-      <div className="production-message-meta">
-        <span className="production-message-dot" aria-hidden="true" />
-        <span>Agent</span>
-      </div>
-      <MarkdownContent className="production-message-text">{message.content}</MarkdownContent>
-    </article>
-  )
-}
-
 export default function VideoProduction() {
   const { project, user } = useOutletContext()
   const scriptsRoute = `/projects/${encodeURIComponent(project.id)}/sections/script-management`
@@ -58,7 +37,7 @@ export default function VideoProduction() {
   const [params, setParams] = useSearchParams()
   const storageKey = `kronicle.production.script.${user.uid}.${project.id}`
   const scriptId = params.get('episodeId') || ''
-  const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(params.get('stage')) ? params.get('stage') : 'script'
+  const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace', 'automation'].includes(params.get('stage')) ? params.get('stage') : 'script'
   const setStage = useCallback((value) => setParams((current) => { const next = new URLSearchParams(current); if (value !== 'script') next.set('stage', value); else next.delete('stage'); return next }), [setParams])
   function setScriptId(id) {
     setParams((current) => { const next = new URLSearchParams(current); if (id) next.set('episodeId', id); else next.delete('episodeId'); return next }, { replace: true })
@@ -76,15 +55,21 @@ export default function VideoProduction() {
   const activeJob = useResource(user, productionScriptRoute ? `${productionScriptRoute}/jobs/active` : null)
   const snapshot = useResource(user, productionScriptRoute ? `${productionScriptRoute}/snapshot` : null)
   const reloadSnapshot = snapshot.reload
+  const reloadConversation = conversation.reload
   const handleAutonomousArtifactsChanged = useCallback(() => {
     reloadSnapshot()
+    reloadConversation()
     setPlanRevision((n) => n + 1)
     setAssetsRevision((n) => n + 1)
-  }, [reloadSnapshot])
+  }, [reloadSnapshot, reloadConversation])
   const proposalRoute = productionScriptRoute && project.canEdit ? `${productionScriptRoute}/creative-plan/proposals` : null
   const proposalResource = useResource(user, proposalRoute)
   const pendingProposal = proposalResource.data?.proposal
-  const [messages, setMessages] = useState([])
+  const messages = conversation.data ?? EMPTY_MESSAGES
+  const [runSummary, setRunSummary] = useState(null)
+  const [returnStage, setReturnStage] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'automation-return'].join(':') : null, 'script')
+  const summaryForEpisode = runSummary?.scriptId === scriptId ? runSummary : null
+  function openAutomation() { if (stage !== 'automation') { setReturnStage(stage); setStage('automation') } }
   const [draft, setDraft] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'production-chat'].join(':') : null, '')
   const [busy, setBusy] = useState(false)
   const [planRevision, setPlanRevision] = useState(0)
@@ -104,12 +89,14 @@ export default function VideoProduction() {
   const pendingProductionJob = usePendingProductionJob(user.uid, project.id, scriptId)
   const productionSubmission = useRef(null)
   const chatBusy = busy || !!pendingProductionJob
-  const messageList = useRef(null)
+  const sendLatest = useRef(null)
   const composer = useRef(null)
   const workspaceRef = useRef(null)
   const resizeFrame = useRef(null)
   const [chatWidth, setChatWidth] = useState(loadChatWidth)
   const [chatCollapsed, setChatCollapsed] = useState(false)
+  const collapseChat = useCallback(() => setChatCollapsed(true), [])
+  const sendFromChat = useCallback(value => sendLatest.current?.(value), [])
   const [resizing, setResizing] = useState(false)
 
   const clampChatWidth = useCallback((width) => {
@@ -136,7 +123,7 @@ export default function VideoProduction() {
     })
     observer.observe(element)
     return () => observer.disconnect()
-  }, [clampChatWidth, stage])
+  }, [clampChatWidth])
 
   function startResize(event) {
     if (event.button !== 0 || chatCollapsed) return
@@ -205,7 +192,6 @@ export default function VideoProduction() {
   const filteredScripts = (scripts.data || []).filter((item) => `${item.scriptNumber} ${item.name}`.toLowerCase().includes(scriptSearch.trim().toLowerCase()))
 
   useEffect(() => {
-    setMessages([])
     setError('')
     setReviewOpen(false)
     setProposalError('')
@@ -215,15 +201,6 @@ export default function VideoProduction() {
     if (activeJob.data?.job) trackProductionJob(user.uid, project.id, activeJob.data.job)
   }, [user.uid, project.id, activeJob.data])
 
-  useEffect(() => {
-    if (conversation.data) setMessages(conversation.data.map(({ role, content }) => ({ role, content })))
-  }, [conversationRoute, conversation.data])
-
-  useEffect(() => {
-    messageList.current?.scrollTo({ top: messageList.current.scrollHeight, behavior: 'smooth' })
-  }, [messages, chatBusy])
-
-  const reloadConversation = conversation.reload
   const reloadStoryboard = storyboardResource.reload
   const reloadBoard = storyboardBoard.reload
   const reloadProposal = proposalResource.reload
@@ -266,7 +243,8 @@ export default function VideoProduction() {
     const message = value.trim()
     const route = buildStoryboard ? storyboardBoardRoute : `${productionRoute}/chat`
     if (!message || !script.data || !conversation.data || chatBusy || !route) return
-    setMessages((current) => [...current, { role: 'user', content: message }])
+    const clientId = crypto.randomUUID()
+    conversation.setData(current => [...(current ?? []), { role: 'user', content: message, clientId }])
     setDraft('')
     setBusy(true)
     setError('')
@@ -280,7 +258,7 @@ export default function VideoProduction() {
       trackProductionJob(user.uid, project.id, job)
     } catch (requestError) {
       if (requestError.status === 409) activeJob.reload()
-      setMessages((current) => current.slice(0, -1))
+      conversation.setData(current => (current ?? []).filter(item => item.clientId !== clientId))
       setDraft(message)
       setError(requestError.message)
     } finally {
@@ -289,10 +267,7 @@ export default function VideoProduction() {
     }
   }
 
-  function submit(event) {
-    event.preventDefault()
-    sendMessage()
-  }
+  sendLatest.current = sendMessage
 
   async function confirmPlanProposal() {
     setProposalBusy(true); setProposalError('')
@@ -355,7 +330,7 @@ export default function VideoProduction() {
             </div>
           ) : null}
         </div>
-        <nav className="production-stage-nav" ref={stageNav} aria-label="Production stages">
+        <div className="production-nav-tools"><nav className="production-stage-nav" ref={stageNav} aria-label="Production stages">
           <button type="button" className={stage === 'script' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'script' ? 'page' : undefined} onClick={() => setStage('script')}><span className="production-stage-step">1</span> <FileText size={15} aria-hidden="true" /> Script</button>
           <button type="button" className={stage === 'assets' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'assets' ? 'page' : undefined} onClick={() => setStage('assets')}><span className="production-stage-step">2</span> Assets</button>
           <button type="button" className={stage === 'director' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'director' ? 'page' : undefined} onClick={() => setStage('director')}><span className="production-stage-step">3</span> Director’s Manual</button>
@@ -363,6 +338,12 @@ export default function VideoProduction() {
           <button type="button" className={stage === 'storyboard' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'storyboard' ? 'page' : undefined} onClick={() => setStage('storyboard')}><span className="production-stage-step">5</span> <PanelsTopLeft size={14} aria-hidden="true" /> Storyboard</button>
           <button type="button" className={stage === 'video-workspace' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'video-workspace' ? 'page' : undefined} onClick={() => setStage('video-workspace')}><span className="production-stage-step">6</span> <Film size={14} aria-hidden="true" /> Video</button>
         </nav>
+        <button type="button" className={'production-automation-trigger' + (stage === 'automation' ? ' is-active' : '')}
+          aria-current={stage === 'automation' ? 'page' : undefined} aria-label="Open production automation"
+          onClick={openAutomation} title="Manage autonomous preparation">
+          <Bot size={15} aria-hidden="true" /><span>Automation</span>
+          {summaryForEpisode?.state && <span className="production-run-indicator" title={summaryForEpisode.state}>{summaryForEpisode.completed}/{summaryForEpisode.total}</span>}
+        </button></div>
       </header>
       {snapshot.data?.nextActions?.length > 0 && (
         <div className="production-next-bar" role="status" aria-label="Recommended next step">
@@ -388,13 +369,15 @@ export default function VideoProduction() {
         </div>
       )}
 
-      {stage === 'video-workspace' ? <VideoWorkspace key={scriptId} user={user} project={project} scriptId={scriptId} scriptName={selectedScript?.name || 'this script'} onOpenStoryboard={() => setStage('storyboard')} /> : <div
+      {stage === 'video-workspace' && <VideoWorkspace key={scriptId} user={user} project={project} scriptId={scriptId} scriptName={selectedScript?.name || 'this script'} onOpenStoryboard={() => setStage('storyboard')} />}
+      <div hidden={stage === 'video-workspace' || stage === 'automation'}
         ref={workspaceRef}
         className={`production-workspace${chatCollapsed ? ' is-chat-collapsed' : ''}${resizing ? ' is-resizing' : ''}`}
         style={{ '--production-chat-width': `${chatWidth}px` }}
       >
         <main className="production-script-panel">
-          {stage === 'storyboard' ? <Storyboard key={scriptId} project={project} scriptId={scriptId} resource={storyboardBoard} chatReady={!chatBusy && !!conversation.data && !!script.data} onBuild={() => sendMessage('Build the storyboard from the Storyboard Table.', true)} onOpenTable={() => setStage('storyboard-table')} /> : stage === 'storyboard-table' ? <StoryboardTable user={user} project={project} scriptId={scriptId} scriptUpdatedAt={script.data?.updatedAt} data={storyboardResource.data} resource={storyboardResource} busy={chatBusy} chatReady={!chatBusy && !!conversation.data && !!script.data} onDraft={() => sendMessage('Start Phase 4 and draft the storyboard table.')} onRefine={() => { setChatCollapsed(false); requestAnimationFrame(() => composer.current?.focus()) }} /> : stage === 'assets' ? <ProductionAssets key={`${scriptId}-${assetsRevision}`} user={user} project={project} scriptRoute={scriptRoute} scriptId={scriptId} /> : stage === 'director' ? <CreativePlan key={`${scriptId}-${planRevision}`} user={user} project={project} scriptId={scriptId} onDraft={() => sendMessage('Start Phase 1 and create the director’s manual.')} onRevise={(decisions) => sendMessage(`Revise the director's manual: ${decisions}`)} onReview={pendingProposal ? () => { setProposalError(''); setReviewOpen(true) } : null} chatBusy={chatBusy || !conversation.data || !script.data} /> : <>
+          <ProductionStageBoundary key={[scriptId, stage].join(':')} onRetry={() => { if (stage === 'storyboard-table') reloadStoryboard(); else if (stage === 'storyboard') reloadBoard(); else if (stage === 'assets') setAssetsRevision(n => n + 1); else if (stage === 'director') setPlanRevision(n => n + 1); else script.reload() }}>
+          {stage === 'storyboard' ? <Storyboard key={scriptId} project={project} scriptId={scriptId} resource={storyboardBoard} chatReady={!chatBusy && !!conversation.data && !!script.data} onBuild={() => sendMessage('Build the storyboard from the Storyboard Table.', true)} onOpenTable={() => setStage('storyboard-table')} /> : stage === 'storyboard-table' ? <StoryboardTable user={user} project={project} scriptId={scriptId} scriptUpdatedAt={script.data?.updatedAt} data={storyboardResource.data} resource={storyboardResource} busy={chatBusy} chatReady={!chatBusy && !!conversation.data && !!script.data} onDraft={() => sendMessage('Start Phase 4 and draft the storyboard table.')} onRefine={() => { setChatCollapsed(false); requestAnimationFrame(() => composer.current?.focus()) }} /> : stage === 'assets' ? <ProductionAssets key={`${scriptId}-${assetsRevision}`} user={user} project={project} scriptRoute={scriptRoute} scriptId={scriptId} /> : stage === 'director' ? <CreativePlan key={`${scriptId}-${planRevision}`} user={user} project={project} scriptId={scriptId} onDraft={() => sendMessage('Start Phase 1 and create the director’s manual.')} onRevise={(decisions) => sendMessage(`Revise the director's manual: ${decisions}`)} onReview={pendingProposal ? () => { setProposalError(''); setReviewOpen(true) } : null} chatBusy={chatBusy || !conversation.data || !script.data} /> : stage === 'script' ? <>
           {!scripts.data ? <Feedback resource={scripts} loading="Loading project scripts…" /> : scripts.data.length === 0 ? (
             <div className="production-empty">
               <span className="production-empty-icon"><FileText size={23} /></span>
@@ -412,19 +395,14 @@ export default function VideoProduction() {
                 {project.canEdit && <button className="button button-outline production-action-btn" type="button" onClick={() => { setScriptError(''); setEditingScript(script.data) }}><Pencil size={13} /> Edit script</button>}
               </div>
               <div className="production-script-scroll">
-                <AutonomousRunPanel key={script.data.id}
-                  user={user}
-                  project={project}
-                  script={script.data}
-                  onArtifactsChanged={handleAutonomousArtifactsChanged}
-                />
                 <article className="production-script-text" aria-label={`${script.data.name} content`}>
                   <pre>{script.data.content}</pre>
                 </article>
               </div>
             </>
           )}
-          </>}
+          </> : null}
+          </ProductionStageBoundary>
         </main>
 
         {!chatCollapsed && (
@@ -447,58 +425,36 @@ export default function VideoProduction() {
           />
         )}
 
-        {chatCollapsed ? (
+        {chatCollapsed && (
           <aside className="production-agent-collapsed" aria-label="Production agent chat">
             <button type="button" className="vw-icon-btn" onClick={() => setChatCollapsed(false)} aria-label="Expand production agent" title="Expand production agent">
               <PanelRightOpen size={15} />
             </button>
             <span className="vw-rail-vertical-label">Agent</span>
           </aside>
-        ) : (
-          <aside className="production-agent-panel" aria-label="Production agent chat">
-            <header className="production-agent-header">
-              <span className="production-agent-avatar"><Bot size={14} aria-hidden="true" /></span>
-              <span className="production-agent-heading">
-                <strong>Production agent</strong>
-                <small>{script.data ? `EP ${script.data.scriptNumber}` : 'Select script'}</small>
-              </span>
-              <span className={`production-agent-status${chatBusy ? ' is-busy' : ''}`} title={chatBusy ? 'Agent is responding' : 'Agent is ready'} aria-label={chatBusy ? 'Agent is responding' : 'Agent is ready'} />
-              <button type="button" className="vw-icon-btn" onClick={() => setChatCollapsed(true)} aria-label="Collapse production agent" title="Collapse chat">
-                <PanelRightClose size={15} />
-              </button>
-            </header>
-            <div className="production-chat-scroll" ref={messageList} aria-live="polite" aria-relevant="additions text">
-              {messages.length === 0 && script.data && (
-                <div className="production-agent-welcome">
-                  <span className="production-welcome-icon"><Sparkles size={16} /></span>
-                  <h2>Let’s work on this script.</h2>
-                  <p>{stage === 'storyboard' ? 'Build the storyboard from the saved shot list or ask about a shot.' : stage === 'storyboard-table' ? 'Ask the agent to draft the storyboard table or describe a change to a shot.' : 'Start production to review the selected script and prepare for Phase 1.'}</p>
-                  <div className="production-prompt-list">
-                    {!conversation.data && <p className="production-chat-loading">Loading the saved conversation…</p>}
-                    {stage !== 'storyboard-table' && stage !== 'storyboard' && quickPrompts.map(({ label, icon: Icon, prompt }) => (
-                      <button type="button" key={label} disabled={chatBusy || !conversation.data} onClick={() => sendMessage(prompt)}><Icon size={14} aria-hidden="true" />{label}</button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {messages.map((message, index) => <ChatMessage key={`${index}-${message.role}`} message={message} />)}
-              {chatBusy && <div className="production-thinking" role="status"><LoaderCircle size={14} className="production-spin" /> {pendingProductionJob ? 'Working in background… you can leave this page.' : 'Sending request…'}</div>}
-              {error && <div className="production-chat-error" role="alert">{error}</div>}
-            </div>
-            <form className="production-composer" onSubmit={submit}>
-              <div className="production-composer-box">
-                <textarea ref={composer} aria-label="Message the production agent" placeholder={!script.data ? 'Choose a script to start chatting…' : !conversation.data ? 'Loading saved conversation…' : stage === 'storyboard' ? 'Ask about the storyboard…' : stage === 'storyboard-table' ? 'Ask about the table or request a shot change…' : 'Ask the production agent…'} value={draft} disabled={!script.data || !conversation.data || chatBusy} maxLength={4000} rows={2}
-                  onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submit(event) } }} />
-                <div className="production-composer-footer">
-                  <span>Enter to send · Shift+Enter newline</span>
-                  <button className="production-send-button" type="submit" aria-label="Send message" title="Send message" disabled={!script.data || !conversation.data || chatBusy || !draft.trim()}>{chatBusy ? <LoaderCircle size={14} className="production-spin" /> : <Send size={13} />}</button>
-                </div>
-              </div>
-            </form>
-          </aside>
         )}
-      </div>}
-      {editingScript && <Modal title={`Edit script — ${editingScript.name}`} className="production-script-edit-dialog" busy={savingScript} close={() => setEditingScript(null)}>
+        <ProductionAgentChat key={[user.uid, project.id, scriptId].join(':')}
+          scope={[project.id, scriptId].join(':')} scriptNumber={script.data?.scriptNumber}
+          ready={!!script.data && !!conversation.data} loading={!!script.data && !conversation.data && !conversation.error}
+          loadError={conversation.error} retry={reloadConversation}
+          messages={messages} draft={draft} setDraft={setDraft} busy={chatBusy}
+          pending={!!pendingProductionJob} error={error} send={sendFromChat}
+          collapse={collapseChat} collapsed={chatCollapsed} hidden={stage === 'automation' || stage === 'video-workspace'}
+          composer={composer} storyboardMode={stage === 'storyboard'} />
+      </div>
+
+      <section className="production-automation-page" aria-label="Production automation" hidden={stage !== 'automation'}>
+        <div className="production-automation-heading">
+          <div><span className="production-automation-eyebrow">Episode workspace</span><h1><Bot size={21} aria-hidden="true" /> Production automation</h1><p>Prepare the selected episode, monitor tasks and decide when to approve. Video rendering stays manual.</p></div>
+          <button type="button" className="button button-outline" onClick={() => setStage(returnStage === 'automation' ? 'script' : returnStage)}>Back to workflow</button>
+        </div>
+        <div className="production-automation-content">
+          {script.data ? <AutonomousRunPanel key={script.data.id} user={user} project={project} script={script.data}
+            onArtifactsChanged={handleAutonomousArtifactsChanged} onSummary={setRunSummary} /> :
+            scripts.data?.length === 0 ? <p className="feedback">Add a script in Script Management before starting automation.</p> :
+            <Feedback resource={script} loading="Opening the selected episode…" />}
+        </div>
+      </section>      {editingScript && <Modal title={`Edit script — ${editingScript.name}`} className="production-script-edit-dialog" busy={savingScript} close={() => setEditingScript(null)}>
         <form className="project-form" onSubmit={saveScript}>
           <label>Script content<textarea name="content" required maxLength={200000} rows={18} defaultValue={editingScript.content} data-initial-focus /></label>
           {scriptError && <p className="form-error" role="alert">{scriptError}</p>}

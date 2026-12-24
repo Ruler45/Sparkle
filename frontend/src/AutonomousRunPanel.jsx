@@ -26,7 +26,7 @@ const statusTone = {
   canceled: 'failed',
 }
 
-export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }) {
+export function AutonomousRunPanel({ user, project, script, onArtifactsChanged, onSummary }) {
   const baseRoute = `/projects/${encodeURIComponent(project.id)}/production/runs`
   const listResource = useResource(user, script?.id ? baseRoute + '?scriptId=' + encodeURIComponent(script.id) : null)
   const runs = listResource.data?.runs ?? []
@@ -139,6 +139,12 @@ export function AutonomousRunPanel({ user, project, script, onArtifactsChanged }
     }
   }
 
+  const summaryState = detail?.run?.state || null
+  const summaryTotal = detail?.tasks?.length ?? 0
+  const summaryCompleted = detail?.tasks?.filter(t => t.status === 'succeeded' || t.status === 'skipped').length ?? 0
+  useEffect(() => {
+    onSummary?.({ scriptId: script?.id, state: summaryState, total: summaryTotal, completed: summaryCompleted })
+  }, [onSummary, script?.id, summaryState, summaryTotal, summaryCompleted])
   if (!script) return null
   const run = detail?.run
   const tasks = detail?.tasks ?? []

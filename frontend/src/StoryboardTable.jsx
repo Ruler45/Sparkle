@@ -35,12 +35,13 @@ const coreColumns = [
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
 function ShotRow({ shot, number, assets, visibleColumns }) {
-  const references = shot.assetIds.map((id) => assets.get(id) ?? { id, name: 'Unavailable asset' })
+  const references = (Array.isArray(shot.assetIds) ? shot.assetIds : []).map((id) => assets.get(id) ?? { id, name: 'Unavailable asset' })
   const linkedNames = [...new Set(references.map((asset) => assets.get(asset.baseAssetId)?.name ?? asset.name))]
-  const assetTags = (linkedNames.length || shot.unlinkedAssets.length) ? (
+  const unlinkedAssets = Array.isArray(shot.unlinkedAssets) ? shot.unlinkedAssets : []
+  const assetTags = (linkedNames.length || unlinkedAssets.length) ? (
     <div className="sb-asset-chips">
       {linkedNames.map((name) => <span className="sb-asset-chip" key={name}>{name}</span>)}
-      {shot.unlinkedAssets.map((name) => <span className="sb-asset-chip is-unlinked" key={`u-${name}`} title="Unlinked asset">{name}</span>)}
+      {unlinkedAssets.map((name) => <span className="sb-asset-chip is-unlinked" key={`u-${name}`} title="Unlinked asset">{name}</span>)}
     </div>
   ) : '—'
 
@@ -88,7 +89,7 @@ function ShotRow({ shot, number, assets, visibleColumns }) {
 export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data, resource, busy, chatReady, onDraft, onRefine }) {
   const { reload } = resource
   const table = data?.table
-  const assets = useMemo(() => new Map(data?.assets.map((asset) => [asset.id, asset])), [data])
+  const assets = useMemo(() => new Map((Array.isArray(data?.assets) ? data.assets : []).map((asset) => [asset.id, asset])), [data])
   const [startingAudit, setStartingAudit] = useState(false)
   const [auditError, setAuditError] = useState('')
   const [viewMode, setViewMode] = useState('core')
@@ -132,7 +133,8 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
   if (!scriptId) return <p className="feedback">Select a script to view its storyboard table.</p>
   if (!data) return <Feedback resource={resource} loading="Loading the storyboard table…" />
 
-  const duration = table?.shots.reduce((total, shot) => total + shot.duration, 0)
+  const shots = Array.isArray(table?.shots) ? table.shots.filter(Boolean) : []
+  const duration = shots.reduce((total, shot) => total + (Number(shot.duration) || 0), 0)
   const stale = table && (table.scriptUpdatedAt < data.scriptUpdatedAt || table.scriptUpdatedAt < scriptUpdatedAt)
   const visibleColumns = viewMode === 'all' ? allColumns : coreColumns
 
@@ -145,7 +147,7 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
             <div className="production-stage-meta">
               <span>Rev {table.revision}</span>
               <i aria-hidden="true">·</i>
-              <span>{table.shots.length} {table.shots.length === 1 ? 'shot' : 'shots'}</span>
+              <span>{shots.length} {shots.length === 1 ? 'shot' : 'shots'}</span>
               <i aria-hidden="true">·</i>
               <span>{seconds.format(duration)}s</span>
             </div>
@@ -211,7 +213,7 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
               </tr>
             </thead>
             <tbody>
-              {table.shots.map((shot, index) => (
+              {shots.map((shot, index) => (
                 <ShotRow key={index} shot={shot} number={index + 1} assets={assets} visibleColumns={visibleColumns} />
               ))}
             </tbody>

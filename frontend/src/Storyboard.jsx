@@ -15,12 +15,12 @@ function timecode(value) {
 }
 
 function getReferences(shot, assetMap) {
-  return shot.assetIds.map((id) => assetMap.get(id) ?? { id, name: 'Unavailable asset' })
+  return (Array.isArray(shot.assetIds) ? shot.assetIds : []).map((id) => assetMap.get(id) ?? { id, name: 'Unavailable asset' })
 }
 
 function ShotCard({ shot, references, onOpen }) {
   const image = references.find((asset) => asset.type === 'scene' && asset.imageUrl) ?? references.find((asset) => asset.imageUrl)
-  const referenceCount = references.length + shot.unlinkedAssets.length
+  const referenceCount = references.length + (shot.unlinkedAssets?.length ?? 0)
   return <button className="storyboard-shot-card" type="button" onClick={onOpen} aria-label={`Open shot ${shot.shotNumber}, ${shot.scene}`}>
     <div className="storyboard-shot-frame">
       {image ? <img src={image.imageUrl} alt="" loading="lazy" /> : <span className="storyboard-shot-placeholder"><Clapperboard size={24} aria-hidden="true" /> No reference image</span>}
@@ -66,12 +66,12 @@ function ShotPreview({ shot, references, count, onClose, onPrevious, onNext }) {
       <dl className="storyboard-shot-facts">{fields.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       <section className="storyboard-preview-section" aria-label="Associated assets">
         <h3>Associated assets</h3>
-        {references.length || shot.unlinkedAssets.length ? <ul className="storyboard-preview-assets">
+        {references.length || (shot.unlinkedAssets?.length ?? 0) ? <ul className="storyboard-preview-assets">
           {references.map(({ id, name, type, imageUrl }) => <li key={id}>
             {imageUrl ? <img src={imageUrl} alt="" loading="lazy" /> : <Images size={19} aria-hidden="true" />}
             <span><strong>{name}</strong><small>{type ? `${type}${imageUrl ? '' : ' · No image'}` : 'Reference unavailable'}</small></span>
           </li>)}
-          {shot.unlinkedAssets.map((name) => <li key={`unlinked-${name}`}><Images size={19} aria-hidden="true" /><span><strong>{name}</strong><small>Unlinked</small></span></li>)}
+          {(shot.unlinkedAssets ?? []).map((name) => <li key={`unlinked-${name}`}><Images size={19} aria-hidden="true" /><span><strong>{name}</strong><small>Unlinked</small></span></li>)}
         </ul> : <p>No associated assets.</p>}
       </section>
       <section className="storyboard-preview-section" aria-label="Video description">
@@ -86,8 +86,8 @@ export function Storyboard({ project, scriptId, resource, chatReady, onBuild, on
   const [shotId, setShotId] = useState(null)
   const { data, reload } = resource
   const storyboard = data?.storyboard
-  const assets = useMemo(() => new Map(data?.assets.map((asset) => [asset.id, asset])), [data])
-  const selected = storyboard?.shots.find((shot) => shot.id === shotId)
+  const assets = useMemo(() => new Map((data?.assets ?? []).map((asset) => [asset.id, asset])), [data])
+  const selected = storyboard?.shots?.find((shot) => shot.id === shotId)
 
   useEffect(() => {
     function refresh(event) {

@@ -8,6 +8,7 @@ import { assetGenerationCompleteEvent } from './AssetExtractionMonitor'
 import { Brand } from './Landing'
 import { projectPages } from './ProjectSections'
 import { Feedback, useResource } from './Resource'
+import { workspaceBoundaryKey } from './workspaceRouteKey.mjs'
 import { Modal } from './Modal'
 import { defaultImageModels, ImageModelOptions } from './ImageGenerationOptions'
 import { ProjectStudioPanels } from './ProjectStudioPanels'
@@ -143,7 +144,7 @@ export function Workspace() {
       )}
       <main className={`app-main page-width${projectView ? '' : ' has-workspace-sidebar'}`}>
         {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-        {profile.data ? <WorkspaceErrorBoundary key={location.pathname + location.search}><Outlet context={{ user, profile: profile.data, leave, refreshProfile: profile.reload }} /></WorkspaceErrorBoundary> : <Feedback resource={profile} loading="Opening your workspace…" />}
+        {profile.data ? <WorkspaceErrorBoundary key={workspaceBoundaryKey(location.pathname, location.search)}><Outlet context={{ user, profile: profile.data, leave, refreshProfile: profile.reload }} /></WorkspaceErrorBoundary> : <Feedback resource={profile} loading="Opening your workspace…" />}
       </main>
     </div>
     </BillingProvider>
