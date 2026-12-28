@@ -9,35 +9,72 @@ const timecodeBeatRegex = new RegExp(
   String.raw`^\s*(?:[-*•]\s+)?(?:#{1,6}\s+)?(?:\*\*)?\[?(${timestamp})\s*s?\s*(?:--?>|→|[–—-])\s*(${timestamp})\s*s?\]?(?:\*\*)?(?:\s*[:–—-]\s*|\s+|$)(.*)$`,
 )
 const dialogueRegex = /(?:^|[\s;])([A-Z][\p{L}\d'-]*(?:\s+(?:[A-Z][\p{L}'-]*|\d+)){0,2}(?:\s+\(?(?:V\.O\.|O\.S\.)\)?)?)\s*:\s*["\u201c]([^"\u201d]+)["\u201d]/gu
-const overlayLabel = /\b(?:(one[- ]frame|1[- ]frame|single[- ]frame|one[- ]frame flash)\s+)?(warning|title(?:\s+card)?|end title|ui(?: window)?|system(?: window| message)?|on[- ]screen text|screen text|text on screen|overlay|insert text)\b(?:\s*\((one[- ]frame|1[- ]frame)\))?\s*(?::|[\u2013\u2014-]\s+|\s+(?=[A-Z"\u201c]))/gi
+const overlayLabel = /\b(?:(one[- ]frame|1[- ]frame|single[- ]frame|one[- ]frame flash)\s+)?(warning|title(?:\s+card)?|end title|ui(?: window)?|system(?: window| message)?|on[- ]screen text|screen text|text on screen|overlay|insert text)\b(?:\s*\((one[- ]frame|1[- ]frame)\))?\s*(?::|[\u2013\u2014-]\s+|\s+(?=[A-Z"\u201c`])|$)/gi
 const exactFrame = /\b(?:one|1|single)[ -]frame\b/i
-const cleanLine = line => line.trim().replace(/^(?:>\s*|#{1,6}\s+|[-*]\s+)+/, '').replace(/\*\*|__|`/g, '').trim()
-const unquote = text => text.trim().replace(/^["\u201c](.*)["\u201d]$/, '$1')
+const cleanLine = line => line.trim().replace(/^(?:>\s*|#{1,6}\s+|[-*]\s+)+/, '').replace(/\*\*|__/g, '').trim()
+const flashLabel = /\b(?:window|screen|display|panel|message)\s+(?:flashes|reads|displays|shows|says|blinks)\b[^:"\u201c`]*(?::\s*|(?=["\u201c`]))|^(?:one|single|1)[ -]frame(?: flash| cue| insert)?\s*:\s*/i
+const quotedText = /^(?:"([^"]+)"|\u201c([^\u201d]+)\u201d|'([^']+)'|\u2018([^\u2019]+)\u2019|`+([^`]+)`+)/
+function unquote(value) {
+  return quotedText.exec(value)?.slice(1).find(part => part !== undefined) ?? value
+}
 
-function extractOverlays(body, lineIndex, lines) {
+function extractOverlays(body, lineIndex, lines, consumed) {
+  if (/^(?:INT\.|EXT\.|INT\/EXT\.|CUT TO:|SCENE \d)/i.test(body)) return []
   const entries = []
-  // Mask spoken words, keeping source offsets intact for inline cues.
-  const visible = body.replace(/["\u201c][^"\u201d]*["\u201d]/g, (value) => '"'+ ' '.repeat(value.length - 2) + '"')
-  for (const match of visible.matchAll(overlayLabel)) {
-    const label = match[2].toLowerCase()
-    const kind = label.includes('title') ? 'title' : label === 'warning' ? 'warning' : 'ui'
+  const visible = body.replace(/"[^"]*"|\u201c[^\u201d]*\u201d|`[^`]*`/g, value => '"'+ ' '.repeat(value.length - 2) + '"')
+  const flash = visible.match(flashLabel)
+  const labels = [...visible.matchAll(overlayLabel)].filter(match =>
+    match.index === 0 || match[0].includes(':') || match.index + match[0].length < body.length)
+  if (flash && !labels.some(label => label.index < flash.index && label[0].includes(':'))) {
+    labels.unshift(flash)
+  }
+  let end = 0
+  for (const match of labels) {
+    if (match.index < end) continue
     const start = match.index + match[0].length
+    const prefix = visible.slice(end, start)
+    if (match !== flash && !match[0].includes(':') && match.index > 0 &&
+        !exactFrame.test(prefix) && !/(?:^|[.,;:]\s*|\u2192\s*|->\s*)$/.test(visible.slice(0, match.index))) continue
+    const oneFrame = exactFrame.test(prefix) || /^\s*[^;]*?\((?:one|single|1)[ -]frame\)/i.test(visible.slice(start))
+    const label = match === flash ? (oneFrame ? 'warning' : 'ui') : match[2].toLowerCase()
+    const kind = label.includes('title') ? 'title' : label === 'warning' ? 'warning' : 'ui'
     let value = body.slice(start).trim()
-    if (/^["\u201c]/.test(value)) value = value.match(/^["\u201c]([^"\u201d]+)["\u201d]/)?.[1] ?? value
-    else value = value.split(/\s*(?:\u2192|->|[.]\s+|[;]\s+|\s+\((?:one|1)[ -]frame\))/i)[0].replace(kind === 'warning' ? /$^/ : /\.$/, '')
-    if (!value && !match.index) {
+    if (value) {
+      const quoted = quotedText.exec(value)
+      if (quoted) {
+        end = start + quoted[0].length
+        value = unquote(value)
+      } else {
+        value = value.split(/(?:\u2192|->|;\s+|\s+\((?:one|single|1)[ -]frame\)|(?<=\.)\s+(?=[A-Z][\w .'-]*:\s*["\u201c]))/i)[0].trim()
+        end = start + value.length
+        if (!match[0].includes(':') && match !== flash) {
+          if (/^[a-z]/.test(value)) continue
+          if (label === 'title') value = value.replace(/\.$/, '')
+        }
+      }
+    } else {
       const parts = []
-      for (let i = lineIndex + 1; i < lines.length; i++) {
-        const next = cleanLine(lines[i])
-        if (!next || timecodeBeatRegex.test(next) || /^(?:TITLE|WARNING|UI|SYSTEM WINDOW|CUT TO|INT\.|EXT\.|FADE OUT)\b/i.test(next) ||
-            /^[A-Z][\w -]*:\s*["\u201c]/.test(next) || /^(?:INT\.|EXT\.|CUT TO)/.test(next)) break
-        if (parts.length && (kind !== 'ui' || !/^(?:[A-Z\d\s:/?.!_-]+|["\u201c].*)$/.test(next))) break
-        parts.push(unquote(next))
+      let i = lineIndex + 1
+      while (i < lines.length && !lines[i].trim()) i++
+      if (/^```/.test(lines[i]?.trim())) {
+        for (i++; i < lines.length && !/^```/.test(lines[i].trim()); i++) {
+          consumed.add(i)
+          parts.push(lines[i])
+        }
+      } else {
+        for (; i < lines.length; i++) {
+          const next = cleanLine(lines[i])
+          if (!next || timecodeBeatRegex.test(next) || /^(?:TITLE CARD|TITLE:|WARNING:|UI:|SYSTEM WINDOW|CUT TO|INT\.|EXT\.|FADE OUT|SCENE \d|[A-Z][\w -]*:\s*["\u201c])/i.test(next)) break
+          if (/^(?:CUT TO|FADE IN|FADE OUT|BLACK|SILENCE|CLOSE UP|WIDE SHOT|SCENE|ACTION|SFX)\b/.test(next)) break
+          if (!quotedText.test(next) && !/^[A-Z\d\s:/?.!_'-]+$/.test(next)) break
+          consumed.add(i)
+          parts.push(unquote(next))
+          if (kind !== 'ui') break
+        }
       }
       value = parts.join('\n')
     }
-    if (!value || (!match[0].includes(':') && /^[a-z]/.test(value))) continue
-    entries.push({ kind, text: value, oneFrame: exactFrame.test(match[0]) || exactFrame.test(body.slice(0, start)) || exactFrame.test(body.slice(start).match(/^[^.;]*?\((?:one|1)[ -]frame\)/i)?.[0] ?? '') })
+    if (value) entries.push({ kind, text: value, oneFrame })
   }
   return entries
 }
@@ -76,12 +113,15 @@ export function parseScriptBeats(content = '') {
   const dialogue = []
   const screenText = []
   const warnings = []
+  const consumed = new Set()
 
   lines.forEach((rawLine, lineIndex) => {
+    if (consumed.has(lineIndex)) return
     const line = cleanLine(rawLine)
+    if (/^```/.test(rawLine.trim())) return
     if (!line) return
 
-    const match = line.match(timecodeBeatRegex)
+    const match = line.replace(/^\[(.*?)\]\s*[-\u2013\u2014]\s*\[(.*?)\]/, '$1-$2').match(timecodeBeatRegex)
     let beatId = null
     let startMs = null
     let endMs = null
@@ -114,9 +154,10 @@ export function parseScriptBeats(content = '') {
 
     const activeBeat = beats.length ? beats[beats.length - 1] : null
 
+    const spoken = dialogue.at(-1)?.line === lineIndex + 1
     const cue = body.match(/^([A-Z][A-Z0-9 '\-]{0,28}?)(?:\s*\((V\.O\.|O\.S\.)\))?:?$/)
     const nextLine = cleanLine(lines[lineIndex + 1] ?? '')
-    if (cue && nextLine && !/^(?:TITLE(?: CARD)?|END TITLE|ON-SCREEN TEXT|CUT TO|FADE OUT|UI|SYSTEM(?: WINDOW)?|WARNING|ACTION|SCENE|SFX|BLACK|SILENCE|CLOSE UP|WIDE SHOT|INSERT|TRANSITION)$/.test(cue[1]) &&
+    if (cue && nextLine && !exactFrame.test(body) && !/^(?:TITLE(?: CARD)?|END TITLE|ON-SCREEN TEXT|CUT TO|FADE OUT|UI|SYSTEM(?: WINDOW)?|WARNING|ACTION|SCENE|SFX|BLACK|SILENCE|CLOSE UP|WIDE SHOT|INSERT|TRANSITION)$/.test(cue[1]) &&
         !timecodeBeatRegex.test(nextLine) && !/^(?:INT\.|EXT\.|CUT TO|FADE (?:OUT|IN)|\[|\(|[A-Z][\w .'-]*:|[A-Z\s]+:?$)/.test(nextLine) &&
         !/^(?:The |A |An |Camera |We see |He |She |They |Cut to |Fade |Black[.])/i.test(nextLine.replace(/^["\u201c].*$/, ''))) {
       const entry = {
@@ -143,11 +184,7 @@ export function parseScriptBeats(content = '') {
       if (activeBeat) activeBeat.dialogue.push(entry)
     }
 
-    const overlays = extractOverlays(body, lineIndex, lines)
-    if (exactFrame.test(body) && !overlays.length) {
-      const text = body.match(/(?:one|1|single)[ -]frame(?:\s+(?:flash|cue|insert))?[\s:()\u2014-]*["\u201c]?([A-Z][A-Z0-9 !?']{2,})/i)?.[1]
-      if (text && /^[A-Z0-9 !?']+$/.test(text)) overlays.push({ kind: 'warning', text: text.trim(), oneFrame: true })
-    }
+    const overlays = spoken ? [] : extractOverlays(body, lineIndex, lines, consumed)
     for (const overlay of overlays) {
       const inBeat = activeBeat && (match || lines.slice(activeBeat.line, lineIndex).every((source) => source.trim()))
       const entry = {
@@ -158,7 +195,10 @@ export function parseScriptBeats(content = '') {
         entry.timing = 'one-frame'
         entry.placement = /\b(?:first|opening) frame\b/i.test(body) ? 'first' :
           /\b(?:last|final) frame\b/i.test(body) ? 'last' : 'unspecified'
-        if (entry.placement === 'unspecified') entry.needsPlacement = true
+        if (entry.placement === 'unspecified') {
+          entry.needsPlacement = true
+          entry.allocated = false
+        }
       }
       screenText.push(entry)
       if (inBeat) activeBeat.screenText.push(entry)

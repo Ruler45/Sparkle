@@ -34,6 +34,8 @@ const glitchScript = [
 test('SPK-101: parses all 8 GLITCH beats, exact dialogue, screen text, runtime checks, and immutable revisions', async (t) => {
   const parsed = parseScriptBeats(glitchScript)
   assert.equal(parsed.beats.length, 8)
+  assert.equal(parsed.screenText.filter(cue => cue.kind === 'ui').length, 2)
+  assert.deepEqual(parsed.screenText.filter(cue => cue.oneFrame).map(cue => cue.text), ['CONDITION NOT MET.'])
   assert.equal(parsed.totalDurationMs, 90_000)
   assert.equal(parsed.warnings.length, 0)
   assert.ok(parsed.dialogue.some((d) => d.speaker === 'Kai V.O.' && d.text.includes('awakens a magic system at eighteen.')))

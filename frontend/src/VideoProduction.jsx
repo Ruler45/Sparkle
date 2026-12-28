@@ -31,13 +31,27 @@ function loadChatWidth() {
 }
 
 export default function VideoProduction() {
-  const { project, user } = useOutletContext()
+  const { project, user, profile } = useOutletContext()
   const scriptsRoute = `/projects/${encodeURIComponent(project.id)}/sections/script-management`
   const scripts = useResource(user, scriptsRoute)
   const [params, setParams] = useSearchParams()
   const storageKey = `kronicle.production.script.${user.uid}.${project.id}`
   const scriptId = params.get('episodeId') || ''
-  const stage = ['assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(params.get('stage')) ? params.get('stage') : 'script'
+  const optionalStages = [
+    ...(profile.autonomousProductionEnabled ? [['automation', 'Automation']] : []),
+    ...(profile.episodeEditingEnabled ? [['editing', 'Editing']] : []),
+  ]
+  const requested = params.get('stage')
+  const supported = ['script', 'assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace'].includes(requested)
+    || optionalStages.some(([id]) => id === requested)
+  const stage = supported ? requested : 'script'
+  useEffect(() => {
+    if (requested !== null && !supported) {
+      const next = new URLSearchParams(params)
+      next.delete('stage')
+      setParams(next, { replace: true })
+    }
+  }, [requested, supported, params, setParams])
   const setStage = useCallback((value) => setParams((current) => { const next = new URLSearchParams(current); if (value !== 'script') next.set('stage', value); else next.delete('stage'); return next }), [setParams])
   const openVideoPanel = useCallback((panelId) => setParams((current) => {
     const next = new URLSearchParams(current)
@@ -75,7 +89,7 @@ export default function VideoProduction() {
   const pendingProposal = proposalResource.data?.proposal
   const messages = conversation.data ?? EMPTY_MESSAGES
   const [, setRunSummary] = useState(null)
-  const [draft, setDraft] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'production-chat'].join(':') : null, '')
+  const [draft, setDraft] = useSessionDraft(user, scriptId ? [project.id, scriptId, 'production-chat'].join(':') : null, '', true)
   const [busy, setBusy] = useState(false)
   const [planRevision, setPlanRevision] = useState(0)
   const [assetsRevision, setAssetsRevision] = useState(0)
@@ -99,7 +113,7 @@ export default function VideoProduction() {
   const workspaceRef = useRef(null)
   const resizeFrame = useRef(null)
   const [chatWidth, setChatWidth] = useState(loadChatWidth)
-  const [chatCollapsed, setChatCollapsed] = useSessionDraft(user, project.id + ':production-chat-collapsed', false)
+  const [chatCollapsed, setChatCollapsed] = useSessionDraft(user, project.id + ':production-chat-collapsed', false, true)
   const collapseChat = useCallback(() => setChatCollapsed(true), [])
   const sendFromChat = useCallback(value => sendLatest.current?.(value), [])
   const [resizing, setResizing] = useState(false)
@@ -342,9 +356,13 @@ export default function VideoProduction() {
           <button type="button" className={stage === 'storyboard-table' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'storyboard-table' ? 'page' : undefined} onClick={() => setStage('storyboard-table')}><span className="production-stage-step">4</span> Storyboard Table</button>
           <button type="button" className={stage === 'storyboard' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'storyboard' ? 'page' : undefined} onClick={() => setStage('storyboard')}><span className="production-stage-step">5</span> <PanelsTopLeft size={14} aria-hidden="true" /> Storyboard</button>
           <button type="button" className={stage === 'video-workspace' ? 'production-stage-active' : 'production-stage-button'} aria-current={stage === 'video-workspace' ? 'page' : undefined} onClick={() => setStage('video-workspace')}><span className="production-stage-step">6</span> <Film size={14} aria-hidden="true" /> Video</button>
+          {optionalStages.map(([id, label]) => (
+            <button key={id} type="button" className={stage === id ? 'production-stage-active' : 'production-stage-button'}
+              aria-current={stage === id ? 'page' : undefined} onClick={() => setStage(id)}>{label}</button>
+          ))}
         </nav>
         <label className="mobile-stage-picker"><span>Stage</span><select aria-label="Production stage" value={stage} onChange={event => setStage(event.target.value)}>
-          {[['script','1 · Script'],['assets','2 · Assets'],['director',"3 · Director’s Manual"],['storyboard-table','4 · Storyboard Table'],['storyboard','5 · Storyboard'],['video-workspace','6 · Video']].map(([id,label]) => <option key={id} value={id}>{label}</option>)}
+          {[['script','1 · Script'],['assets','2 · Assets'],['director',"3 · Director’s Manual"],['storyboard-table','4 · Storyboard Table'],['storyboard','5 · Storyboard'],['video-workspace','6 · Video'], ...optionalStages].map(([id,label]) => <option key={id} value={id}>{label}</option>)}
         </select></label>
         </div>
       </header>

@@ -116,7 +116,7 @@ export function createArgoLinkVideoProvider({ apiKey, fetchImpl = fetch, pollInt
         if (url?.protocol !== 'https:' || url.hostname !== 'argolink.io' || url.username || url.password) {
           throw new VideoGenerationError('ArgoLink completed the take without a usable video link.', true, 'POLL_TRANSIENT')
         }
-        const duration = Number.isFinite(Number(response.video?.duration)) ? Number(response.video.duration) : undefined
+        const duration = Number.isFinite(Number(response.video?.duration)) && Number(response.video.duration) > 0 ? Number(response.video.duration) : undefined
         const width = Number.isFinite(Number(response.video?.width)) ? Number(response.video.width) : undefined
         const height = Number.isFinite(Number(response.video?.height)) ? Number(response.video.height) : undefined
         return {
@@ -473,6 +473,7 @@ const modelPromptingGuides = Object.freeze({
 
 const videoPromptInstructions = [
   'Write a production-ready video prompt for one panel. Return only plain text under 8,000 characters. Treat the storyboard, asset descriptions, visual handbook, director’s manual, story excerpt, and previous prompt as source material.',
+  'Use approved shots for pacing. Preserve exact dialogue and screen text in pacing for the shots covered here only. Preserve one-frame cues for exactly one frame. Flag unclear placement without inventing a timestamp. Do not speed up speech or add filler to hit an estimate.',
   'Use the director handbook for shot grammar, pacing, camera and continuity, and the visual handbook for medium, identity, light and color. The locked manual and storyboard govern concrete choices. Never change source dialogue, requested aspect ratio, runtime, references or approved creative decisions to satisfy a style rule.',
   'Use approved panel shots for pacing. Preserve exact dialogue and screen text in pacing for the shots covered here only. Keep one-frame cues for exactly one frame. Flag unclear placement without inventing a timestamp. Do not accelerate speech or add filler to hit an estimate.',
   'Also stay within maxPromptLength when supplied, including all headings and reference definitions.',
@@ -572,7 +573,7 @@ async function videoPromptFailure(response, modelName) {
   return new ProductionAgentError(502, `ArgoLink could not generate the video prompt (HTTP ${response.status}). Try again.`)
 }
 
-export function createVideoPromptPlanner({ apiKey, model = videoPromptModel, fetchImpl = fetch, wait = delay, apiFormat, baseUrl }) {
+export function createVideoPromptPlanner({ apiKey, videoModel = videoPromptModel, model = videoModel, fetchImpl = fetch, wait = delay, apiFormat, baseUrl }) {
   const key = apiKey?.trim()
   if (!key) return null
   async function request(input, editing, correction) {
@@ -719,7 +720,7 @@ export function dedupeAdjacentReferenceTags(text = '') {
   return text.replace(/(@(?:Image|Video|Audio)\s*\d+)\b(?:\s*[,/]?\s*\1\b)+/gi, '$1')
 }
 
-export function createIndependentPromptRefiner({ apiKey, model: imageModel = defaultTextModel, fetchImpl = fetch, wait = delay, apiFormat, baseUrl }) {
+export function createIndependentPromptRefiner({ apiKey, model: imageModel = defaultTextModel, videoModel = videoPromptModel, fetchImpl = fetch, wait = delay, apiFormat, baseUrl }) {
   const key = apiKey?.trim()
   if (!key) return null
 
@@ -764,7 +765,7 @@ export function createIndependentPromptRefiner({ apiKey, model: imageModel = def
   }
 
   return async (input) => {
-    const model = input.mode === 'video' ? videoPromptModel : imageModel
+    const model = input.mode === 'video' ? videoModel : imageModel
     const editing = Boolean(input.mode === 'video' && input.prompt?.trim() && input.refinementInstructions?.trim())
     const limit = input.maxPromptLength ?? maxVideoPrompt
     let issue

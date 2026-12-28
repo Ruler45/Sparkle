@@ -2,7 +2,8 @@ import { parseScriptBeats } from './script-revisions.js'
 
 export function summarizeRuntime({ script, storyboard, table, takes = [], outputContract = {} }) {
   const parsed = parseScriptBeats(script?.content)
-  const shots = storyboard?.shots?.length ? storyboard.shots : table?.shots ?? []
+  const approved = storyboard?.shots?.length && (!table || storyboard.tableRevision === table.revision)
+  const shots = approved ? storyboard.shots : table?.shots ?? []
   const plannedStoryboardMs = shots.reduce((ms, shot) => ms + Math.round(shot.duration * 1000), 0) || null
   const selected = takes.filter((take) => take.status === 'completed' && take.isSelected && take.videoUrl)
   const actualRenderedMs = selected.length && selected.every((take) => take.mediaDurationMs > 0)
@@ -13,6 +14,8 @@ export function summarizeRuntime({ script, storyboard, table, takes = [], output
     estimatedScriptRuntimeMs, plannedStoryboardMs, actualRenderedMs, planningMs,
     targetDurationMs: outputContract.targetDurationMs ?? null,
     durationLocked: Boolean(outputContract.durationLocked),
+    lockMismatch: Boolean(outputContract.durationLocked && outputContract.targetDurationMs && plannedStoryboardMs &&
+      plannedStoryboardMs !== outputContract.targetDurationMs),
   }
 }
 

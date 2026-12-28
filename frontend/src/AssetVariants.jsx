@@ -1,3 +1,5 @@
+import { TableScroll } from './TableScroll'
+import { MediaPreview } from './MediaPreview'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, ImageIcon, LoaderCircle, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -17,10 +19,18 @@ const types = [
 ]
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
+function VariantText({ text }) {
+  if (!text || text.length < 90) return text
+  return <>
+    <details><summary>Full text</summary>{text}</details>
+    <span>{text}</span>
+  </>
+}
+
 function Preview({ asset, onOpen }) {
   return asset.imageUrl
     ? <button className="variant-preview-trigger" type="button" title="Open image" aria-label={`Open ${asset.name} image in full view`} onClick={() => onOpen(asset)}>
-      <img className="variant-preview" src={asset.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+      <MediaPreview thumbnail className="variant-preview" src={asset.imageUrl} alt={asset.name} loading="lazy" referrerPolicy="no-referrer" />
     </button>
     : <span className="variant-preview variant-preview-empty"><ImageIcon size={22} aria-hidden="true" /></span>
 }
@@ -30,9 +40,9 @@ export default function AssetVariants() {
   const route = `/projects/${encodeURIComponent(project.id)}/sections/asset-variants`
   const assetsRoute = `/projects/${encodeURIComponent(project.id)}/sections/asset-center`
   const resource = useResource(user, route)
-  const [type, setType] = useSessionDraft(user, project.id + ':AssetVariants:type', '')
-  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':AssetVariants:searchText', '')
-  const [query, setQuery] = useSessionDraft(user, project.id + ':AssetVariants:query', '')
+  const [type, setType] = useSessionDraft(user, project.id + ':AssetVariants:type', '', true)
+  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':AssetVariants:searchText', '', true)
+  const [query, setQuery] = useSessionDraft(user, project.id + ':AssetVariants:query', '', true)
   const [expanded, setExpanded] = useState(() => new Set())
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)
@@ -427,7 +437,7 @@ export default function AssetVariants() {
 
       <div className="asset-variant-studio-board">
         {!resource.data ? <Feedback resource={resource} loading="Loading asset variants…" /> : visible.length ? (
-          <div className="asset-variant-table-scroll">
+          <TableScroll className="asset-variant-table-scroll" label="Asset variants">
             <table className="asset-variant-table">
               <thead><tr>
                 <th scope="col" className="variant-expand-head"></th>
@@ -441,12 +451,12 @@ export default function AssetVariants() {
                 return <tr className={level ? 'is-variant' : 'is-base'} key={item.id}>
                   <td className="variant-expand-cell">{!level && <button className="variant-expand" type="button" aria-label={`${expanded.has(base.id) ? 'Collapse' : 'Expand'} ${base.name} variants`} aria-expanded={expanded.has(base.id)} onClick={() => toggleExpanded(base.id)}>
                     {expanded.has(base.id) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  </button>}{level && project.canEdit && <input type="checkbox" aria-label={`Select ${item.name}`} checked={selectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} />}</td>
+                  </button>}{level > 0 && project.canEdit && <input type="checkbox" aria-label={`Select ${item.name}`} checked={selectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} />}</td>
                   <td><Preview asset={item} onOpen={setImagePreview} /></td>
-                  <td><div className="variant-name-cell">{level > 0 && <span className="variant-branch" aria-hidden="true">↳</span>}<strong>{item.name}</strong>{!level && <span className="variant-count-pill">{base.variants.length}</span>}</div></td>
-                  <td className="variant-truncate" title={item.prompt || 'No prompt'}>{item.prompt || <span className="variant-muted">No prompt</span>}</td>
-                  <td className="variant-truncate" title={item.description}>{item.description}</td>
-                  <td className="variant-truncate" title={item.remarks || ''}>{item.remarks || <span className="variant-muted">—</span>}</td>
+                  <td><div className="variant-name-cell">{level > 0 && <span className="variant-branch" aria-hidden="true">↳</span>}<strong>{item.name}</strong>{!level && base.variants.length > 0 && <span className="variant-count-pill">{base.variants.length}</span>}</div></td>
+                  <td className="variant-truncate" title={item.prompt || 'No prompt'}>{item.prompt ? <VariantText text={item.prompt} /> : <span className="variant-muted">No prompt</span>}</td>
+                  <td className="variant-truncate" title={item.description}><VariantText text={item.description} /></td>
+                  <td className="variant-truncate" title={item.remarks || ''}>{item.remarks ? <VariantText text={item.remarks} /> : <span className="variant-muted">—</span>}</td>
                   <td className="variant-created">{date.format(new Date(item.createdAt))}</td>
                   <td><div className="variant-operations">
                     {project.canEdit && <>
@@ -460,7 +470,7 @@ export default function AssetVariants() {
                 </tr>
               })}</tbody>
             </table>
-          </div>
+          </TableScroll>
         ) : (
           <div className="empty section-empty asset-empty"><span className="empty-icon"><ImageIcon size={24} /></span><h3>{bases.length ? 'No matching assets' : 'No assets yet'}</h3><p>{bases.length ? 'Try another type or search.' : 'Add assets in Asset Center to organize their variants here.'}</p></div>
         )}
@@ -526,12 +536,12 @@ export default function AssetVariants() {
                 </label>
               </div>
               {generationUsesBaseReference && <div className="variant-base-reference">
-                {generationDialog.base.imageUrl ? <img src={generationDialog.base.imageUrl} alt={`${generationDialog.base.name} base reference`} /> : <span className="variant-preview variant-preview-empty"><ImageIcon size={18} /></span>}
+                {generationDialog.base.imageUrl ? <MediaPreview src={generationDialog.base.imageUrl} alt={`${generationDialog.base.name} base reference`} /> : <span className="variant-preview variant-preview-empty"><ImageIcon size={18} /></span>}
                 <span><strong>{generationDialog.base.name}</strong><small>Base asset reference</small></span>
               </div>}
               {modalAsset?.images?.length ? <div className={`asset-image-options-grid${modalAsset.images.length === 1 ? ' is-single' : ''}`}>
                 {modalAsset.images.map((image) => <button key={image.id} type="button" className={`asset-image-option${selectedImageId === image.id ? ' is-selected' : ''}`} aria-pressed={selectedImageId === image.id} onClick={() => setSelectedImageId(image.id)}>
-                  <img src={image.imageUrl} alt="" /><span>{image.viewLabel}{image.isSelected ? ' · In use' : ''}</span>
+                  <MediaPreview thumbnail src={image.imageUrl} alt={image.viewLabel} /><span>{image.viewLabel}{image.isSelected ? ' · In use' : ''}</span>
                 </button>)}
               </div> : <p className="asset-images-empty">No derivative images yet. Generate one or upload an image.</p>}
             </section>
@@ -545,7 +555,7 @@ export default function AssetVariants() {
         </form>
       </Modal>}
       {imagePreview && <Modal title={imagePreview.name} close={() => setImagePreview(null)} className="asset-image-dialog">
-        <img className="asset-image-full" src={imagePreview.imageUrl} alt={`${imagePreview.name} full-size preview`} />
+        <MediaPreview className="asset-image-full" src={imagePreview.imageUrl} alt={`${imagePreview.name} full-size preview`} />
       </Modal>}
     </section>
   )

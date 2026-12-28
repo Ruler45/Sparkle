@@ -212,6 +212,7 @@ test('Export finished cut applies persisted reorder, trim, timed overlays, 16:9 
 
   const fetchedUrls = []
   const app = createApp({
+    episodeEditingEnabled: true,
     store,
     frontendOrigin: 'http://localhost:5173',
     verifyIdToken: async () => ({ uid: 'owner', email: 'owner@example.test', email_verified: true, firebase: { sign_in_provider: 'google.com' } }),

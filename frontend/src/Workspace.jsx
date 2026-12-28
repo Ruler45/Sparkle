@@ -374,8 +374,9 @@ export function Projects({ independent = false }) {
   const resource = useResource(user, '/projects')
   const templatesRes = useResource(user, !independent && !independentOnly ? '/templates/projects' : null)
   const navigate = useNavigate()
-  const [filter, setFilter] = useState('all')
-  const [query, setQuery] = useState('')
+  const scope = independent ? 'independent-projects' : 'projects'
+  const [filter, setFilter] = useSessionDraft(user, scope + ':filter', 'all', true)
+  const [query, setQuery] = useSessionDraft(user, scope + ':query', '', true)
   const [creating, setCreating] = useState(false)
   const [templateBusy, setTemplateBusy] = useState('')
   const projects = resource.data || []
@@ -390,13 +391,7 @@ export function Projects({ independent = false }) {
     try {
       const project = await api(user, '/projects', {
         method: 'POST',
-        body: {
-          title: template.title,
-          description: template.description,
-          type: template.type || 'complete',
-          videoAspectRatio: template.outputSettings.aspectRatio,
-          outputSettings: template.outputSettings,
-        },
+        body: { templateId: template.id },
       })
       await api(user, `/projects/${encodeURIComponent(project.id)}/sections/script-management`, {
         method: 'POST',
@@ -686,7 +681,7 @@ function OutputSettingsDialog({ user, project, videoModels, close, onSaved }) {
   const [aspectRatio, setAspectRatio] = useState(project.videoAspectRatio || '16:9')
   const [videoModelId, setVideoModelId] = useState(initialModel)
   const [resolution, setResolution] = useState(project.outputResolution || '')
-  const [targetDurationSeconds, setTargetDurationSeconds] = useState(project.targetDurationMs ? String(Math.round(project.targetDurationMs / 1000)) : '')
+  const [targetDurationSeconds, setTargetDurationSeconds] = useState(project.targetDurationMs ? String(project.targetDurationMs / 1000) : '')
   const [durationLocked, setDurationLocked] = useState(Boolean(project.durationLocked))
   const [language, setLanguage] = useState(project.outputLanguage || '')
   const [audioMode, setAudioMode] = useState(project.outputAudioMode || 'generated')
@@ -760,7 +755,7 @@ function OutputSettingsDialog({ user, project, videoModels, close, onSaved }) {
             </select>
           </label>
           <label>Preferred runtime (seconds) <span className="optional">(optional)</span>
-            <input type="number" min={1} max={3600} step={1} value={targetDurationSeconds} onChange={(e) => setTargetDurationSeconds(e.target.value)} placeholder="e.g. 90" />
+            <input type="number" min={1} max={3600} step={0.001} value={targetDurationSeconds} onChange={(e) => setTargetDurationSeconds(e.target.value)} placeholder="e.g. 90" />
           </label>
         </div>
         <label className="duration-lock">

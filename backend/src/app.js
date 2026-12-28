@@ -28,7 +28,7 @@ import { ProductionAgentError } from './production-agent.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
 import { registerProductionRunRoutes } from './production-run-routes.js'
-import { registerStudioExtensionRoutes } from './studio-extensions.js'
+import { registerStudioExtensionRoutes, STARTER_TEMPLATES } from './studio-extensions.js'
 import { registerMicrodramaResearch, makeResearchSearch } from './microdrama-research.js'
 import { baseVideoModel, videoModels } from './video-panels.js'
 import { BillingError, registerAdminBillingRoutes, registerBillingWebhookRoute, registerUserBillingRoutes, runWithBillingContext, updateBillingContext } from './billing/index.js'
@@ -209,7 +209,10 @@ function withAccess(project, user) {
   }
 }
 
-export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined, researchEnabled = process.env.MICRODRAMA_RESEARCH_ENABLED !== '0', researchSearch = undefined }) {
+export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets, generateAssetPrompt, generateAssetImage, uploadAssetImage, uploadVideo = null, productionAgent, creativePlanner, derivativeAnalyzer, storyboardPlanner, storyboardAuditor, videoPromptPlanner, independentPromptRefiner, videoProvider, scriptAssistant, billing = null, mediaFetchImpl = undefined, researchEnabled = process.env.MICRODRAMA_RESEARCH_ENABLED !== '0', researchSearch = undefined,
+  autonomousProductionEnabled = process.env.AUTONOMOUS_PRODUCTION_ENABLED === '1',
+  episodeEditingEnabled = process.env.EPISODE_EDITING_ENABLED === '1',
+}) {
   const app = express()
   const activeExtractions = new Map()
   const extractionJobs = new Map()
@@ -288,6 +291,13 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   const agentJson = express.json({ limit: '128kb' })
   app.disable('x-powered-by')
   app.use(cors({ origin: frontendOrigin }))
+  // Reject before authentication side effects, request parsing or job creation.
+  const unavailable = (_req, res) => res.status(404).json({ error: 'Feature unavailable.' })
+  if (!autonomousProductionEnabled) app.use('/api/projects/:deferredProject/production/runs', unavailable)
+  if (!episodeEditingEnabled) {
+    app.use('/api/projects/:deferredProject/production-agent/scripts/:scriptId/episode-edit', unavailable)
+    app.use('/api/projects/:deferredProject/scripts/:scriptId/export-manifest', unavailable)
+  }
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
 
   // Signed Razorpay webhook MUST receive raw body BEFORE JSON parsing or Firebase auth.
@@ -360,6 +370,8 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
 
   app.get('/api/me', (req, res) => res.json({
     ...req.user,
+    autonomousProductionEnabled,
+    episodeEditingEnabled,
     activePlan: req.activePlan ? {
       planId: req.activePlan.planId,
       planName: req.activePlan.planName,
@@ -384,22 +396,26 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.post('/api/projects', json, async (req, res) => {
-    const requestedType = req.body?.type === undefined
+    const template = STARTER_TEMPLATES.find(item => item.id === req.body?.templateId)
+    if (req.body?.templateId !== undefined && !template) throw new HttpError(400, 'Unknown starter template.')
+    const input = { ...template, ...req.body }
+    const requestedType = input.type === undefined
       ? (req.independentOnly ? 'independent' : 'video-production')
-      : req.body.type
+      : input.type
     if (req.independentOnly && requestedType !== 'independent') {
       throw new HttpError(403, 'Your current plan includes access to Independent videos only. Upgrade your plan or contact the Admin.')
     }
-    const rawOutput = req.body?.outputSettings && typeof req.body.outputSettings === 'object' ? req.body.outputSettings : {}
-    const explicitAspectRatio = req.body?.videoAspectRatio ?? rawOutput.aspectRatio ?? rawOutput.videoAspectRatio
+    const rawOutput = input.outputSettings && typeof input.outputSettings === 'object' ? input.outputSettings : {}
+    const explicitAspectRatio = input.videoAspectRatio ?? rawOutput.aspectRatio ?? rawOutput.videoAspectRatio ?? template?.outputSettings.aspectRatio
     const outputFields = parseOutputSettingsInput({
+      ...template?.outputSettings,
       ...rawOutput,
       ...(explicitAspectRatio !== undefined ? { aspectRatio: explicitAspectRatio } : {}),
-      ...(req.body?.baseVideoModel !== undefined ? { videoModelId: req.body.baseVideoModel } : {}),
+      ...(input.baseVideoModel !== undefined ? { videoModelId: input.baseVideoModel } : {}),
     }, {})
     const outputNeedsReview = requestedType !== 'independent' && explicitAspectRatio === undefined
     const project = await store.createProject(req.user.id, {
-      ...readProject({ ...req.body, type: requestedType }, {}, await handbookCatalog()),
+      ...readProject({ ...input, type: requestedType }, {}, await handbookCatalog()),
       baseVideoModel: outputFields.baseVideoModel,
       videoAspectRatio: explicitAspectRatio !== undefined ? outputFields.videoAspectRatio : '9:16',
       outputResolution: outputFields.outputResolution,
@@ -424,6 +440,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
   })
 
   app.use('/api/projects/:projectId', (req, _res, next) => {
+    if (!req.project.canEdit && req.project.memberRole === 'viewer' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const readAction = /^\/production-agent\/scripts\/[^/]+\/video-workspace\/(download-takes|stitch)$/
+      if (req.method !== 'POST' || !readAction.test(req.path)) {
+        throw new HttpError(403, 'You have view access to this project.')
+      }
+    }
     if (!req.independentOnly) return next()
     const subPath = req.path || '/'
     const allowed = (
@@ -462,7 +484,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json({ reviews: await store.listReviewApprovals(req.project.id) })
   })
 
-  app.post('/api/projects/:projectId/reviews', requireEditor, json, async (req, res) => {
+  app.post('/api/projects/:projectId/reviews', json, async (req, res) => {
     if (!store.createReviewApproval) throw new HttpError(501, 'Review approvals are unavailable.')
     const stage = req.body?.stage
     if (!REVIEW_STAGES.includes(stage)) throw new HttpError(400, `Choose a valid review stage: ${REVIEW_STAGES.join(', ')}.`)
@@ -658,6 +680,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         const startedAt = new Date().toISOString()
         await persistJobUpdate(job, { status: 'running', startedAt })
         const execute = async () => {
+          await readProductionAccess({ id: job.projectId, canEdit: true }, job.userId)
           const drafts = readExtractedAssets(await extractAssets(job.script))
           const user = await store.getUser(job.userId)
           const activePlan = await readActivePlan(user)
@@ -836,6 +859,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         const updatedImages = []
         const views = getAssetImageViews(job.asset.type, job.asset)
         for (const view of views) {
+          await checkAccess()
           const current = await store.getAsset(job.projectId, job.asset.id)
           if (!current || current.prompt !== job.asset.prompt) {
             throw new HttpError(409, 'The asset changed during image generation. Run it again.')
@@ -1458,7 +1482,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         reply = 'Ask a project editor to draft or revise the storyboard table.'
       } else {
         const previous = storyboardActive ? currentStoryboard : await store.getStoryboardTable(project.id, scriptId)
-        const shotTarget = readStoryboardShotTarget(message) ?? readStoryboardShotTarget(agentResult.decisions)
+        const shotTarget = readStoryboardShotTarget(message)
         const revising = shotTarget ? Boolean(previous) : agentResult.action === 'revise_storyboard_table'
         if (storyboardActive && storyboardRevision !== undefined && storyboardRevision !== (previous?.revision ?? 0)) {
           throw new HttpError(409, 'The storyboard table has a newer revision. Review it before retrying your request.')
@@ -1494,6 +1518,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           if (JSON.stringify(storyboardAssetContext(latestAssets)) !== JSON.stringify(source) || latestPlan?.content !== existingPlan?.content) {
             throw new HttpError(409, 'The director’s manual or linked assets changed during storyboard planning. Try again.')
           }
+          await readProductionAccess(project, user.id)
           const unchanged = previous?.scriptUpdatedAt === script.updatedAt && JSON.stringify(previous.shots) === JSON.stringify(draft.shots)
           const nextRevision = (previous?.revision ?? 0) + 1
           reply = unchanged
@@ -1540,7 +1565,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       else {
         if (!creativePlanner) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
         const assets = await store.listScriptAssets(project.id, scriptId)
-        const generated = await creativePlanner({ script, assets, previous: existingPlan, decisions: agentResult.decisions, decisionLedger, directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks), history: [...contextHistory.map(({ role, content }) => ({ role, content })), { role: 'user', content: message }] })
+        const generated = await creativePlanner({ script, pacing: pacingContext(script, project), assets, previous: existingPlan, decisions: agentResult.decisions, decisionLedger, directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks), history: [...contextHistory.map(({ role, content }) => ({ role, content })), { role: 'user', content: message }] })
         await readProductionAccess(project, user.id)
         const latestScript = await store.getScript(project.id, scriptId)
         const latestPlan = await store.getCreativePlan(project.id, scriptId)
@@ -1566,7 +1591,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
         } else {
           if (!creativePlanner) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
           const assets = await store.listScriptAssets(project.id, scriptId)
-          const generated = await creativePlanner({ script, assets, previous: null, decisions: agentResult.decisions || '', directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks) })
+          const generated = await creativePlanner({ script, pacing: pacingContext(script, project), assets, previous: null, decisions: agentResult.decisions || '', directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks) })
           await readProductionAccess(project, user.id)
           const latestScript = await store.getScript(project.id, scriptId)
           if (!latestScript || latestScript.updatedAt !== script.updatedAt) throw new HttpError(409, 'The script changed during planning. Try again.')
@@ -1590,7 +1615,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const user = await store.getUser(userId)
     const currentProject = await store.getProject(project.id, userId)
     const activePlan = await readActivePlan(user)
-    if (!user || !currentProject || !canAccessProjectType(currentProject.type, user, activePlan) || (project.canEdit && !canEditProject(currentProject, user))) {
+    if (!user || !currentProject || currentProject.memberRole === 'viewer' || !canAccessProjectType(currentProject.type, user, activePlan) || (project.canEdit && !canEditProject(currentProject, user))) {
       throw new HttpError(403, 'Your project access changed during the production request.')
     }
     return { user, project: { ...withAccess(currentProject, user), canEdit: project.canEdit }, activePlan }
@@ -1804,12 +1829,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     store, requireEditor, agentJson, enqueueProductionJob, readProductionAccess, videoPromptPlanner, independentPromptRefiner, videoProvider, uploadVideo, billing, ...(mediaFetchImpl ? { mediaFetchImpl } : {}),
   })
 
-  if (typeof store.recoverInterruptedProductionRuns === 'function') {
+  if (autonomousProductionEnabled && typeof store.recoverInterruptedProductionRuns === 'function') {
     Promise.resolve(store.recoverInterruptedProductionRuns()).catch((err) => {
       console.error('Could not recover interrupted production runs:', err)
     })
   }
-  app.locals.productionRunEngine = registerProductionRunRoutes(app, {
+  if (autonomousProductionEnabled) registerProductionRunRoutes(app, {
     store,
     requireEditor,
     json,
@@ -1844,7 +1869,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.json({ content: await scriptAssistant({ mode, brief: brief.trim(), draft, projectTitle: req.project.title }) })
   })
 
-  app.post('/api/projects/:projectId/production-agent/chat', requireEditor, agentJson, async (req, res) => {
+  app.post('/api/projects/:projectId/production-agent/chat', agentJson, async (req, res) => {
     if (!productionAgent) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
     const { scriptId, message, stage, storyboardRevision } = req.body ?? {}
     if (typeof scriptId !== 'string' || !scriptId || scriptId.length > 128 || scriptId.includes('\0')) {
@@ -1870,7 +1895,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const script = await store.getScript(req.project.id, req.params.scriptId)
     if (!script) throw new HttpError(404, 'Script not found.')
     const parsed = parseScriptBeats(script.content)
-    const warnings = validateRuntimeAgainstTarget(parsed, req.project.targetDurationMs ?? null)
+    const warnings = validateRuntimeAgainstTarget(parsed, req.project.durationLocked ? req.project.targetDurationMs : null)
+    for (const cue of parsed.screenText.filter(cue => cue.needsPlacement)) {
+      warnings.push({ code: 'FRAME_PLACEMENT_UNSPECIFIED', line: cue.line, message: 'Confirm the exact frame for "' + cue.text + '".' })
+    }
     res.json({
       scriptId: script.id,
       beatCount: parsed.beats.length,

@@ -35,18 +35,32 @@ export function useResource(user, route) {
   return { ...snapshot, reload, setData }
 }
 
-// In-memory editor values follow an account/project/episode, rather than a mounted tab.
-// No server fetch, no global cross-account state, and no silent overwrite of edits.
-export function useSessionDraft(user, scope, fallback) {
+// Only opt in to tab storage for drafts and filters that should survive a reload.
+export function useSessionDraft(user, scope, fallback, persist = false) {
   const store = useContext(ResourceContext)
   if (!store) throw new Error('useSessionDraft must be inside ResourceProvider')
   const key = user?.uid && scope ? ['draft', user.uid, scope].join(':') : null
   const subscribe = useCallback(listener => store.subscribe(key, listener), [store, key])
   const getSnapshot = useCallback(() => store.read(key), [store, key])
-  const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot).data ?? fallback
-  const setValue = useCallback(updater => store.setData(key, previous => (
-    typeof updater === 'function' ? updater(previous ?? fallback) : updater
-  )), [store, key, fallback])
+  const restored = useMemo(() => {
+    if (!key || !persist) return undefined
+    try {
+      return JSON.parse(sessionStorage.getItem(key))
+    } catch {
+      return undefined
+    }
+  }, [key, persist])
+  const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot).data ?? restored ?? fallback
+  const setValue = useCallback(updater => store.setData(key, previous => {
+    const next = typeof updater === 'function' ? updater(previous ?? restored ?? fallback) : updater
+    if (key && persist) {
+      try {
+        if (next === fallback) sessionStorage.removeItem(key)
+        else sessionStorage.setItem(key, JSON.stringify(next))
+      } catch { /* Private browsing or a full tab store still allows in-memory edits. */ }
+    }
+    return next
+  }), [store, key, fallback, restored, persist])
   return [current, setValue]
 }
 export function Feedback({ resource, loading = 'Loading…' }) {

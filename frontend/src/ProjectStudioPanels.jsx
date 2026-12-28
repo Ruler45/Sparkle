@@ -1,3 +1,5 @@
+import { MediaPreview } from './MediaPreview'
+import { Link, useOutletContext } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { BarChart3, BookMarked, CheckCircle2, Film, FolderSearch, Layers, LayoutGrid, Plus, RefreshCw, ShieldCheck, Sliders } from 'lucide-react'
 import { toast } from 'sonner'
@@ -7,6 +9,11 @@ import { formatCredits } from './billing'
 
 const categories = ['style', 'character', 'voice', 'prop', 'location', 'state']
 const reviewStages = ['script', 'assets', 'director', 'storyboard-table', 'storyboard', 'video-workspace', 'export']
+
+function stageLabel(stage) {
+  return ({ director: 'Director\u2019s Manual', 'video-workspace': 'Video' })[stage]
+    ?? stage.replace(/[-_]/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())
+}
 
 function AnalyticsPanel({ user, project }) {
   const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/analytics`)
@@ -174,7 +181,7 @@ function ReviewsPanel({ user, project }) {
         <div className="field-pair">
           <label>Stage
             <select value={stage} onChange={(e) => setStage(e.target.value)}>
-              {reviewStages.map((s) => <option key={s} value={s}>{s}</option>)}
+              {reviewStages.map((s) => <option key={s} value={s}>{stageLabel(s)}</option>)}
             </select>
           </label>
           <label>Episode / script
@@ -200,7 +207,7 @@ function ReviewsPanel({ user, project }) {
           {res.data.reviews.map((review) => (
             <li key={review.id} className="p2-review-row">
               <div>
-                <strong>{({ assets: 'Assets', director: 'Director’s Manual', 'storyboard-table': 'Storyboard Table', storyboard: 'Storyboard', 'video-workspace': 'Video', script: 'Script', export: 'Export' })[review.stage] || review.stage}</strong>
+                <strong>{stageLabel(review.stage)}</strong>
                 {review.scriptId && scriptNameById.has(review.scriptId) && (
                   <span className="p2-muted" style={{ marginLeft: 6, fontSize: 12 }}>· {scriptNameById.get(review.scriptId)}</span>
                 )}
@@ -306,6 +313,7 @@ function QualityModesPanel({ user, project }) {
 
 function PreflightArenaPanel({ user, project }) {
   const scriptsRes = useResource(user, `/projects/${encodeURIComponent(project.id)}/sections/script-management`)
+  const { profile } = useOutletContext()
   const videoOpts = useResource(user, '/video-options')
   const scripts = scriptsRes.data ?? []
   const models = videoOpts.data?.models ?? []
@@ -315,34 +323,48 @@ function PreflightArenaPanel({ user, project }) {
     user,
     activeScriptId ? `/projects/${encodeURIComponent(project.id)}/scripts/${encodeURIComponent(activeScriptId)}/preflight-summary` : null,
   )
-  const [modelA, setModelA] = useSessionDraft(user, project.id + ':arena-model-a', '')
-  const [modelB, setModelB] = useSessionDraft(user, project.id + ':arena-model-b', '')
-  const [duration, setDuration] = useSessionDraft(user, project.id + ':arena-duration', 5)
+  const [modelA, setModelA] = useSessionDraft(user, project.id + ':arena-model-a', '', true)
+  const [modelB, setModelB] = useSessionDraft(user, project.id + ':arena-model-b', '', true)
+  const [duration, setDuration] = useSessionDraft(user, project.id + ':arena-duration', 5, true)
   const [arenaResult, setArenaResult] = useState(null)
   const [manifest, setManifest] = useState(null)
   const [runtimeOverride, setRuntimeOverride] = useSessionDraft(user, project.id + ':runtime-override', false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const effectiveA = modelA || models[0]?.id || ''
-  const effectiveB = modelB || models.find(m => m.id === project.baseVideoModel && m.id !== effectiveA)?.id || models.find(m => m.id !== effectiveA)?.id || models[0]?.id || ''
-  const quoteScope = JSON.stringify([effectiveA, effectiveB, Number(duration), project.outputResolution || '480p'])
+  const effectiveA = models.find(m => m.id === modelA)?.id || models[0]?.id || ''
+  const effectiveB = models.find(m => m.id === modelB && m.id !== effectiveA)?.id || models.find(m => m.id === project.baseVideoModel && m.id !== effectiveA)?.id || models.find(m => m.id !== effectiveA)?.id || models[0]?.id || ''
+  const resolution = project.outputResolution || '480p'
+  const quoteScope = JSON.stringify([project.id, effectiveA, effectiveB, Number(duration), resolution, project.videoAspectRatio, project.outputAudioMode])
+  const [quoting, setQuoting] = useState(false)
+  useEffect(() => {
+    if (!arenaResult?.data) return
+    const expire = () => setArenaResult({ stale: true })
+    if (arenaResult.scope !== quoteScope) return expire()
+    const deadlines = arenaResult.data.comparisons.map(c => Date.parse(c.expiresAt)).filter(Number.isFinite)
+    if (!deadlines.length) return
+    const timer = setTimeout(expire, Math.max(0, Math.min(...deadlines) - Date.now()))
+    return () => clearTimeout(timer)
+  }, [arenaResult, quoteScope])
   const visibleArena = arenaResult?.scope === quoteScope ? arenaResult.data : null
 
   async function runCompare(event) {
     event.preventDefault()
-    if (!effectiveA || !effectiveB) return
+    if (!effectiveA || !effectiveB || effectiveA === effectiveB) return
+    setArenaResult(null)
+    setQuoting(true)
     setBusy(true)
     setError('')
     try {
       const data = await api(user, `/projects/${encodeURIComponent(project.id)}/arena/compare`, {
         method: 'POST',
-        body: { modelIds: [effectiveA, effectiveB], duration: Number(duration), resolution: project.outputResolution || '480p' },
+        body: { modelIds: [effectiveA, effectiveB], duration: Number(duration), resolution },
       })
       setArenaResult({ scope: quoteScope, data })
     } catch (err) {
       setError(err.message || 'Could not compare models.')
     } finally {
+      setQuoting(false)
       setBusy(false)
     }
   }
@@ -370,14 +392,17 @@ function PreflightArenaPanel({ user, project }) {
       <section className="studio-subpanel" aria-label="Episode readiness"><h3>Episode readiness</h3>
       {scripts.length > 0 && (
         <label style={{ display: 'block', marginBottom: 10 }}>
-          Episode / script for preflight &amp; finishing
+          Episode / script for preflight
           <select value={activeScriptId} disabled={busy} onChange={(e) => { setScriptId(e.target.value); setManifest(null) }}>
             {scripts.map((s) => <option key={s.id} value={s.id}>EP {s.scriptNumber} — {s.name}</option>)}
           </select>
         </label>
       )}
 
-      {!scriptsRes.data && <Feedback resource={scriptsRes} loading="Loading episodes…" />}
+      {(!scriptsRes.data || scriptsRes.error) && <Feedback resource={scriptsRes} loading="Loading episodes..." />}
+      {scriptsRes.data && !scripts.length && !scriptsRes.error && !scriptsRes.refreshing && (
+        <Link to={'/app/project/script-management?projectId=' + encodeURIComponent(project.id)}>Add an episode script to check readiness</Link>
+      )}
       {activeScriptId && !preflight.data && <Feedback resource={preflight} loading="Checking episode readiness…" />}
       {preflight.data && preflight.error && <Feedback resource={preflight} />}
       {preflight.data && (
@@ -391,16 +416,29 @@ function PreflightArenaPanel({ user, project }) {
           {preflight.data.staleness?.affectedStages?.length > 0 && (
             <ul className="p2-list" style={{ marginBottom: 10 }}>
               {preflight.data.staleness.affectedStages.map((s) => (
-                <li key={s.stage}><strong>{({ assets: 'Assets', director: 'Director’s Manual', 'storyboard-table': 'Storyboard Table', storyboard: 'Storyboard', 'video-workspace': 'Video' })[s.stage] || s.stage}:</strong> {s.reason}</li>
+                <li key={s.stage}><strong>{stageLabel(s.stage)}:</strong> {s.reason}</li>
               ))}
             </ul>
           )}
+          {preflight.data.runtime && <dl className="runtime-breakdown">
+            {[
+              ['Script estimate', preflight.data.runtime.estimatedScriptRuntimeMs],
+              ['Storyboard plan', preflight.data.runtime.plannedStoryboardMs],
+              ['Rendered selection', preflight.data.runtime.actualRenderedMs],
+            ].map(([label, ms]) => (
+              <div key={label}><dt>{label}</dt><dd>{ms ? (ms / 1000) + 's' : 'Pending'}</dd></div>
+            ))}
+          </dl>}
+          {preflight.data.runtime?.lockMismatch && <p role="alert">The storyboard differs from the locked duration. Review shot timing or unlock the target before rendering.</p>}
           {preflight.data.routing?.recommended && (
             <p className="p2-muted" style={{ fontSize: 12 }}>
               <strong>Model routing:</strong> {preflight.data.routing.recommended.name} — {preflight.data.routing.recommended.rationale}
             </p>
           )}
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+          {preflight.data.placementQuestions?.map(cue => (
+            <p key={cue.line + cue.text} style={{ whiteSpace: 'pre-wrap' }}>Line {cue.line}: confirm which frame should show "{cue.text}".</p>
+          ))}
+          {profile.episodeEditingEnabled && <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
             <label className="billing-checkbox" style={{ fontSize: 12 }}>
               <input type="checkbox" checked={runtimeOverride} disabled={busy} onChange={(e) => { setRuntimeOverride(e.target.checked); setManifest(null) }} />
               Preserve intentional shortened runtime
@@ -408,8 +446,8 @@ function PreflightArenaPanel({ user, project }) {
             <button type="button" className="vw-pill-btn" disabled={busy || !activeScriptId} onClick={() => void loadManifest()}>
               <Film size={13} /> Preview finishing overlay manifest
             </button>
-          </div>
-          {manifest && (
+          </div>}
+          {profile.episodeEditingEnabled && manifest && (
             <div className="po-card" style={{ marginTop: 8, padding: 10 }}>
               <strong>Deterministic finishing manifest ({manifest.outputSpec.aspectRatio} · {manifest.outputSpec.resolution})</strong>
               <p className="p2-muted" style={{ fontSize: 12 }}>
@@ -418,7 +456,7 @@ function PreflightArenaPanel({ user, project }) {
               {manifest.overlays.length > 0 && (
                 <ul className="p2-list">
                   {manifest.overlays.map((ov) => (
-                    <li key={ov.id}><strong>{ov.kind}:</strong> “{ov.text}” ({(ov.startMs / 1000).toFixed(1)}s–{(ov.endMs / 1000).toFixed(1)}s)</li>
+                    <li key={ov.id}><strong>{ov.kind}:</strong> “{ov.text}” {ov.oneFrame ? (ov.needsPlacement ? 'One frame, confirm placement' : ov.placement + ' frame') : <>({(ov.startMs / 1000).toFixed(1)}s–{(ov.endMs / 1000).toFixed(1)}s)</>}</li>
                   ))}
                 </ul>
               )}
@@ -435,53 +473,47 @@ function PreflightArenaPanel({ user, project }) {
         <form onSubmit={runCompare} className="p2-form">
           <div className="field-pair">
             <label>Model A
-              <select value={effectiveA} onChange={(e) => setModelA(e.target.value)}>
+              <select disabled={quoting} value={effectiveA} onChange={(e) => setModelA(e.target.value)}>
                 {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
             </label>
             <label>Model B
-              <select value={effectiveB} onChange={(e) => setModelB(e.target.value)}>
-                {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              <select disabled={quoting} value={effectiveB} onChange={(e) => setModelB(e.target.value)}>
+                {models.filter(m => m.id !== effectiveA).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
             </label>
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <label style={{ width: 120 }}>Duration (s)
-              <input type="number" min={1} max={30} value={duration} onChange={(e) => setDuration(e.target.value)} />
+              <input type="number" required disabled={quoting} min={1} max={45} value={duration} onChange={(e) => setDuration(e.target.value)} />
             </label>
-            <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy}>Compare exact quotes</button>
+            <button type="submit" className="vw-pill-btn is-accent-tint" disabled={busy || effectiveA === effectiveB}>{quoting ? 'Checking prices...' : 'Compare exact quotes'}</button>
           </div>
-          {visibleArena && (
-            <div className="billing-table-wrap" style={{ marginTop: 10 }}>
-              <table className="billing-table">
-                <thead>
-                  <tr><th>Model</th><th>Supported</th><th>Duration / Res</th><th>Audio</th><th>Max refs</th><th className="is-num">Exact quote</th></tr>
-                </thead>
-                <tbody>
-                  {visibleArena.comparisons.map((c) => (
-                    <tr key={c.modelId}>
-                      <td><strong>{c.name}</strong></td>
-                      <td>{c.supported ? 'Yes' : 'No'}</td>
-                      <td>{c.duration}s · {c.resolution}</td>
-                      <td>{c.generateAudio ? 'On' : 'Off'}</td>
-                      <td>{c.maxImages ?? '—'} img</td>
-                      <td className="is-num">{typeof c.requiredCredits === 'number' ? `${formatCredits(c.requiredCredits)} cr` : 'N/A'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
         </form>
       )}
       </section>
+      {arenaResult?.stale && <p role="status">Quotes out of date. Compare again for current prices.</p>}
+      {visibleArena && <section className="arena-results" aria-label="Exact quotes" aria-live="polite">
+        {visibleArena.comparisons.map((item, index) => {
+          const other = visibleArena.comparisons[1 - index]
+          const priced = item.supported && Number.isFinite(item.requiredCredits)
+          const cheaper = priced && other.supported && Number.isFinite(other.requiredCredits) && item.requiredCredits < other.requiredCredits
+          return <article className="studio-subpanel" key={item.modelId}>
+            <h3>{item.name} {item.supported && <small className="arena-supported">Supported</small>}</h3>
+            <strong className="arena-price">{priced ? formatCredits(item.requiredCredits) + ' credits' : item.supported ? 'Pricing unavailable' : 'Unsupported settings'}</strong>
+            {cheaper && <span className="arena-saving">Lower price</span>}
+            <p>{item.resolution} / {item.duration}s / {item.aspectRatio} / Audio {item.generateAudio ? 'on' : 'off'}</p>
+            <p className="p2-muted">Reference limits: {item.maxImages ?? 'Unspecified'} images, {item.maxVideos} videos, {item.maxAudios} audio</p>
+          </article>
+        })}
+      </section>}
     </div>
   )
 }
 
 function MediaLibraryPanel({ user, project }) {
-  const [query, setQuery] = useSessionDraft(user, project.id + ':media-query', '')
-  const [type, setType] = useSessionDraft(user, project.id + ':media-type', '')
+  const [query, setQuery] = useSessionDraft(user, project.id + ':media-query', '', true)
+  const [type, setType] = useSessionDraft(user, project.id + ':media-type', '', true)
   const [debouncedQuery, setDebouncedQuery] = useState(query.trim())
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(query.trim()), 250)
@@ -510,7 +542,7 @@ function MediaLibraryPanel({ user, project }) {
         <div className="studio-media-grid">
           {res.data.items.map((item) => (
             <article key={item.id} className="studio-media-card">
-              <img src={item.imageUrl} alt={item.name} loading="lazy" />
+              <MediaPreview src={item.imageUrl} alt={item.name} loading="lazy" />
               <strong style={{ display: 'block', marginTop: 6, fontSize: 12 }}>{item.name}</strong>
               <span className="p2-muted" style={{ fontSize: 11 }}>{item.type} · {item.projectTitle}</span>
             </article>
@@ -523,9 +555,10 @@ function MediaLibraryPanel({ user, project }) {
 
 function JobCenterPanel({ user, project }) {
   const res = useResource(user, `/projects/${encodeURIComponent(project.id)}/jobs`)
-  const runsRes = useResource(user, null)
+  const { profile } = useOutletContext()
+  const runsRes = useResource(user, profile.autonomousProductionEnabled ? '/projects/' + encodeURIComponent(project.id) + '/production/runs' : null)
   const txRes = useResource(user, '/billing/transactions?limit=30')
-  const [statusFilter, setStatusFilter] = useSessionDraft(user, project.id + ':job-filter', '')
+  const [statusFilter, setStatusFilter] = useSessionDraft(user, project.id + ':job-filter', '', true)
   const [receipt, setReceipt] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -579,12 +612,12 @@ function JobCenterPanel({ user, project }) {
             <option value="cancelled">Cancelled</option>
           </select>
         </label>
-        <button type="button" className="vw-pill-btn" disabled={fetching} onClick={() => { res.reload(); txRes.reload() }}>
+        <button type="button" className="vw-pill-btn" disabled={fetching} onClick={() => { res.reload(); txRes.reload(); if (profile.autonomousProductionEnabled) runsRes.reload() }}>
           <RefreshCw size={12} /> Refresh
         </button>
       </div>
 
-          {runsRes.data && <>
+          {profile.autonomousProductionEnabled && <>
           <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Autonomous Production Runs ({runsRes.data ? runs.length : '…'})</strong>
           {!runsRes.data ? <Feedback resource={runsRes} loading="Loading production runs…" /> : runs.length === 0 ? (
             <p className="po-empty-note" style={{ marginBottom: 10 }}>No autonomous runs match this filter.</p>
@@ -617,7 +650,7 @@ function JobCenterPanel({ user, project }) {
                 <li key={job.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <div>
                     <span className={`billing-status is-${job.status === 'succeeded' ? 'completed' : job.status === 'failed' ? 'failed' : 'pending'}`} style={{ marginRight: 6 }}>{job.status}</span>
-                    <strong>{job.taskType}</strong> {job.stage && <span className="p2-muted">({job.stage})</span>}
+                    <strong>{job.taskType}</strong> {job.stage && <span className="p2-muted">({stageLabel(job.stage)})</span>}
                     {job.error && <div className="billing-subtext" style={{ color: '#c45b4e' }}>{job.error}</div>}
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>

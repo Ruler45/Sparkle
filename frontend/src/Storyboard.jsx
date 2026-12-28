@@ -1,3 +1,4 @@
+import { MediaPreview } from './MediaPreview'
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ArrowRight, Clapperboard, Copy, Images, PanelsTopLeft, Play } from 'lucide-react'
 import { toast } from 'sonner'
@@ -18,18 +19,23 @@ function getReferences(shot, assetMap) {
   return (Array.isArray(shot.assetIds) ? shot.assetIds : []).map((id) => assetMap.get(id) ?? { id, name: 'Unavailable asset' })
 }
 
+function shotLabel(shot) {
+  const scene = shot.scene?.trim()
+  return 'Shot ' + shot.shotNumber + (scene ? ' \u00b7 ' + scene : '')
+}
+
 function ShotCard({ shot, references, onOpen }) {
   const image = references.find((asset) => asset.type === 'scene' && asset.imageUrl) ?? references.find((asset) => asset.imageUrl)
   const referenceCount = references.length + (shot.unlinkedAssets?.length ?? 0)
-  return <button className="storyboard-shot-card" type="button" onClick={onOpen} aria-label={`Open shot ${shot.shotNumber}, ${shot.scene}`}>
+  return <button className="storyboard-shot-card" type="button" onClick={onOpen} aria-label={'Open ' + shotLabel(shot)}>
     <div className="storyboard-shot-frame">
-      {image ? <img src={image.imageUrl} alt="" loading="lazy" /> : <span className="storyboard-shot-placeholder"><Clapperboard size={24} aria-hidden="true" /> No reference image</span>}
+      {image ? <MediaPreview thumbnail src={image.imageUrl} alt={image.name} loading="lazy" /> : <span className="storyboard-shot-placeholder"><Clapperboard size={24} aria-hidden="true" /> No reference image</span>}
       <span className="storyboard-shot-number">Shot {String(shot.shotNumber).padStart(2, '0')}</span>
       {image && <span className="storyboard-shot-reference-label">Asset reference</span>}
       <span className="storyboard-shot-duration">{seconds.format(shot.duration)} s</span>
     </div>
     <div className="storyboard-shot-body">
-      <div className="storyboard-shot-heading"><strong>{shot.scene}</strong><span>{shot.shotSize}</span></div>
+      <div className="storyboard-shot-heading"><strong>{shot.scene?.trim() || shotLabel(shot)}</strong><span>{shot.shotSize}</span></div>
       <p>{shot.description}</p>
       <div className="storyboard-shot-footer"><span>{timecode(shot.startSeconds)} – {timecode(shot.endSeconds)}</span><span><Images size={13} aria-hidden="true" /> {referenceCount} {referenceCount === 1 ? 'asset' : 'assets'}</span></div>
     </div>
@@ -53,7 +59,7 @@ function ShotPreview({ shot, references, count, onClose, onPrevious, onNext }) {
     }
   }
 
-  return <Modal title={`Shot ${shot.shotNumber} · ${shot.scene}`} className="storyboard-shot-dialog" close={onClose}>
+  return <Modal title={shotLabel(shot)} className="storyboard-shot-dialog" close={onClose}>
     <div className="storyboard-shot-preview">
       <div className="storyboard-preview-summary">
         <div><span className="storyboard-timecode">{timecode(shot.startSeconds)} – {timecode(shot.endSeconds)} · {seconds.format(shot.duration)} s</span><p>{shot.description}</p></div>
@@ -68,7 +74,7 @@ function ShotPreview({ shot, references, count, onClose, onPrevious, onNext }) {
         <h3>Associated assets</h3>
         {references.length || (shot.unlinkedAssets?.length ?? 0) ? <ul className="storyboard-preview-assets">
           {references.map(({ id, name, type, imageUrl }) => <li key={id}>
-            {imageUrl ? <img src={imageUrl} alt="" loading="lazy" /> : <Images size={19} aria-hidden="true" />}
+            {imageUrl ? <MediaPreview src={imageUrl} alt={name} loading="lazy" /> : <Images size={19} aria-hidden="true" />}
             <span><strong>{name}</strong><small>{type ? `${type}${imageUrl ? '' : ' · No image'}` : 'Reference unavailable'}</small></span>
           </li>)}
           {(shot.unlinkedAssets ?? []).map((name) => <li key={`unlinked-${name}`}><Images size={19} aria-hidden="true" /><span><strong>{name}</strong><small>Unlinked</small></span></li>)}

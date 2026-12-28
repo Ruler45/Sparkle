@@ -1,3 +1,4 @@
+import { MediaPreview } from './MediaPreview'
 import { useEffect, useState } from 'react'
 import { Download, ExternalLink, ImageIcon, LoaderCircle, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -34,27 +35,21 @@ function getCardImageUrl(asset) {
 }
 
 function AssetImage({ asset }) {
-  const [failed, setFailed] = useState(false)
   const imageUrl = getCardImageUrl(asset)
-  return (
-    <div className="asset-preview">
-      {imageUrl && !failed ? (
-        <img src={imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
-      ) : (
-        <><ImageIcon size={29} strokeWidth={1.4} aria-hidden="true" /><span className="visually-hidden">{failed ? 'Image unavailable' : 'Image pending'}</span></>
-      )}
-    </div>
-  )
+  return <div className="asset-preview">
+    {imageUrl ? <MediaPreview thumbnail src={imageUrl} alt={asset.name} loading="lazy" /> :
+      <><ImageIcon size={29} aria-hidden="true" /><span>No image</span></>}
+  </div>
 }
 
 export default function AssetCenter() {
   const { project, user } = useOutletContext()
   const route = `/projects/${encodeURIComponent(project.id)}/sections/asset-center`
   const assets = useResource(user, route)
-  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':AssetCenter:searchText', '')
-  const [query, setQuery] = useSessionDraft(user, project.id + ':AssetCenter:query', '')
-  const [type, setType] = useSessionDraft(user, project.id + ':AssetCenter:type', '')
-  const [status, setStatus] = useSessionDraft(user, project.id + ':AssetCenter:status', '')
+  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':AssetCenter:searchText', '', true)
+  const [query, setQuery] = useSessionDraft(user, project.id + ':AssetCenter:query', '', true)
+  const [type, setType] = useSessionDraft(user, project.id + ':AssetCenter:type', '', true)
+  const [status, setStatus] = useSessionDraft(user, project.id + ':AssetCenter:status', '', true)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [dialog, setDialog] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -493,7 +488,7 @@ export default function AssetCenter() {
               <div><dt>Type</dt><dd>{assetTypes.find(({ value }) => value === asset.type)?.name}</dd></div>
               <div><dt>Description</dt><dd className="description">{asset.description}</dd></div>
               {asset.prompt && <div><dt>Prompt</dt><dd className="description">{asset.prompt}</dd></div>}
-              {!!asset.images?.length && <div className="asset-viewer-images">{asset.images.map((image) => <img key={image.id} src={image.imageUrl} alt={`${asset.name} ${image.viewLabel}`} />)}</div>}
+              {!!asset.images?.length && <div className="asset-viewer-images">{asset.images.map((image) => <MediaPreview key={image.id} src={image.imageUrl} alt={`${asset.name} ${image.viewLabel}`} />)}</div>}
             </dl>
           ) : (
             <form className="project-form" onSubmit={submit}>
@@ -554,7 +549,7 @@ export default function AssetCenter() {
                             {asset.images.map((image) => <button key={image.id} type="button"
                               className={`asset-image-option${selectedImageId === image.id ? ' is-selected' : ''}`}
                               aria-pressed={selectedImageId === image.id} onClick={() => setSelectedImageId(image.id)}>
-                              <img src={image.imageUrl} alt="" />
+                              <MediaPreview thumbnail src={image.imageUrl} alt={image.viewLabel} />
                               <span>{image.viewLabel}{image.isSelected ? ' · In use' : ''}</span>
                             </button>)}
                           </div>
@@ -591,7 +586,7 @@ export default function AssetCenter() {
         </Modal>
       )}
       {imagePreview && <Modal title={imagePreview.name} close={() => setImagePreview(null)} className="asset-image-dialog">
-        <img className="asset-image-full" src={getCardImageUrl(imagePreview)} alt={`${imagePreview.name} generated image`} />
+        <MediaPreview className="asset-image-full" src={getCardImageUrl(imagePreview)} alt={`${imagePreview.name} generated image`} />
       </Modal>}
     </section>
   )

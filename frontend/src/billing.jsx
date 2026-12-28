@@ -1,3 +1,5 @@
+import { computeCreditMeter } from './creditMeter'
+export { computeCreditMeter }
 import { Check, ChevronDown, Coins, CreditCard, Lock } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -511,24 +513,6 @@ export function loadRazorpayCheckoutScript() {
   return razorpayScriptPromise
 }
 
-export function computeCreditMeter(wallet) {
-  const available = Math.max(0, Number(wallet?.availableCredits ?? 0))
-  const reserved = Math.max(0, Number(wallet?.reservedCredits ?? 0))
-  const purchased = Math.max(0, Number(wallet?.lifetimePurchasedCredits ?? 0))
-  const total = Math.max(purchased, available + reserved, 0)
-  const availablePct = total > 0 ? Math.min(100, Math.round((available / total) * 1000) / 10) : 0
-  const reservedPct = total > 0 ? Math.min(Math.max(0, 100 - availablePct), Math.round((reserved / total) * 1000) / 10) : 0
-  const remainingPct = Math.round(availablePct)
-  const state = wallet?.isRestricted
-    ? 'is-restricted'
-    : total === 0 || availablePct <= 15
-      ? 'is-low'
-      : availablePct <= 35
-        ? 'is-mid'
-        : 'is-healthy'
-  return { available, reserved, total, availablePct, reservedPct, remainingPct, state }
-}
-
 export function CreditBadge({ compact = false }) {
   const billing = useBilling()
   if (!billing?.wallet) {
@@ -546,11 +530,7 @@ export function CreditBadge({ compact = false }) {
   }
   const { availableCredits, reservedCredits, isRestricted } = billing.wallet
   const meter = computeCreditMeter(billing.wallet)
-  const tooltip = meter.total > 0
-    ? (reservedCredits > 0
-      ? `Available: ${formatCredits(availableCredits)} / ${formatCredits(meter.total)} (${meter.remainingPct}%) · Reserved: ${formatCredits(reservedCredits)}`
-      : `Sparkle Credits: ${formatCredits(availableCredits)} / ${formatCredits(meter.total)} (${meter.remainingPct}%)`)
-    : `Sparkle Credits: ${formatCredits(availableCredits)}`
+  const tooltip = meter.label
   return (
     <Link
       to="/app/billing"
@@ -572,7 +552,7 @@ export function CreditBadge({ compact = false }) {
         aria-label="Remaining Sparkle credits"
         aria-valuemin={0}
         aria-valuemax={meter.total || 100}
-        aria-valuenow={meter.available}
+        aria-valuenow={meter.available} aria-valuetext={meter.label}
       >
         <span className="sparkle-credit-fill" style={{ width: `${meter.availablePct}%` }} />
         {meter.reservedPct > 0 && (
@@ -581,7 +561,7 @@ export function CreditBadge({ compact = false }) {
       </span>
       <span className="sparkle-credit-pill-meta project-sidebar-label">
         <small>
-          {meter.total > 0 ? `${meter.remainingPct}% left` : 'Top up to begin'}
+          {meter.summary}
           {reservedCredits > 0 ? ` · ${formatCredits(reservedCredits)} held` : ''}
         </small>
         {meter.total > 0 && <small>{formatCredits(meter.total)}</small>}

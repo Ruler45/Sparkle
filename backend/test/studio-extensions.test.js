@@ -12,6 +12,7 @@ test('P2 templates, permission-scoped search, model routing, arena quotes, and s
   store.setRole('outsider', 'producer')
 
   const app = createApp({
+    episodeEditingEnabled: true,
     store,
     frontendOrigin: 'http://localhost:5173',
     async verifyIdToken(token) {

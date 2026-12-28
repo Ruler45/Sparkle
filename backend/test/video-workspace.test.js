@@ -538,3 +538,28 @@ test('ArgoLink video poll treats unrecognized statuses and malformed bodies as t
     duration: 45,
   })
 })
+
+test('independent video refine, panel refine and panel generation use the configured video prompt model', async () => {
+  const models = []
+  const transport = {
+    apiKey: 'offline-fixture', apiFormat: 'chat', wait: async () => {},
+    videoModel: 'mock-video-writer',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body)
+      models.push(body.model)
+      const payload = JSON.parse(body.messages.at(-1).content)
+      const content = payload.previousPrompt || payload.prompt
+        ? JSON.stringify({ shot: null, edits: [{ original: 'quiet', replacement: 'slow' }] })
+        : JSON.stringify({ prompt: 'A quiet walk.', attachIds: [] })
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] })
+    },
+  }
+  const refine = createIndependentPromptRefiner(transport)
+  const plan = createVideoPromptPlanner(transport)
+  const refined = await refine({ mode: 'video', prompt: 'A quiet walk.', refinementInstructions: 'Change quiet to slow.' })
+  assert.equal(refined.prompt, 'A slow walk.')
+  await plan({ referenceImageCount: 0, shots: [], renderSeconds: 5 })
+  const edited = await plan({ referenceImageCount: 0, shots: [], previousPrompt: 'A quiet walk.', instructions: 'Change quiet to slow.' })
+  assert.equal(edited, 'A slow walk.')
+  assert.deepEqual(models, ['mock-video-writer', 'mock-video-writer', 'mock-video-writer'])
+})

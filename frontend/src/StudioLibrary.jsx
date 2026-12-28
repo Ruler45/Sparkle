@@ -1,3 +1,4 @@
+import { MediaPreview } from './MediaPreview'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioLines, Film, FolderUp, Image, Images, LayoutGrid, LoaderCircle, Pencil, RefreshCw, Search, Sparkles, Upload } from 'lucide-react'
 import { Modal } from './Modal'
@@ -20,10 +21,10 @@ const Preview = memo(function Preview({ item, thumbnail = false, onFailure }) {
   }
   if (failed) return <span className="library-unavailable">Unavailable</span>
   if (item.type === 'image') {
-    return <img src={item.url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={handleError} />
+    return <MediaPreview thumbnail={thumbnail} src={item.url} alt={item.name} loading="lazy" onFailure={onFailure} />
   }
   if (item.type === 'video') {
-    return <video src={item.url} muted={thumbnail} controls={!thumbnail} playsInline preload="metadata" onError={handleError} />
+    return <MediaPreview video thumbnail={thumbnail} src={item.url} alt={item.name} muted={thumbnail} controls={!thumbnail} onFailure={onFailure} />
   }
   return thumbnail ? <AudioLines size={28} aria-hidden="true" /> : <audio src={item.url} controls preload="metadata" onError={handleError} />
 })

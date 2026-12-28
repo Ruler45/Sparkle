@@ -30,6 +30,10 @@ const textTransport = {
   baseUrl: process.env.ARGOLINK_BASE_URL?.trim() || undefined,
 }
 const textConfig = { ...textTransport, model: process.env.ARGOLINK_MODEL?.trim() || undefined }
+const videoPromptConfig = {
+  ...textTransport,
+  videoModel: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || textConfig.model,
+}
 
 const app = createApp({
   store,
@@ -59,11 +63,10 @@ const app = createApp({
   derivativeAnalyzer: createDerivativeAnalyzer(textConfig),
   storyboardPlanner: createStoryboardPlanner(textConfig),
   storyboardAuditor: createStoryboardAuditor(textConfig),
-  videoPromptPlanner: createVideoPromptPlanner(textTransport),
+  videoPromptPlanner: createVideoPromptPlanner(videoPromptConfig),
   independentPromptRefiner: createIndependentPromptRefiner({
-    ...textConfig,
-    // Preserve the model configured for Independent Studio's image prompt refinement.
-    model: process.env.ARGOLINK_VIDEO_PROMPT_MODEL?.trim() || textConfig.model,
+    ...videoPromptConfig,
+    model: textConfig.model,
   }),
   scriptAssistant: createScriptAssistant(textConfig),
   videoProvider: createArgoLinkVideoProvider({ apiKey: process.env.ARGOLINK_API_KEY }),

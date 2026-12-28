@@ -782,11 +782,11 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         previousPrompt: draft.prompt,
         instructions,
       })
-      await readProductionAccess(current.project, current.user.id)
       const latest = await panelContext(current.project, script.id, panel.id)
       assertRevision(latest.draft, draft.revision)
       if (latest.signature !== signature) throw new VideoWorkspaceError(409, 'The references changed while generating the prompt. Try again.')
       assertImageNumbers(prompt, imageUrls.length)
+      await readProductionAccess(current.project, current.user.id)
       const saved = await store.saveVideoPanel(script.id, model.id, panel.id, { ...draft, prompt, promptSignature: signature, resolution: effective.resolution, generateAudio: effective.generateAudio }, draft.revision)
       if (!saved) throw panelChanged()
       return { action: 'show_video_workspace', videoPromptPanelId: panel.id, reply: `Prompt saved for Panel ${panel.number}.` }

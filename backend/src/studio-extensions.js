@@ -9,7 +9,10 @@ export const STARTER_TEMPLATES = Object.freeze([
     title: '10s Cinematic Anime Micro-Short',
     description: 'Tight 4-beat structure with one spoken line and an allocated title card window.',
     type: 'complete',
-    outputSettings: { aspectRatio: '16:9', resolution: '480p', targetDurationMs: 10000, audioMode: 'generated', language: 'English', videoModelId: 'happywan' },
+    format: 'Short film',
+    visualHandbookId: 'anime-shonen-impact',
+    directorsHandbookId: 'shonen-micro-cliffhanger',
+    outputSettings: { durationLocked: false, aspectRatio: '16:9', resolution: '480p', targetDurationMs: 10000, audioMode: 'generated', language: 'English', videoModelId: 'happywan' },
     estimatedPrepCredits: 220,
     scriptSample: '**00:00–00:03**\nHero steps into rain-lit courtyard carrying a brass lantern.\n**HERO (V.O.)**\nIt is time.\n\n**00:03–00:06**\nClose-up of the brass lantern igniting amber.\n\n**00:06–00:09**\nSlow push-in as rain catches the warm glow.\n\n**00:09–00:10**\nTitle: MOONSEED',
   },
@@ -18,7 +21,10 @@ export const STARTER_TEMPLATES = Object.freeze([
     title: '15s Vertical Drama Teaser',
     description: '9:16 portrait teaser with three sharp visual beats and exact dialogue.',
     type: 'complete',
-    outputSettings: { aspectRatio: '9:16', resolution: '480p', targetDurationMs: 15000, audioMode: 'generated', language: 'English', videoModelId: 'happywan' },
+    format: 'Short film',
+    visualHandbookId: 'us-drama',
+    directorsHandbookId: 'classical-drama',
+    outputSettings: { durationLocked: false, aspectRatio: '9:16', resolution: '480p', targetDurationMs: 15000, audioMode: 'generated', language: 'English', videoModelId: 'happywan' },
     estimatedPrepCredits: 260,
     scriptSample: '**00:00–00:05**\nClose-up of an unopened envelope on a café table.\n\n**00:05–00:10**\nA hand slides the envelope forward.\n**MAYA**\nYou were never supposed to find this.\n\n**00:10–00:15**\nCut to city lights at dusk.\nTitle: THE NOTE',
   },
@@ -27,7 +33,10 @@ export const STARTER_TEMPLATES = Object.freeze([
     title: '30s Two-Character Scene',
     description: 'Balanced 30-second dialogue scene ready for continuity bible and selective regeneration.',
     type: 'complete',
-    outputSettings: { aspectRatio: '16:9', resolution: '720p', targetDurationMs: 30000, audioMode: 'generated', language: 'English', videoModelId: 'seedance-2.0' },
+    format: 'Short film',
+    visualHandbookId: 'scifi-cinematic',
+    directorsHandbookId: 'scifi-dm',
+    outputSettings: { durationLocked: false, aspectRatio: '16:9', resolution: '720p', targetDurationMs: 30000, audioMode: 'generated', language: 'English', videoModelId: 'seedance-2.0' },
     estimatedPrepCredits: 420,
     scriptSample: '**00:00–00:10**\nINT. WORKSHOP - NIGHT. Two mechanics inspect a glowing brass dial.\n\n**00:10–00:20**\n**ARJUN**\nIt only turns once.\n\n**00:20–00:30**\n**TARA**\nThen make sure we are ready.\nTitle: ONE TURN',
   },
@@ -172,9 +181,11 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
     const contract = resolveEffectiveOutputContract(req.project)
     const script = req.query.scriptId
       ? await store.getScript(req.project.id, req.query.scriptId)
-      : (await store.listScripts(req.project.id))[0]
+      : (await store.listScripts(req.project.id, ''))[0]
+    if (req.query.scriptId && !script) throw new HttpError(404, 'Script not found.')
     const storyboard = script && await store.getStoryboard(req.project.id, script.id)
-    const runtime = summarizeRuntime({ script, storyboard, outputContract: contract })
+    const table = script && await store.getStoryboardTable(req.project.id, script.id)
+    const runtime = summarizeRuntime({ script, storyboard, table, outputContract: contract })
     res.json(recommendModelPolicy({ ...contract, ...runtime }))
   })
 
@@ -185,31 +196,35 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
     if (modelIds.length !== 2) {
       throw new HttpError(400, 'Select exactly two models to compare side by side.')
     }
-    const duration = Math.max(1, Math.min(30, Math.round(Number(req.body?.duration ?? 5))))
+    const duration = Number(req.body?.duration ?? 5)
+    if (!Number.isInteger(duration) || duration < 1 || duration > 45) throw new HttpError(400, 'Choose a duration from 1 to 45 seconds.')
     const resolution = typeof req.body?.resolution === 'string' ? req.body.resolution : (contract.resolution || '480p')
-    const generateAudio = req.body?.generateAudio !== false
+    const audioRequested = req.body?.generateAudio ?? (contract.audioMode !== 'silent')
 
     const comparisons = []
     for (const id of modelIds) {
       const model = videoModels.find((m) => m.id === id)
       if (!model) throw new HttpError(400, `Unsupported model: ${id}`)
-      const supported = model.resolutions.includes(resolution)
+      const supported = model.resolutions.includes(resolution) && duration >= model.minSeconds && duration <= model.maxSeconds
+      const generateAudio = Boolean(model.audioRequired || audioRequested)
+      let expiresAt = null
       let requiredCredits = null
       let pricingVersion = 'catalog-unavailable'
       if (supported && billing?.pricingEngine) {
-        const q = await billing.pricingEngine.quote({
-          userId: req.user.id,
-          modelId: model.id,
-          modelType: 'video',
-          parameters: { duration, resolution, aspectRatio: contract.aspectRatio, generateAudio },
-          persist: false,
-        })
-        requiredCredits = q.requiredCredits
-        pricingVersion = q.pricingVersion
-      } else if (supported) {
-        const rate = resolution === '1080p' ? 180 : resolution === '720p' ? 115 : 75.4
-        requiredCredits = Math.ceil(rate * duration * (generateAudio ? 1 : 0.85))
-        pricingVersion = 'mock-estimate-v1'
+        try {
+          const quote = await billing.pricingEngine.quote({
+            userId: req.user.id,
+            modelId: model.id,
+            modelType: 'video',
+            parameters: { duration, resolution, aspectRatio: contract.aspectRatio, generateAudio },
+            persist: false,
+          })
+          requiredCredits = quote.requiredCredits
+          pricingVersion = quote.pricingVersion
+          expiresAt = quote.expiresAt ?? null
+        } catch (error) {
+          if (!['MODEL_PRICING_MISSING', 'RESOLUTION_UNPRICED', 'MODEL_PRICING_INVALID', 'INVALID_MODEL_PRICING'].includes(error.code)) throw error
+        }
       }
       comparisons.push({
         modelId: model.id,
@@ -218,11 +233,12 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
         resolution,
         duration,
         aspectRatio: contract.aspectRatio,
-        generateAudio: Boolean(model.audioRequired || generateAudio),
+        generateAudio,
         maxImages: model.maxImages,
         maxVideos: model.maxVideos ?? 0,
         maxAudios: model.maxAudios ?? 0,
         requiredCredits,
+        expiresAt,
         pricingVersion,
       })
     }
@@ -284,17 +300,20 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
     const script = await store.getScript(req.project.id, req.params.scriptId)
     if (!script) throw new HttpError(404, 'Script not found.')
     const contract = resolveEffectiveOutputContract(req.project)
-    const parsed = parseScript(script.content, { targetDurationMs: contract.targetDurationMs })
+    const parsed = parseScript(script.content, contract)
     const overlays = parsed.textOverlays.map((ov, index) => {
       const beat = ov.beatId ? parsed.beats.find((b) => b.id === ov.beatId) : null
       return {
         id: `overlay-${index + 1}`,
         kind: ov.kind,
         text: ov.text,
-        startMs: beat?.startMs ?? (contract.targetDurationMs ? Math.max(0, contract.targetDurationMs - 1000) : 0),
-        endMs: beat?.endMs ?? (contract.targetDurationMs ?? 1000),
-        deterministicRender: true,
-        allocated: Boolean(ov.allocated),
+        oneFrame: ov.oneFrame,
+        placement: ov.placement,
+        needsPlacement: Boolean(ov.needsPlacement),
+        startMs: ov.oneFrame ? null : beat?.startMs ?? (contract.targetDurationMs ? Math.max(0, contract.targetDurationMs - 1000) : 0),
+        endMs: ov.oneFrame ? null : beat?.endMs ?? (contract.targetDurationMs ?? 1000),
+        deterministicRender: !ov.needsPlacement,
+        allocated: Boolean(ov.allocated && !ov.needsPlacement),
       }
     })
     res.json({
@@ -326,11 +345,13 @@ export function registerStudioExtensionRoutes(app, { store, billing = null, json
     ])
     const contract = resolveEffectiveOutputContract(req.project)
     const staleness = computeStalenessGraph({ script, assets, variants, plan, table, storyboard, outputContract: contract })
-    const runtime = summarizeRuntime({ script, storyboard, table, outputContract: contract })
+    const takes = await store.listVideoTakes(req.project.id, script.id)
+    const runtime = summarizeRuntime({ script, storyboard, table, takes, outputContract: contract })
     const routing = recommendModelPolicy({ ...contract, ...runtime })
     res.json({
       costCredits: 0,
-      readyToRender: staleness.affectedStages.length === 0,
+      placementQuestions: parseScript(script.content, contract).screenText.filter(cue => cue.needsPlacement),
+      readyToRender: staleness.affectedStages.length === 0 && !runtime.lockMismatch,
       affectedStageCount: staleness.affectedStages.length,
       staleness,
       runtime,

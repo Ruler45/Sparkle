@@ -42,7 +42,7 @@ function cssAspectRatio(ratio) {
 }
 
 function TakeMonitor({
-  panel, takes, activeTakeIndex, onPreviewTake, models, aspectRatio,
+  panel, takes, activeTakeIndex, onPreviewTake, models, aspectRatio, onMeasure,
   canEdit, selectingTakeIds, onSelectTake, onFullscreen,
 }) {
   const videoRef = useRef(null)
@@ -147,7 +147,10 @@ function TakeMonitor({
                 onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
                 onLoadedMetadata={(event) => {
                   const dur = event.currentTarget.duration
-                  if (Number.isFinite(dur) && dur > 0) setVideoDuration(dur)
+                  if (Number.isFinite(dur) && dur > 0) {
+                    setVideoDuration(dur)
+                    onMeasure(currentTake.id, dur)
+                  }
                 }}
               />
             </div>
@@ -238,7 +241,8 @@ function TakeMonitor({
                     onClick={() => onPreviewTake(take.id)}
                   >
                     {isCompleted ? (
-                      <video src={optimizedVideoUrl(take.videoUrl)} poster={videoPosterUrl(take.videoUrl)} muted playsInline preload="metadata" />
+                      <video src={optimizedVideoUrl(take.videoUrl)} poster={videoPosterUrl(take.videoUrl)} muted playsInline preload="metadata"
+                        onLoadedMetadata={(event) => onMeasure(take.id, event.currentTarget.duration)} />
                     ) : isPending ? (
                       <LoaderCircle size={16} className="production-spin" />
                     ) : (
@@ -286,7 +290,7 @@ function SequenceTimeline({
   panels, selectedId, choose, takesFor, checked, setChecked,
   collapsed, setCollapsed,
   canEdit, canGeneratePrompt, canGenerateTake, promptBusy, stitching,
-  batchPanels, clips, allPlayableClips, onBatchPrompts, onBatchTakes, onDownload, onPlaySequence,
+  batchPanels, clips, allPlayableClips, selectedRuntimeMs, onBatchPrompts, onBatchTakes, onDownload, onPlaySequence,
 }) {
   const allChecked = panels.length > 0 && panels.every((p) => checked.includes(p.id))
   const someChecked = panels.some((p) => checked.includes(p.id)) && !allChecked
@@ -315,6 +319,12 @@ function SequenceTimeline({
     })
   }, [panels])
   const totalDuration = timelineItems.at(-1)?.end ?? 0
+  const runtimeLabel = (
+    <span className="vw-runtime" title="Storyboard plan and measured duration of selected takes">
+      <span>Plan {formatTimecode(totalDuration)}</span>
+      <span>Selected {selectedRuntimeMs ? formatTimecode(selectedRuntimeMs / 1000) : '?'}</span>
+    </span>
+  )
 
   const actionButtons = (
     <div className="vw-tl-actions">
@@ -380,7 +390,7 @@ function SequenceTimeline({
     return (
       <footer className="vw-nle-timeline is-collapsed" aria-label="Sequence timeline">
         <div className="vw-tl-mini-sidebar">
-          <span className="vw-tl-mini-time" title={`Total sequence duration: ${formatTimecode(totalDuration)}`}>{formatTimecode(totalDuration)}</span>
+          {runtimeLabel}
           <button
             type="button"
             className="vw-tl-collapse-btn"
@@ -441,8 +451,7 @@ function SequenceTimeline({
       <div className="vw-tl-sidebar">
         <div className="vw-tl-head-row">
           <div className="vw-tl-summary">
-            <strong>Sequence</strong>
-            <span>{formatTimecode(totalDuration)} total</span>
+            {runtimeLabel}
           </div>
           <button
             type="button"
@@ -536,7 +545,7 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
   const [muted, setMuted] = useState(false)
   const [rate, setRate] = useState(1)
   const [clipTime, setClipTime] = useState(0)
-  const [durations, setDurations] = useState(() => clips.map((c) => Math.max(1, Number(c.duration) || 5)))
+  const [durations, setDurations] = useState(() => clips.map((c) => Math.max(0, Number(c.duration) || 0)))
   const [message, setMessage] = useState('')
   const active = useRef(null)
   const stageRef = useRef(null)
@@ -711,7 +720,7 @@ function SequencePreview({ clips, aspectRatio = '16:9', close, download, downloa
           <button type="button" className="sp-play-btn" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'}>
             {playing ? <Pause size={15} /> : <Play size={15} />}
           </button>
-          <span className="sp-time">{formatClock(globalTime)} / {formatClock(offsets.total)}</span>
+          <span className="sp-time">Preview {formatClock(globalTime)} / {formatClock(offsets.total)}</span>
           <span className="sp-meta">Panel {currentClip?.number} · Take {currentClip?.takeNumber} · {index + 1} of {clips.length}</span>
           <div className="sp-transport-right">
             <button type="button" className="vw-icon-btn" onClick={() => setMuted((m) => !m)} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'}>
@@ -832,6 +841,12 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     try { return localStorage.getItem('kronicle.video.timelineCollapsed') === 'true' } catch { return false }
   })
   const [previewTakeId, setPreviewTakeId] = useState(null)
+  const [measuredMs, setMeasuredMs] = useState({})
+  function measureTake(id, seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return
+    const ms = Math.round(seconds * 1000)
+    setMeasuredMs((current) => current[id] === ms ? current : { ...current, [id]: ms })
+  }
 
   useEffect(() => {
     try { localStorage.setItem('kronicle.video.timelineCollapsed', String(timelineCollapsed)) } catch { /* Optional */ }
@@ -884,6 +899,10 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
 
   const updatingPrompt = requests[panel?.id] === 'prompt' || pendingPanels.has(panel?.id) || refreshingPanels.includes(panel?.id)
   const promptBusy = panelBusy(panel?.id)
+  const promptBlockReason = !project.canEdit ? 'Ask the owner for Editor access.'
+    : !data?.canGeneratePrompt ? 'The prompt provider is unavailable. Check the server configuration.'
+    : promptBusy ? 'This panel is updating.'
+    : null
   const panelRoute = panel ? `${route}/panels/${panel.id}` : null
   const canEdit = project.canEdit
   const panelEstimateRefCount = panel ? new Set(panel.references.map(({ imageNumber }) => imageNumber).filter(Boolean)).size : 0
@@ -1129,7 +1148,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     ...(tooManyReferences ? [`This panel uses ${referenceCount} images. Exclude references to stay within the ${renderModel.maxImages}-image limit for ${renderModel.name}.`] : []),
     ...(panel.validation?.issues ?? []).map(({ message }) => message),
   ]
-  const canStartTake = canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences && !insufficientTakeCredits && !(takeEstimate.error && !takeQuote)
+  const runtimeIssue = data.timelineSummary?.issues?.find((issue) => issue.code === 'TIMELINE_DURATION_MISMATCH')
+  const canStartTake = !runtimeIssue && canEdit && data.canGenerateTake && !hasActiveTake && !promptBusy && hasPrompt && !tooManyReferences && !insufficientTakeCredits && !(takeEstimate.error && !takeQuote)
   const durations = Array.from({ length: renderModel.maxSeconds - renderModel.minSeconds + 1 }, (_, index) => renderModel.minSeconds + index)
   const firstShot = panel.shots[0]?.shotNumber
   const lastShot = panel.shots.at(-1)?.shotNumber
@@ -1149,13 +1169,16 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
         takeNumber: take.takeNumber,
         url: take.videoUrl,
         number: item.number,
-        duration: take.duration ?? item.duration ?? 5,
+        mediaDurationMs: measuredMs[take.id] ?? take.mediaDurationMs,
+        duration: (measuredMs[take.id] ?? take.mediaDurationMs) / 1000 || take.duration || item.duration,
         prompt: drafts[item.id]?.text ?? item.prompt ?? '',
         shotsRange: range,
       }
     }))
   const clips = toClips(batchPanels)
   const allPlayableClips = toClips(data.panels)
+  const selectedRuntimeMs = allPlayableClips.length && allPlayableClips.every((clip) => clip.mediaDurationMs > 0)
+    ? allPlayableClips.reduce((sum, clip) => sum + clip.mediaDurationMs, 0) : null
 
 
   const isDirty = Boolean(edit && edit.status !== 'saving')
@@ -1195,6 +1218,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
           takes={takes}
           activeTakeIndex={activeTakeIndex}
           onPreviewTake={setPreviewTakeId}
+          onMeasure={measureTake}
           models={data.renderModels}
           aspectRatio={data.aspectRatio}
           canEdit={canEdit}
@@ -1219,7 +1243,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                 <button
                   type="button"
                   className="vw-nle-refine-btn"
-                  disabled={!canEdit || !data.canGeneratePrompt || promptBusy || tooManyReferences}
+                  disabled={Boolean(promptBlockReason || tooManyReferences)}
+                  title={promptBlockReason || (tooManyReferences ? 'Remove extra image references before generating.' : undefined)}
                   onClick={() => setRefinePanel(panel.id)}
                 >
                   <Sparkles size={13} />
@@ -1229,7 +1254,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                 <button
                   type="button"
                   className="vw-nle-refine-btn"
-                  disabled={!canEdit || !data.canGeneratePrompt || promptBusy || tooManyReferences}
+                  disabled={Boolean(promptBlockReason || tooManyReferences)}
+                  title={promptBlockReason || (tooManyReferences ? 'Remove extra image references before generating.' : undefined)}
                   onClick={() => startPrompt()}
                 >
                   <Sparkles size={13} />
@@ -1239,7 +1265,8 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
               <button
                 type="button"
                 className="vw-pill-btn"
-                disabled={!canEdit || !data.canGeneratePrompt || promptBusy || tooManyReferences}
+                disabled={Boolean(promptBlockReason || tooManyReferences)}
+                  title={promptBlockReason || (tooManyReferences ? 'Remove extra image references before generating.' : undefined)}
                 onClick={() => startPrompt()}
               >
                 <RefreshCw size={12} />
@@ -1579,6 +1606,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
         batchPanels={batchPanels}
         clips={clips}
         allPlayableClips={allPlayableClips}
+        selectedRuntimeMs={selectedRuntimeMs}
         onBatchPrompts={() => generateBatch(batchPanels, true)}
         onBatchTakes={() => generateBatch(batchPanels, false)}
         onDownload={download}

@@ -184,6 +184,7 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
   }
 
   const app = createApp({
+    autonomousProductionEnabled: true,
     store,
     billing,
     frontendOrigin: 'http://localhost:5173',
@@ -243,7 +244,7 @@ async function startAutonomousTestApi(t, { withBilling = true, providerOverrides
 }
 
 test('SP-04 parser + real causality audit catch uncorrected Moonseed defects and dedupe tags', () => {
-  const parsed = parseScript(MOONSEED_UNALLOCATED_TITLE, { targetDurationMs: 10_000 })
+  const parsed = parseScript(MOONSEED_UNALLOCATED_TITLE, { targetDurationMs: 10_000, durationLocked: true })
   assert.equal(parsed.hasHardErrors, true)
   assert.ok(parsed.diagnostics.some((d) => d.code === 'UNALLOCATED_TITLE_CARD'))
   assert.equal(parsed.dialogues.length, 1)
@@ -254,7 +255,7 @@ test('SP-04 parser + real causality audit catch uncorrected Moonseed defects and
     script: { content: '**00:00–00:05**\nNia stands in shadow as the lantern glows.\n**00:10–00:12**\nTitle: MOONSEED' },
     plan: { content: '16:9 plan focusing purely on lighting mood.' },
     assets: [{ id: 't1', name: 'MOONSEED Title', type: 'text', isTextOnly: true, imageUrl: null }],
-    outputContract: { aspectRatio: '16:9', targetDurationMs: 10_000 },
+    outputContract: { aspectRatio: '16:9', targetDurationMs: 10_000, durationLocked: true },
   })
   assert.equal(causalAudit.hasHardViolations, true)
   assert.equal(causalAudit.gradeCap, 'C')

@@ -221,6 +221,12 @@ export function BillingPage() {
           </div>
         </div>
         <div className="asset-studio-row-sub">
+          <select className="billing-picker" aria-label="Billing section" value={tab} onChange={event => setTab(event.target.value)}>
+            <option value="plans">Plans</option>
+            <option value="usage">Credit history ({transactions.length})</option>
+            <option value="payments">Payments ({payments.length})</option>
+            <option value="terms">FAQ &amp; Terms</option>
+          </select>
           <div className="asset-studio-tabs" role="tablist" aria-label="Billing sections">
             <button type="button" role="tab" aria-selected={tab === 'plans'} aria-pressed={tab === 'plans'} onClick={() => setTab('plans')}>
               <CreditCard size={14} /> Plans
@@ -273,7 +279,7 @@ export function BillingPage() {
                     aria-label="Remaining Sparkle credits"
                     aria-valuemin={0}
                     aria-valuemax={meter.total || 100}
-                    aria-valuenow={meter.available}
+                    aria-valuenow={meter.available} aria-valuetext={meter.label}
                   >
                     <span className="sparkle-credit-fill" style={{ width: `${meter.availablePct}%` }} />
                     {meter.reservedPct > 0 && (
@@ -281,13 +287,13 @@ export function BillingPage() {
                     )}
                   </div>
                   <div className="billing-credit-meter-meta">
-                    <span>{meter.total > 0 ? `${meter.remainingPct}% remaining` : 'No credits added yet'}</span>
+                    <span>{meter.summary}</span>
                     {meter.total > 0 && <span>{formatCredits(meter.available)} / {formatCredits(meter.total)}</span>}
                   </div>
                 </div>
               )
             })()}
-            <span className="billing-stat-sub">Ready to use across all projects</span>
+            <span className="billing-stat-sub">{wallet?.isRestricted ? 'Spending unavailable' : 'Ready to use across all projects'}</span>
           </article>
           <article className="billing-stat-card">
             <span className="billing-stat-label">Reserved credits</span>
@@ -399,12 +405,12 @@ export function BillingPage() {
                   <tbody>
                     {transactions.map((tx) => (
                       <tr key={tx.id}>
-                        <td>{tx.label}</td>
-                        <td className={`is-num billing-delta is-${tx.direction}`}>{tx.displayCredits}</td>
-                        <td><span className={`billing-status is-${tx.status.toLowerCase()}`}>{tx.status}</span></td>
-                        <td className="is-num">{formatCredits(tx.availableAfter)}</td>
-                        <td className="is-num">{formatCredits(tx.reservedAfter)}</td>
-                        <td className="billing-date">{dateTimeFmt.format(new Date(tx.createdAt))}</td>
+                        <td data-label="Activity">{tx.label}<small className="ledger-id">{tx.id}</small></td>
+                        <td data-label="Credits" className={`is-num billing-delta is-${tx.direction}`}>{tx.displayCredits}</td>
+                        <td data-label="Status"><span className={`billing-status is-${tx.status.toLowerCase()}`}>{tx.status}</span></td>
+                        <td data-label="Available after" className="is-num">{formatCredits(tx.availableAfter)}</td>
+                        <td data-label="Reserved after" className="is-num">{formatCredits(tx.reservedAfter)}</td>
+                        <td data-label="Date" className="billing-date">{dateTimeFmt.format(new Date(tx.createdAt))}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -445,13 +451,13 @@ export function BillingPage() {
                   <tbody>
                     {payments.map((pay) => (
                       <tr key={pay.id}>
-                        <td>{pay.planName}</td>
-                        <td className="is-num">{formatInrFromPaise(pay.amountPaise)}</td>
-                        <td className="is-num">{formatCredits(pay.credits)}</td>
-                        <td><span className={`billing-status is-${pay.status}`}>{paymentStatusLabels[pay.status] || pay.status}</span></td>
-                        <td>{pay.refundStatus === 'none' ? '—' : pay.refundStatus.replaceAll('_', ' ')}</td>
-                        <td className="billing-mono">{pay.razorpayOrderId}</td>
-                        <td className="billing-date">{dateTimeFmt.format(new Date(pay.createdAt))}</td>
+                        <td data-label="Plan">{pay.planName}</td>
+                        <td data-label="Amount" className="is-num">{formatInrFromPaise(pay.amountPaise)}</td>
+                        <td data-label="Credits" className="is-num">{formatCredits(pay.credits)}</td>
+                        <td data-label="Status"><span className={`billing-status is-${pay.status}`}>{paymentStatusLabels[pay.status] || pay.status}</span></td>
+                        <td data-label="Refund">{pay.refundStatus === 'none' ? '—' : pay.refundStatus.replaceAll('_', ' ')}</td>
+                        <td data-label="Order ID" className="billing-mono">{pay.razorpayOrderId}</td>
+                        <td data-label="Date" className="billing-date">{dateTimeFmt.format(new Date(pay.createdAt))}</td>
                       </tr>
                     ))}
                   </tbody>

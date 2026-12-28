@@ -1,3 +1,4 @@
+import { MediaPreview } from './MediaPreview'
 import { AudioLines, Check, Copy, Film, Image, Link2, LoaderCircle, Maximize2, Plus, Sparkles, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -13,7 +14,7 @@ import { useStableVideoSrc } from './cloudinaryMedia'
 
 function StudioVideo({ videoUrl }) {
   const { videoRef, src, poster } = useStableVideoSrc(videoUrl)
-  return <video ref={videoRef} src={src} poster={poster} controls playsInline preload="metadata" />
+  return <MediaPreview video mediaRef={videoRef} src={src} poster={poster} controls />
 }
 
 const projectRoute = (project) => `/projects/${encodeURIComponent(project.id)}`
@@ -76,8 +77,8 @@ function TagTooltipPortal({ hovered }) {
     >
       {hovered.asset ? (
         <>
-          {hovered.asset.type === 'image' && <img src={hovered.asset.preview || hovered.asset.url} alt="" />}
-          {hovered.asset.type === 'video' && <video src={hovered.asset.preview || hovered.asset.url} muted playsInline preload="metadata" />}
+          {hovered.asset.type === 'image' && <MediaPreview src={hovered.asset.preview || hovered.asset.url} alt="" />}
+          {hovered.asset.type === 'video' && <MediaPreview video src={hovered.asset.preview || hovered.asset.url} muted />}
           {hovered.asset.type === 'audio' && <div className="independent-asset-preview-audio"><AudioLines size={28} aria-hidden="true" /></div>}
           <div>
             <strong>{hovered.asset.tag}</strong>
@@ -804,7 +805,7 @@ function IndependentVideoStudio() {
                 if (!event.currentTarget.contains(event.relatedTarget)) setAssetPreview(null)
               }}>
               <button type="button" className="independent-media-tag" onClick={() => insertTag(tag)} aria-label={`Insert ${tag}, ${name}`}>
-                {type === 'image' ? <img className="independent-preview" src={preview || url} alt="" /> : type === 'video' ? <video className="independent-preview" src={preview || url} muted preload="metadata" /> : <Icon size={15} aria-hidden="true" />}
+                {type === 'image' ? <MediaPreview thumbnail className="independent-preview" src={preview || url} alt={name} /> : type === 'video' ? <MediaPreview video thumbnail className="independent-preview" src={preview || url} muted /> : <Icon size={15} aria-hidden="true" />}
                 <strong>{tag}</strong>
               </button>
               {type === 'audio' && <button type="button" className="independent-audio-toggle"
@@ -817,12 +818,12 @@ function IndependentVideoStudio() {
         </ul>}
         {expandedAudio && (() => {
           const item = references.audio.find(({ url }) => url === expandedAudio)
-          return item && <audio className="independent-audio-player" controls preload="metadata" aria-label={item.name} src={item.preview || item.url} />
+          return item && <audio className="independent-audio-player" controls aria-label={item.name} src={item.preview || item.url} />
         })()}
         {assetPreview && createPortal(<div className="independent-asset-preview" aria-hidden="true"
           style={{ left: assetPreview.left, top: assetPreview.top, width: assetPreview.width }}>
-          {assetPreview.type === 'image' && <img src={assetPreview.url} alt="" />}
-          {assetPreview.type === 'video' && <video src={assetPreview.url} muted playsInline preload="metadata" />}
+          {assetPreview.type === 'image' && <MediaPreview src={assetPreview.url} alt="" />}
+          {assetPreview.type === 'video' && <MediaPreview video src={assetPreview.url} muted />}
           {assetPreview.type === 'audio' && <div className="independent-asset-preview-audio"><AudioLines size={28} /></div>}
           <div>
             <strong>{assetPreview.tag}</strong>
@@ -831,9 +832,9 @@ function IndependentVideoStudio() {
           </div>
         </div>, document.body)}
         {pendingPreview && <div className="independent-upload-preview" role="status">
-          {pendingPreview.type === 'image' && <img src={pendingPreview.preview} alt="" />}
-          {pendingPreview.type === 'video' && <video src={pendingPreview.preview} muted preload="metadata" />}
-          {pendingPreview.type === 'audio' && <audio controls preload="metadata" aria-label={pendingPreview.name} src={pendingPreview.preview} />}
+          {pendingPreview.type === 'image' && <MediaPreview src={pendingPreview.preview} alt="" />}
+          {pendingPreview.type === 'video' && <MediaPreview video src={pendingPreview.preview} muted />}
+          {pendingPreview.type === 'audio' && <audio controls aria-label={pendingPreview.name} src={pendingPreview.preview} />}
           <span>{pendingPreview.name}<small>Uploading...</small></span>
         </div>}
         <div className="video-reference-prompt">
@@ -844,7 +845,7 @@ function IndependentVideoStudio() {
                 type="button"
                 className="button button-outline compact independent-refine-trigger"
                 disabled={busy || Boolean(uploading) || data.canRefinePrompt === false}
-                title={data.canRefinePrompt === false ? 'Configure ArgoLink to refine prompts' : 'Refine and structure prompt'}
+                title={data.canRefinePrompt === false ? 'Prompt refinement is temporarily unavailable' : 'Refine and structure prompt'}
                 onClick={() => { setShowTags(false); setRefineOpen(true) }}
               >
                 <Sparkles size={13} aria-hidden="true" />
@@ -877,7 +878,7 @@ function IndependentVideoStudio() {
           </div>}
         </div>
         {exceedsLimits && <p className="form-error" role="alert">Remove the media references or choose a model that supports them.</p>}
-        {mode === 'video' && !data.canGenerate && <p className="independent-note">Configure ArgoLink to generate videos.</p>}
+        {mode === 'video' && !data.canGenerate && <p className="independent-note">Video generation is temporarily unavailable. Your draft is saved.</p>}
         {data.canRefinePrompt !== false && <p className="refine-description-hint" role="note">
         <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
       </p>}
@@ -928,9 +929,9 @@ function IndependentVideoStudio() {
         )}
         <button className="button button-primary independent-generate" disabled={mediaDisabled || exceedsLimits || !prompt.trim() || insufficientCredits || Boolean(estimate.error && !quote)}>
           <Sparkles size={17} aria-hidden="true" />
-          {busy
-            ? 'Submitting…'
-            : `${isImage ? 'Generate Image' : 'Generate Video'}${quote ? ` · ${formatCredits(quote.requiredCredits)} Credits` : estimate.loading ? ' · …' : ''}`}
+          <span>{busy ? 'Submitting...' : isImage ? 'Generate Image' : 'Generate Video'}</span>
+          {!busy && quote && <span>{formatCredits(quote.requiredCredits)} credits</span>}
+          {!busy && !quote && estimate.loading && <span>Checking price...</span>}
         </button>
       </div>
     </form>}
@@ -1015,7 +1016,6 @@ function RefinePromptModal({
   const [instructions, setInstructions] = useState('')
   const [autoTagLibrary, setAutoTagLibrary] = useState(true)
   const [refining, setRefining] = useState(false)
-  const [error, setError] = useState('')
   const instructionsRef = useRef(null)
 
   function insertTag(tag) {
@@ -1037,15 +1037,14 @@ function RefinePromptModal({
   async function submit(event) {
     event.preventDefault()
     if (!canRefine) {
-      setError('Configure ArgoLink on the backend to refine prompts.')
+      toast.error('Prompt refinement is temporarily unavailable. Try again later.')
       return
     }
     if (!prompt.trim() && !instructions.trim()) {
-      setError('Enter refinement instructions or add a draft prompt first.')
+      toast.error('Enter refinement instructions or add a draft prompt first.')
       return
     }
     setRefining(true)
-    setError('')
     try {
       const response = await api(user, `${route}/refine-prompt`, {
         method: 'POST',
@@ -1066,7 +1065,7 @@ function RefinePromptModal({
       })
       apply(response.prompt, response.addedAssets ?? [])
     } catch (failure) {
-      setError(failure.message)
+      toast.error('Could not refine prompt', { description: failure.message })
       setRefining(false)
     }
   }
@@ -1142,7 +1141,6 @@ function RefinePromptModal({
       {data.canRefinePrompt !== false && <p className="refine-description-hint" role="note">
         <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
       </p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <button type="button" className="button button-outline" disabled={refining} onClick={close}>Cancel</button>
         <button type="submit" className="button button-primary" disabled={refining || !canRefine || (!prompt.trim() && !instructions.trim())}>
@@ -1170,8 +1168,8 @@ function UploadAssetModal({ items, close, submit }) {
         {drafts.map((item, index) => (
           <li key={item.id}>
             <div className="upload-asset-thumb">
-              {item.type === 'image' && <img src={item.preview} alt="" />}
-              {item.type === 'video' && <video src={item.preview} muted preload="metadata" />}
+              {item.type === 'image' && <MediaPreview src={item.preview} alt="" />}
+              {item.type === 'video' && <MediaPreview video src={item.preview} muted />}
               {item.type === 'audio' && <AudioLines size={24} aria-hidden="true" />}
             </div>
             <div className="upload-asset-fields">
@@ -1244,12 +1242,12 @@ const StudioGallery = memo(function StudioGallery({ images, takes, models, error
         const active = !item.imageUrl && !item.videoUrl && ['queued', 'submitting', 'running'].includes(item.status)
         return <article key={item.id}>
           {item.imageUrl && <button type="button" className="studio-image" onClick={() => setDetail(item)} aria-label="View image">
-            <img src={item.imageUrl} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt="" />
+            <MediaPreview thumbnail src={item.imageUrl} loading="lazy" alt="Generated image" />
           </button>}
           {item.videoUrl && <StudioVideo videoUrl={item.videoUrl} />}
           {!item.imageUrl && !item.videoUrl && <div className={`studio-progress${item.error ? ' is-error' : ''}`} role="status">
             {active ? <LoaderCircle className="asset-spinner" size={22} aria-hidden="true" /> : <Film size={22} aria-hidden="true" />}
-            <span>{item.error || item.status}</span>
+            <span>{item.error || (item.status === 'completed' ? 'Preview unavailable' : item.status)}</span>
             {item.progress != null && item.status === 'running' && <progress max="100" value={item.progress} />}
           </div>}
           <div className="independent-take-detail">
@@ -1264,7 +1262,7 @@ const StudioGallery = memo(function StudioGallery({ images, takes, models, error
       })}
     </div> : <div className="independent-empty"><Film size={24} aria-hidden="true" /><p>{filter === 'All' ? 'Your generated media will appear here.' : 'No ' + filter.toLowerCase() + ' yet.'}</p></div>}
     {detail && <Modal title="Generation details" className="studio-detail" close={() => setDetail(null)}>
-      {detail.imageUrl && <img src={detail.imageUrl} decoding="async" referrerPolicy="no-referrer" alt="Generated image" />}
+      {detail.imageUrl && <MediaPreview src={detail.imageUrl} decoding="async" referrerPolicy="no-referrer" alt="Generated image" />}
       {detail.videoUrl && <StudioVideo videoUrl={detail.videoUrl} />}
       <div className="studio-detail-meta">
         <span>{detail.imageUrl ? 'Image' : [modelNames.get(detail.model) ?? detail.model, detail.duration + 's', detail.resolution].join(' \u00b7 ')}</span>

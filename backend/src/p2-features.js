@@ -140,7 +140,7 @@ export function computeProductionAnalytics({
 
   const completedTakes = takes.filter((t) => t.status === 'completed' && t.videoUrl)
   const acceptedTakes = completedTakes.filter((t) => Boolean(t.isSelected))
-  const acceptedSeconds = acceptedTakes.reduce((sum, t) => sum + (Number.isFinite(Number(t.duration)) ? Number(t.duration) : 0), 0)
+  const acceptedSeconds = acceptedTakes.reduce((sum, t) => sum + (t.mediaDurationMs > 0 ? t.mediaDurationMs / 1000 : Number(t.duration) || 0), 0)
   const totalConsumedCredits = takes.reduce((sum, t) => sum + (Number.isFinite(Number(t.consumedCredits)) ? Number(t.consumedCredits) : 0), 0)
   const totalEstimatedCredits = takes.reduce((sum, t) => sum + (Number.isFinite(Number(t.quotedCredits)) ? Number(t.quotedCredits) : 0), 0)
 

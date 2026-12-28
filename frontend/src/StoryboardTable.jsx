@@ -1,3 +1,5 @@
+import { TableScroll } from './TableScroll'
+import { MediaPreview } from './MediaPreview'
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ClipboardCheck, LoaderCircle, MessageSquare, Sparkles } from 'lucide-react'
 import { api } from './auth'
@@ -67,7 +69,7 @@ function ShotRow({ shot, number, assets, visibleColumns }) {
     </ul> : null,
     pictures: references.length ? <ul className="storyboard-asset-list">
       {references.map(({ id, name, imageUrl }) => <li key={id}>
-        {imageUrl ? <img src={imageUrl} alt={name} loading="lazy" width="100" height="56" /> : <span>{name} · No image</span>}
+        {imageUrl ? <MediaPreview src={imageUrl} alt={name} loading="lazy" width="100" height="56" /> : <span>{name} · No image</span>}
       </li>)}
     </ul> : null,
   }
@@ -78,7 +80,7 @@ function ShotRow({ shot, number, assets, visibleColumns }) {
         <span className="sb-shot-index">{String(number).padStart(2, '0')}</span>
       </th>
       {visibleColumns.slice(1).map(([key]) => (
-        <td key={key} className={`storyboard-cell-${key}`}>
+        <td key={key} data-label={visibleColumns === coreColumns ? ({ associatedAssets: 'Assets', camera: 'Camera', characterAction: 'Action' })[key] : undefined} className={`storyboard-cell-${key}`}>
           {cells[key] || '—'}
         </td>
       ))}
@@ -203,7 +205,7 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
       </div>
 
       {table ? (
-        <div className={`storyboard-scroll${viewMode === 'core' ? ' is-core-view' : ''}`} tabIndex={0} role="region" aria-label="Storyboard shots">
+        <TableScroll className={`storyboard-scroll${viewMode === 'core' ? ' is-core-view' : ''}`} label="Storyboard shots">
           <table className="storyboard-table">
             <thead>
               <tr>
@@ -218,7 +220,7 @@ export function StoryboardTable({ user, project, scriptId, scriptUpdatedAt, data
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       ) : (
         <p className="production-assets-empty">
           {project.canEdit ? 'The agent drafts a shot list from the selected script. Review it here and request changes in chat.' : 'A project editor can ask the agent to draft the storyboard table.'}

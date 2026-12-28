@@ -4,7 +4,7 @@ import { useOutletContext } from 'react-router-dom'
 import { api } from './auth'
 import { Feedback, useResource } from './Resource'
 import { ScriptManagement } from './ScriptManagement'
-import VideoProduction from './VideoProduction'
+const VideoProduction = lazy(() => import('./VideoProduction'))
 
 const AssetCenter = lazy(() => import('./AssetCenter'))
 const AssetVariants = lazy(() => import('./AssetVariants'))

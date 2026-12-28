@@ -12,8 +12,8 @@ import { assetExtractionCompleteEvent, assetExtractionFailedEvent, trackAssetExt
 export function ScriptManagement() {
   const { project, user } = useOutletContext()
   const route = `/projects/${encodeURIComponent(project.id)}/sections/script-management`
-  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':ScriptManagement:searchText', '')
-  const [query, setQuery] = useSessionDraft(user, project.id + ':ScriptManagement:query', '')
+  const [searchText, setSearchText] = useSessionDraft(user, project.id + ':ScriptManagement:searchText', '', true)
+  const [query, setQuery] = useSessionDraft(user, project.id + ':ScriptManagement:query', '', true)
   const [viewedId, setViewedId] = useSessionDraft(user, project.id + ':ScriptManagement:viewedId', null)
   const [selecting, setSelecting] = useState(false)
   const [checkedIds, setCheckedIds] = useState(() => new Set())
