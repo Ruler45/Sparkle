@@ -151,6 +151,11 @@ export function createReconciliationService({ billingStore, paymentService, razo
     const intervalMs = config.reconciliationIntervalSeconds * 1000
     timer = setInterval(() => {
       void runReconciliation({ triggerType: 'scheduled' }).catch((err) => {
+        const code = err?.code || err?.cause?.code || ''
+        if (['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'].includes(code)) {
+          console.warn('[billing] Reconciliation skipped (transient DB error):', code, err?.hostname || '')
+          return
+        }
         console.error('[billing] Reconciliation run failed:', err?.message || err)
       })
     }, intervalMs)

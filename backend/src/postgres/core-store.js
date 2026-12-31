@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { baseVideoModel } from '../video-panels.js'
 import { defaultImageModel } from '../asset-generation.js'
 import { defaultDirectorsHandbookId, defaultVisualHandbookId } from '../handbooks.js'
+import { isTransientPgError, pgRetryDelays } from './connection.js'
 
 const projectFields = `p.id, p.owner_id AS "ownerId", u.name AS "ownerName",
   p.title, p.description, p.format, p.status, p.type, p.base_video_model AS "baseVideoModel",
@@ -26,17 +27,32 @@ export function createPostgresCoreStore(pool) {
     return (await pool.query(sql, values)).rows[0] ?? null
   }
   async function transaction(work) {
-    const client = await pool.connect()
+    let client
+    for (let attempt = 0; ; attempt++) {
+      try {
+        client = await pool.connect()
+        await client.query('BEGIN')
+        break
+      } catch (error) {
+        if (client) {
+          client.release(isTransientPgError(error) ? true : undefined)
+          client = null
+        }
+        if (attempt >= pgRetryDelays.length || !isTransientPgError(error)) throw error
+        await new Promise((resolve) => setTimeout(resolve, pgRetryDelays[attempt]))
+      }
+    }
+    let discard = false
     try {
-      await client.query('BEGIN')
       const result = await work(client)
       await client.query('COMMIT')
       return result
     } catch (error) {
+      if (isTransientPgError(error)) discard = true
       await client.query('ROLLBACK').catch(() => {})
       throw error
     } finally {
-      client.release()
+      client.release(discard || undefined)
     }
   }
   return {

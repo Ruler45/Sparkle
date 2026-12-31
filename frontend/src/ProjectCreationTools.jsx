@@ -338,7 +338,7 @@ function IndependentVideoStudio() {
   const [references, setReferences] = useState(draft.references || { image: [], video: [], audio: [] })
   const [pendingPreview, setPendingPreview] = useState(null)
   const [uploading, setUploading] = useState('')
-  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [libraryCategory, setLibraryCategory] = useState(null)
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkType, setLinkType] = useState('image')
   const [linkUrl, setLinkUrl] = useState('')
@@ -440,9 +440,13 @@ function IndependentVideoStudio() {
   const quote = estimate.quote
   const insufficientCredits = Boolean(quote && !quote.canGenerate)
 
-  const closeLibrary = useCallback(() => setLibraryOpen(false), [])
+  function openLibrary(category) {
+    setLibraryCategory(category)
+    reloadLibrary()
+  }
+  const closeLibrary = useCallback(() => setLibraryCategory(null), [])
   const openUploadFromLibrary = useCallback(() => {
-    setLibraryOpen(false)
+    setLibraryCategory(null)
     fileInput.current?.click()
   }, [])
   const attachLibraryItems = useCallback((items) => {
@@ -553,7 +557,7 @@ function IndependentVideoStudio() {
     setPendingUploads(null)
     setError('')
     const failures = []
-    let uploaded = false
+    let uploaded = 0
     for (const [index, item] of items.entries()) {
       const name = item.name.trim() || item.file.name
       const description = item.description.trim()
@@ -573,14 +577,19 @@ function IndependentVideoStudio() {
           { type: item.type, url, name, description, createdAt: new Date().toISOString(), source: 'upload' },
           ...(current ?? []).filter((entry) => entry.url !== url),
         ])
-        uploaded = true
+        uploaded += 1
       } catch (failure) {
         URL.revokeObjectURL(item.preview)
         localPreviews.current.delete(item.preview)
         failures.push(`${name}: ${failure.message}`)
       }
     }
-    if (uploaded) library.reload()
+    if (uploaded) {
+      library.reload()
+      toast.success(`${uploaded} asset${uploaded === 1 ? '' : 's'} saved to the library`, {
+        action: { label: 'View uploads', onClick: () => openLibrary('upload') },
+      })
+    }
     setPendingPreview(null)
     setUploading('')
     setError(failures.join(' '))
@@ -747,10 +756,10 @@ function IndependentVideoStudio() {
       close={cancelPendingUploads}
       submit={confirmPendingUploads}
     />}
-    <StudioLibrary open={libraryOpen} library={library} project={project} references={references} mode={mode}
+    {libraryCategory && <StudioLibrary initialCategory={libraryCategory} library={library} project={project} references={references} mode={mode}
       modelName={model.name} limits={limits} canUpload={!mediaFull && !mediaDisabled && Boolean(acceptedForModel)}
       attach={attachLibraryItems} close={closeLibrary} upload={openUploadFromLibrary}
-      onUpdateMeta={project.canEdit ? updateAssetMeta : undefined} />
+      onUpdateMeta={project.canEdit ? updateAssetMeta : undefined} />}
     <div className="independent-split" ref={splitRef} style={{ '--studio-panel-width': panelWidth + 'px' }}>
     {project.canEdit && <form className="independent-composer" onSubmit={generate}>
       <div className="independent-composer-scroll" onScroll={() => setAssetPreview(null)}>
@@ -762,7 +771,7 @@ function IndependentVideoStudio() {
         <div className="independent-media-bar">
           <input hidden ref={fileInput} type="file" multiple accept={acceptedForModel || acceptedMedia} aria-label="Upload media"
             disabled={mediaDisabled || mediaFull || !acceptedForModel} onChange={uploadReferences} />
-          <button type="button" className="button button-outline compact" onClick={() => setLibraryOpen(true)} disabled={busy || Boolean(uploading)}>
+          <button type="button" className="button button-outline compact" onClick={() => openLibrary(isImage ? 'image' : 'all')} disabled={busy || Boolean(uploading)}>
             <Plus size={16} aria-hidden="true" /> <span aria-live="polite">{uploading || 'Add asset'}</span>
           </button>
           {supportsMedia && <button type="button" className="icon-button independent-link-toggle" aria-expanded={linkOpen}
@@ -1138,7 +1147,7 @@ function RefinePromptModal({
           </small>
         </span>
       </label>
-      {data.canRefinePrompt !== false && <p className="refine-description-hint" role="note">
+      {canRefine && <p className="refine-description-hint" role="note">
         <strong>Credit usage:</strong> Refining uses wallet credits metered on actual prompt/completion tokens (typically ~10–35 credits; failed requests cost 0 credits).
       </p>}
       <div className="form-actions">

@@ -1,5 +1,5 @@
 import { MediaPreview } from './MediaPreview'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { AudioLines, Film, FolderUp, Image, Images, LayoutGrid, LoaderCircle, Pencil, RefreshCw, Search, Sparkles, Upload } from 'lucide-react'
 import { Modal } from './Modal'
 import { Feedback } from './Resource'
@@ -34,8 +34,8 @@ function safeTime(value) {
   return Number.isNaN(parsed) ? 0 : parsed
 }
 
-export function StudioLibrary({ open, library, project, close, upload, canUpload, attach, references, limits, mode, modelName, onUpdateMeta }) {
-  const [category, setCategory] = useState(mode === 'image' ? 'image' : 'all')
+export function StudioLibrary({ initialCategory, library, project, close, upload, canUpload, attach, references, limits, mode, modelName, onUpdateMeta }) {
+  const [category, setCategory] = useState(initialCategory)
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('recent')
   const [selection, setSelection] = useState('')
@@ -47,22 +47,6 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
   const [editDescription, setEditDescription] = useState('')
   const [savingMeta, setSavingMeta] = useState(false)
   const [editError, setEditError] = useState('')
-  const wasOpen = useRef(false)
-
-  useEffect(() => {
-    const opening = open && !wasOpen.current
-    wasOpen.current = open
-    if (!open) {
-      setNotice('')
-      setEditingUrl('')
-      setEditError('')
-      return
-    }
-    if (!opening) return
-    setCategory(mode === 'image' ? 'image' : 'all')
-    setNotice('')
-    if (library.error && !library.data) library.reload()
-  }, [open, mode, library.error, library.data, library.reload])
 
   const attachedIndexByType = useMemo(() => ({
     image: new Map((references.image ?? []).map(({ url }, idx) => [url, idx + 1])),
@@ -80,7 +64,7 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
   const assetsByUrl = useMemo(() => new Map(assets.map((item) => [item.url, item])), [assets])
 
   const items = useMemo(() => {
-    if (!open || !assets.length) return []
+    if (!assets.length) return []
     const needle = search.trim().toLowerCase()
     return assets
       .filter((item) =>
@@ -94,17 +78,17 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
         const difference = safeTime(b.createdAt) - safeTime(a.createdAt)
         return sort === 'recent' ? difference : -difference
       })
-  }, [open, assets, category, search, sort])
+  }, [assets, category, search, sort])
 
   const selectedItems = useMemo(() => {
-    if (!open || !chosenOrder.length || !assets.length) return []
+    if (!chosenOrder.length || !assets.length) return []
     const ordered = []
     for (const url of chosenOrder) {
       const item = assetsByUrl.get(url)
       if (item && !attachedByType[item.type]?.has(item.url)) ordered.push(item)
     }
     return ordered
-  }, [open, assets.length, assetsByUrl, chosenOrder, attachedByType])
+  }, [assets.length, assetsByUrl, chosenOrder, attachedByType])
 
   const chosenTagNumbers = useMemo(() => {
     const typeCounts = {
@@ -128,19 +112,12 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
     return counts
   }, [selectedItems])
 
-  if (!open) return null
-
   const selected = items.find((item) => item.url === selection) ?? items[0]
   const invalid = selectedItems.some((item) => failedUrls.has(item.url))
   const overLimit = Object.keys(limits).some((type) =>
     (references[type]?.length ?? 0) + (selectedCounts[type] ?? 0) > limits[type],
   )
   const loading = !library.data && !library.error
-
-  function handleClose() {
-    setNotice('')
-    close()
-  }
 
   function toggle(item) {
     setSelection(item.url)
@@ -172,7 +149,7 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
   }
 
   return (
-    <Modal title="Add asset" close={handleClose} className="studio-library">
+    <Modal title="Add asset" close={close} className="studio-library">
       <div className="library-tools">
         <strong title={project.title}>{project.title}</strong>
         <label>
@@ -385,8 +362,6 @@ export function StudioLibrary({ open, library, project, close, upload, canUpload
               disabled={!selectedItems.length || invalid || overLimit}
               onClick={() => {
                 attach(selectedItems)
-                setChosenOrder([])
-                setNotice('')
                 close()
               }}
             >

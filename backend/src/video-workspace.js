@@ -504,25 +504,31 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     return script
   }
 
-  async function workspace({ id: projectId, baseVideoModel: projectModel, videoAspectRatio }, scriptId) {
+  function readGroupingMode(req) {
+    const raw = req?.query?.grouping ?? req?.body?.grouping
+    return raw === 'max-15s' ? 'max-15s' : 'default'
+  }
+
+  async function workspace({ id: projectId, baseVideoModel: projectModel, videoAspectRatio }, scriptId, groupingMode = 'default') {
     const script = await getScript(projectId, scriptId)
     const model = readModel(projectModel ?? baseVideoModel.id)
     const storyboard = await store.getStoryboard(projectId, scriptId)
+    const hasShots = Boolean(storyboard?.shots?.length)
+    const original = hasShots ? await store.listAssets(projectId) : []
+    const variants = hasShots ? await store.listAssetVariants(projectId) : []
+    const assets = [...new Map([...original, ...variants].map((asset) => [asset.id, asset])).values()]
+      .map(({ id, name, description, imageUrl, type, baseAssetId }) => ({ id, name, description, imageUrl, type, baseAssetId }))
     let panels
-    try { panels = groupVideoShots(storyboard, model) }
+    try { panels = groupVideoShots(storyboard, model, { groupingMode, assets }) }
     catch (error) {
       if (!(error instanceof RangeError)) throw error
       throw new VideoWorkspaceError(409, error.message)
     }
-    const original = panels.length ? await store.listAssets(projectId) : []
-    const variants = panels.length ? await store.listAssetVariants(projectId) : []
-    const assets = [...new Map([...original, ...variants].map((asset) => [asset.id, asset])).values()]
-      .map(({ id, name, description, imageUrl, type, baseAssetId }) => ({ id, name, description, imageUrl, type, baseAssetId }))
-    return { script, model, storyboard, panels, assets, aspectRatio: videoAspectRatio }
+    return { script, model, storyboard, panels, assets, aspectRatio: videoAspectRatio, groupingMode }
   }
 
-  async function panelContext(project, scriptId, panelId) {
-    const data = await workspace(project, scriptId)
+  async function panelContext(project, scriptId, panelId, groupingMode = 'default') {
+    const data = await workspace(project, scriptId, groupingMode)
     const panel = data.panels.find(({ id }) => id === panelId)
     if (!panel) throw new VideoWorkspaceError(409, 'This panel has changed in the storyboard. Reload the workspace.')
     const draft = await store.getVideoPanel(scriptId, data.model.id, panelId)
@@ -530,7 +536,8 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   }
 
   app.get(route, async (req, res) => {
-    const { script, model, storyboard, panels, assets, aspectRatio } = await workspace(req.project, req.params.scriptId)
+    const groupingMode = readGroupingMode(req)
+    const { script, model, storyboard, panels, assets, aspectRatio } = await workspace(req.project, req.params.scriptId, groupingMode)
     const saved = await store.listVideoPanels(script.id, model.id)
     const drafts = new Map(saved.map((draft) => [draft.id, draft]))
     const takes = await store.listVideoTakes(req.project.id, script.id)
@@ -538,7 +545,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
     const effective = resolveEffectiveOutputContract(req.project)
     const timelineSummary = validateShotTimeline(storyboard?.shots ?? [], effective)
     res.json({
-      model, renderModels: videoModels, assets, aspectRatio,
+      model, renderModels: videoModels, assets, aspectRatio, groupingMode,
       outputContract: {
         aspectRatio: effective.aspectRatio,
         videoModelId: effective.videoModelId,
@@ -582,7 +589,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
 
   const episodeEditRoute = '/api/projects/:projectId/production-agent/scripts/:scriptId/episode-edit'
   app.get(episodeEditRoute, async (req, res) => {
-    const { panels } = await workspace(req.project, req.params.scriptId)
+    const { panels } = await workspace(req.project, req.params.scriptId, readGroupingMode(req))
     const takes = await store.listVideoTakes(req.project.id, req.params.scriptId)
     const effective = resolveEffectiveOutputContract(req.project)
     const edit = store.getEpisodeEdit ? await store.getEpisodeEdit(req.project.id, req.params.scriptId) : null
@@ -592,7 +599,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
 
   app.put(episodeEditRoute, requireEditor, agentJson, async (req, res) => {
     if (!store.saveEpisodeEdit) throw new VideoWorkspaceError(501, 'Episode editing is unavailable.')
-    const { panels } = await workspace(req.project, req.params.scriptId)
+    const { panels } = await workspace(req.project, req.params.scriptId, readGroupingMode(req))
     const takes = await store.listVideoTakes(req.project.id, req.params.scriptId)
     const effective = resolveEffectiveOutputContract(req.project)
     const body = req.body ?? {}
@@ -617,7 +624,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   })
 
   app.post(`${episodeEditRoute}/export`, agentJson, async (req, res) => {
-    const { script, panels } = await workspace(req.project, req.params.scriptId)
+    const { script, panels } = await workspace(req.project, req.params.scriptId, readGroupingMode(req))
     const takes = await store.listVideoTakes(req.project.id, req.params.scriptId)
     const effective = resolveEffectiveOutputContract(req.project)
     const edit = store.getEpisodeEdit ? await store.getEpisodeEdit(req.project.id, req.params.scriptId) : null
@@ -674,7 +681,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
 
   app.put(`${route}/panels/:panelId`, requireEditor, agentJson, async (req, res) => {
     const body = req.body ?? {}
-    const { script, model, panel, draft, assets } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    const { script, model, panel, draft, assets } = await panelContext(req.project, req.params.scriptId, req.params.panelId, readGroupingMode(req))
     assertRevision(draft, body.revision)
     const assetIds = new Set([...assets.map(({ id }) => id), ...draft.addedAssetIds])
     const currentRemoved = draft.removedAssetIds ?? []
@@ -746,7 +753,8 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   async function preparePrompt(req, panelId, body) {
     if (!videoPromptPlanner) throw new VideoWorkspaceError(503, 'Configure ArgoLink on the backend to generate video prompts.')
     const instructions = readText(body.instructions ?? '', 'Refinement instructions', 4_000).trim()
-    const { script, model, panel, draft, references, signature, imageUrls, renderModel, renderSeconds, aspectRatio } = await panelContext(req.project, req.params.scriptId, panelId)
+    const groupingMode = readGroupingMode(req)
+    const { script, model, panel, draft, references, signature, imageUrls, renderModel, renderSeconds, aspectRatio } = await panelContext(req.project, req.params.scriptId, panelId, groupingMode)
     assertRevision(draft, body.revision)
     if (renderModel.maxImages !== null && imageUrls.length > renderModel.maxImages) throw new VideoWorkspaceError(409, `Select up to ${renderModel.maxImages} reference images for ${renderModel.name}.`)
     const context = { project: req.project, user: req.user, script, stage: 'video-workspace', panelId: panel.id }
@@ -782,7 +790,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
         previousPrompt: draft.prompt,
         instructions,
       })
-      const latest = await panelContext(current.project, script.id, panel.id)
+      const latest = await panelContext(current.project, script.id, panel.id, groupingMode)
       assertRevision(latest.draft, draft.revision)
       if (latest.signature !== signature) throw new VideoWorkspaceError(409, 'The references changed while generating the prompt. Try again.')
       assertImageNumbers(prompt, imageUrls.length)
@@ -830,7 +838,7 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
       const timeline = validateShotTimeline(storyboard?.shots ?? [], req.project)
       if (!timeline.valid) throw new VideoWorkspaceError(409, timeline.issues[0].message)
     }
-    const current = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    const current = await panelContext(req.project, req.params.scriptId, req.params.panelId, readGroupingMode(req))
     const { script, panel, draft, imageUrls, renderModel, renderSeconds, aspectRatio } = current
     assertRevision(draft, body.revision)
     const effective = resolveEffectiveOutputContract(req.project, {
@@ -939,14 +947,14 @@ export function registerVideoWorkspace(app, { store, requireEditor, agentJson, e
   app.patch(`${route}/panels/:panelId/takes/:takeId/select`, requireEditor, agentJson, async (req, res) => {
     const selected = req.body?.selected === undefined ? true : req.body.selected
     if (typeof selected !== 'boolean') throw new VideoWorkspaceError(400, 'Choose whether to include this take in the export.')
-    const { script, panel } = await panelContext(req.project, req.params.scriptId, req.params.panelId)
+    const { script, panel } = await panelContext(req.project, req.params.scriptId, req.params.panelId, readGroupingMode(req))
     const take = await store.selectVideoTake(req.project.id, script.id, panel.id, req.params.takeId, selected)
     if (!take) throw new VideoWorkspaceError(404, 'Completed take not found for this panel.')
     res.json({ take })
   })
 
   async function exportSelection(req) {
-    const { script, panels } = await workspace(req.project, req.params.scriptId)
+    const { script, panels } = await workspace(req.project, req.params.scriptId, readGroupingMode(req))
     const takes = await store.listVideoTakes(req.project.id, script.id)
     const ids = req.body?.takeIds
     if (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length)) {

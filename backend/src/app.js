@@ -25,6 +25,7 @@ import {
 } from './p2-features.js'
 import { canAccessProjectType, canEditProject, isIndependentOnlyUser, workspaceRoles, canAccessResearch } from './project-access.js'
 import { ProductionAgentError } from './production-agent.js'
+import { isTransientPgError } from './postgres/connection.js'
 import { readStoryboardShotTarget } from './storyboard-planner.js'
 import { registerVideoWorkspace, VideoWorkspaceError } from './video-workspace.js'
 import { registerProductionRunRoutes } from './production-run-routes.js'
@@ -1423,6 +1424,62 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     res.status(202).json({ job: await enqueueProductionJob(context, completeStoryboardBuild) })
   })
 
+  async function buildAssetStatus(projectId, scriptId) {
+    const [scriptAssets, variants] = await Promise.all([
+      typeof store.listScriptAssets === 'function' ? store.listScriptAssets(projectId, scriptId) : [],
+      typeof store.listProductionVariants === 'function' ? store.listProductionVariants(projectId, scriptId) : [],
+    ])
+    const baseAssets = scriptAssets.filter((asset) => !asset.baseAssetId)
+    const missingBases = baseAssets.filter((asset) => !asset.imageUrl)
+    const missingVariants = variants.filter((asset) => !asset.imageUrl)
+    const baseMap = new Map(baseAssets.map((asset) => [asset.id, asset]))
+    const missingBaseIds = [...new Set(missingVariants.map((asset) => asset.baseAssetId).filter((id) => id && !baseMap.has(id)))]
+    if (missingBaseIds.length && typeof store.getAsset === 'function') {
+      const fetchedBases = await Promise.all(missingBaseIds.map((id) => store.getAsset(projectId, id)))
+      fetchedBases.forEach((asset, index) => { if (asset) baseMap.set(missingBaseIds[index], asset) })
+    }
+    let generatingCount = 0
+    let blockedCount = 0
+    let readyCount = 0
+    const missingDerivativeList = missingVariants.map((asset) => {
+      const base = asset.baseAssetId ? baseMap.get(asset.baseAssetId) : null
+      const generating = activeAssetGenerations.has(asset.id)
+      const blocked = !base?.imageUrl
+      if (generating) generatingCount += 1
+      else if (blocked) blockedCount += 1
+      else readyCount += 1
+      return {
+        name: asset.name,
+        type: asset.type,
+        status: generating ? 'generating' : blocked ? 'blocked_missing_base_image' : 'ready_to_generate',
+        ...(blocked && base?.name ? { baseAssetName: base.name } : {}),
+      }
+    })
+    const baseGeneratingCount = missingBases.filter((asset) => activeAssetGenerations.has(asset.id)).length
+    return {
+      derivatives: {
+        total: variants.length,
+        withImage: variants.length - missingVariants.length,
+        missingImage: missingVariants.length,
+        generatingNow: generatingCount,
+        readyToGenerate: readyCount,
+        blockedByMissingBaseImage: blockedCount,
+        missingAssets: missingDerivativeList,
+      },
+      baseAssets: {
+        total: baseAssets.length,
+        withImage: baseAssets.length - missingBases.length,
+        missingImage: missingBases.length,
+        generatingNow: baseGeneratingCount,
+        missingAssets: missingBases.map((asset) => ({
+          name: asset.name,
+          type: asset.type,
+          status: activeAssetGenerations.has(asset.id) ? 'generating' : 'missing_image',
+        })),
+      },
+    }
+  }
+
   async function interpretProductionChat({ project, script, stage, storyboardActive, message }) {
     const history = await store.listProductionAgentMessages(project.id, script.id)
     const needsPlan = stage === 'director' || stage === 'storyboard-table'
@@ -1436,6 +1493,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     const currentStoryboard = stage === 'storyboard-table' ? await store.getStoryboardTable(project.id, script.id) : null
     const storyboardAssets = currentStoryboard ? await listStoryboardAssets(project.id, script.id) : []
     const storyboard = stage === 'storyboard' ? await store.getStoryboard(project.id, script.id) : null
+    const assetStatus = await buildAssetStatus(project.id, script.id)
     const needsHandbook = stage === 'director' || stage === 'storyboard-table'
     const rawDirectorHandbook = needsHandbook ? resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks) : undefined
     const agentResult = await productionAgent({
@@ -1444,6 +1502,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       plan: stage === 'director' ? existingPlan : existingPlan ? { content: existingPlan.content, locked: existingPlan.locked } : undefined,
       decisionLedger: stage === 'director' ? decisionLedger : undefined,
       directorsHandbook: rawDirectorHandbook ? sliceHandbookForStage(rawDirectorHandbook, stage, 'director') : undefined,
+      assetStatus,
       history: contextHistory.map(({ role, content }) => ({ role, content })),
       message,
       storyboardTable: stage === 'storyboard-table' ? {
@@ -1496,11 +1555,12 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           if (!storyboardPlanner) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to plan the storyboard table.')
           if (!script.content.trim()) throw new HttpError(409, 'Add script content before drafting a storyboard table.')
           const assets = currentStoryboard ? storyboardAssets : await listStoryboardAssets(project.id, scriptId)
+          const plan = existingPlan ?? await store.getCreativePlan(project.id, scriptId)
           const source = storyboardAssetContext(assets)
           const draft = await storyboardPlanner({
             script,
             pacing: pacingContext(script, project, previous),
-            plan: existingPlan,
+            plan,
             directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks),
             assets: source,
             previous,
@@ -1515,7 +1575,7 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
           }
           const latestAssets = await listStoryboardAssets(project.id, scriptId)
           const latestPlan = await store.getCreativePlan(project.id, scriptId)
-          if (JSON.stringify(storyboardAssetContext(latestAssets)) !== JSON.stringify(source) || latestPlan?.content !== existingPlan?.content) {
+          if (JSON.stringify(storyboardAssetContext(latestAssets)) !== JSON.stringify(source) || latestPlan?.content !== plan?.content) {
             throw new HttpError(409, 'The director’s manual or linked assets changed during storyboard planning. Try again.')
           }
           await readProductionAccess(project, user.id)
@@ -1559,22 +1619,24 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
       action = 'show_production_assets'
     }
     if (agentResult?.action === 'revise_creative_plan') {
+      const currentPlan = existingPlan ?? await store.getCreativePlan(project.id, scriptId)
       if (!project.canEdit) reply = 'You have view access to this project. Ask a project editor to revise the manual.'
-      else if (!existingPlan) reply = 'There is no director’s manual yet. Start Phase 1 to create one.'
-      else if (existingPlan.locked) reply = 'The director’s manual is locked and cannot be revised.'
+      else if (!currentPlan) reply = 'There is no director’s manual yet. Start Phase 1 to create one.'
+      else if (currentPlan.locked) reply = 'The director’s manual is locked and cannot be revised.'
       else {
         if (!creativePlanner) throw new HttpError(503, 'Set ARGOLINK_API_KEY on the backend to use the production agent.')
         const assets = await store.listScriptAssets(project.id, scriptId)
-        const generated = await creativePlanner({ script, pacing: pacingContext(script, project), assets, previous: existingPlan, decisions: agentResult.decisions, decisionLedger, directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks), history: [...contextHistory.map(({ role, content }) => ({ role, content })), { role: 'user', content: message }] })
+        const currentLedger = decisionLedger.length ? decisionLedger : await store.listCreativeDecisions(project.id, scriptId)
+        const generated = await creativePlanner({ script, pacing: pacingContext(script, project), assets, previous: currentPlan, decisions: agentResult.decisions, decisionLedger: currentLedger, directorsHandbook: resolveDirectorsHandbook(project, (await handbookCatalog()).directorsHandbooks), history: [...contextHistory.map(({ role, content }) => ({ role, content })), { role: 'user', content: message }] })
         await readProductionAccess(project, user.id)
         const latestScript = await store.getScript(project.id, scriptId)
         const latestPlan = await store.getCreativePlan(project.id, scriptId)
-        if (!latestScript || latestScript.updatedAt !== script.updatedAt || !latestPlan || latestPlan.revision !== existingPlan.revision || latestPlan.locked) throw new HttpError(409, 'The script or plan changed while the revision was prepared. Try again.')
+        if (!latestScript || latestScript.updatedAt !== script.updatedAt || !latestPlan || latestPlan.revision !== currentPlan.revision || latestPlan.locked) throw new HttpError(409, 'The script or plan changed while the revision was prepared. Try again.')
         for (const [id, item] of creativeProposals) {
           if (item.expiresAt < Date.now() || (item.userId === user.id && item.scriptId === scriptId && item.projectId === project.id)) creativeProposals.delete(id)
         }
         const id = randomUUID()
-        proposal = { id, decisions: agentResult.decisions, content: generated.content, audit: generated.audit, revision: existingPlan.revision }
+        proposal = { id, decisions: agentResult.decisions, content: generated.content, audit: generated.audit, revision: currentPlan.revision }
         creativeProposals.set(id, { ...proposal, projectId: project.id, scriptId, userId: user.id, scriptUpdatedAt: script.updatedAt, expiresAt: Date.now() + 30 * 60 * 1000 })
         reply = 'I prepared a proposed revision. Please review it and confirm before I update the director’s manual.'
         action = 'confirm_creative_revision'
@@ -2226,6 +2288,10 @@ export function createApp({ store, verifyIdToken, frontendOrigin, extractAssets,
     }
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' })
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request body is too large.' })
+    if (isTransientPgError(error)) {
+      console.error('Transient database error:', error?.code || error?.message || error)
+      return res.status(503).json({ error: 'Database connection temporarily unavailable. Please try again.', code: 'DB_UNAVAILABLE' })
+    }
     console.error(error)
     res.status(500).json({ error: 'Something went wrong. Please try again.' })
   })

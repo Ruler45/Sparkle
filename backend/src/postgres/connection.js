@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import pg from 'pg'
 
-function isTransientPgError(err) {
+export const pgRetryDelays = [250, 750, 1500, 3000]
+
+export function isTransientPgError(err) {
   const code = err?.code || err?.cause?.code || ''
   const msg = String(err?.message || '')
   if (['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'].includes(code)) return true
@@ -43,22 +45,21 @@ export async function createPostgresPool(env = process.env) {
     keepAlive: true,
     keepAliveInitialDelayMillis: 5_000,
     connectionTimeoutMillis: 30_000,
-    idleTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
     query_timeout: 45_000,
     statement_timeout: 45_000,
   })
   const rawQuery = pool.query.bind(pool)
   pool.query = async (sqlOrConfig, values) => {
     const sql = typeof sqlOrConfig === 'string' ? sqlOrConfig : sqlOrConfig?.text
-    const delays = [250, 750]
     for (let attempt = 0; ; attempt++) {
       try {
         return await rawQuery(sqlOrConfig, values)
       } catch (err) {
-        if (attempt >= delays.length || !isTransientPgError(err) || !isSafeRetryableSql(sql, err)) {
+        if (attempt >= pgRetryDelays.length || !isTransientPgError(err) || !isSafeRetryableSql(sql, err)) {
           throw err
         }
-        await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+        await new Promise((resolve) => setTimeout(resolve, pgRetryDelays[attempt]))
       }
     }
   }

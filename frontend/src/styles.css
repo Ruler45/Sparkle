@@ -563,6 +563,7 @@ h1, h2 { font-family: var(--heading); }
 }
 .variant-preview-trigger .preview-state { width: 64px; font-size: .63rem; }
 .storyboard-preview-assets .preview-state { width: 120px; flex: none; }
+.storyboard-shot-frame:has(.preview-state) .storyboard-shot-reference-label { display: none; }
 .preview-state button { font-size: .72rem; }
 @media (prefers-reduced-motion: reduce) {
   :is(img,video)[aria-busy="true"] { animation: none; }
@@ -1188,7 +1189,12 @@ body:has(.asset-studio-page, .sm-page, .po-page) { overflow: hidden; }
   border-bottom: 1px solid #20232c;
   overflow: hidden;
 }
+.ac-card-media .preview-state { height: 100%; padding-top: 32px; gap: 3px; }
+.asset-preview .preview-state + .ac-card-open,
+.ac-card:has(.asset-preview .preview-state) .ac-card-status.is-ready { display: none; }
 .ac-card-open {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -1204,7 +1210,7 @@ body:has(.asset-studio-page, .sm-page, .po-page) { overflow: hidden; }
   border: 0;
   border-radius: 0;
   background: #0d0e12;
-  color: #4f5462;
+  color: var(--muted);
 }
 .ac-card-media .asset-preview img { object-fit: cover; }
 .ac-card-media .asset-generation-loader { inset: 0; border-radius: 0; background: rgb(11 12 16 / 78%); backdrop-filter: blur(2px); font-size: .72rem; }

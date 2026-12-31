@@ -51,7 +51,7 @@ function clearLocalDraft(route, panelId) {
   } catch { /* Storage is optional. */ }
 }
 
-export function useVideoPanelEdits(user, route) {
+export function useVideoPanelEdits(user, route, groupingMode = 'default') {
   const [updates, setUpdates] = useState({})
   const [drafts, setDrafts] = useState({})
   const [refDrafts, setRefDrafts] = useState({})
@@ -102,7 +102,8 @@ export function useVideoPanelEdits(user, route) {
 
   const savePanel = useCallback(async (panel, values, options = {}) => {
     const body = { revision: currentRevision(panel), ...values }
-    const updated = await api(user, `${route}/panels/${panel.id}`, {
+    const query = groupingMode === 'max-15s' ? '?grouping=max-15s' : ''
+    const updated = await api(user, `${route}/panels/${panel.id}${query}`, {
       method: 'PUT',
       keepalive: options.keepalive ?? (typeof values.prompt === 'string' || values.addedAssetIds !== undefined || values.excludedAssetIds !== undefined || values.removedAssetIds !== undefined),
       body,
@@ -119,7 +120,7 @@ export function useVideoPanelEdits(user, route) {
     }
     if (mounted.current) setUpdates((current) => ({ ...current, [panel.id]: updated }))
     return updated
-  }, [user, route, currentRevision])
+  }, [user, route, groupingMode, currentRevision])
 
   const flushPanel = useCallback(async (id) => {
     const entry = pending.current.get(id)

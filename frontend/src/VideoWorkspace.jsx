@@ -819,13 +819,38 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   const [params, setParams] = useSearchParams()
   const projectRoute = `/projects/${encodeURIComponent(project.id)}`
   const route = scriptId ? `${projectRoute}/production-agent/scripts/${encodeURIComponent(scriptId)}/video-workspace` : null
-  const resource = useResource(user, route)
+  const groupingKey = scriptId ? `kronicle.video.grouping.${project.id}.${scriptId}` : null
+  const [groupingMode, setGroupingMode] = useState(() => {
+    if (!groupingKey) return 'default'
+    try { return localStorage.getItem(groupingKey) === 'max-15s' ? 'max-15s' : 'default' } catch { return 'default' }
+  })
+  useEffect(() => {
+    if (!groupingKey) return
+    try { setGroupingMode(localStorage.getItem(groupingKey) === 'max-15s' ? 'max-15s' : 'default') } catch { setGroupingMode('default') }
+  }, [groupingKey])
+  const groupingQuery = groupingMode === 'max-15s' ? '?grouping=max-15s' : ''
+  const resource = useResource(user, route ? `${route}${groupingQuery}` : null)
   const { data, reload } = resource
   const loadedPanel = data?.panels.find(({ id }) => id === params.get('panel')) ?? data?.panels[0]
   const {
     updates, drafts, refDrafts, editPrompt, editReferences,
     flushPanel, discardDraft, discardRefDraft, restoreDrafts, savePanel, currentRevision,
-  } = useVideoPanelEdits(user, route)
+  } = useVideoPanelEdits(user, route, groupingMode)
+
+  function changeGroupingMode(nextMode) {
+    const normalized = nextMode === 'max-15s' ? 'max-15s' : 'default'
+    setGroupingMode(normalized)
+    if (groupingKey) {
+      try { localStorage.setItem(groupingKey, normalized) } catch { /* Optional */ }
+    }
+    setChecked([])
+    setPlaylist(null)
+    setParams((current) => {
+      const next = new URLSearchParams(current)
+      next.delete('panel')
+      return next
+    }, { replace: true })
+  }
   const [takeUpdates, setTakeUpdates] = useState({})
   const [requests, setRequests] = useState({})
   const [pickerPanel, setPickerPanel] = useState(null)
@@ -999,7 +1024,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   }
 
   function startPrompt(instructions = '') {
-    return run('Could not queue video prompt', (revision) => api(user, `${panelRoute}/prompt`, { method: 'POST', body: { revision, instructions } }), ({ job }) => {
+    return run('Could not queue video prompt', (revision) => api(user, `${panelRoute}/prompt${groupingQuery}`, { method: 'POST', body: { revision, instructions } }), ({ job }) => {
       setRefinePanel(null)
       trackProductionJob(user.uid, project.id, job)
       toast.info('Video prompt queued', { description: `Panel ${panel.number} will update in the background.` })
@@ -1010,7 +1035,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
     if (!panelRoute || selectingTakeIds.has(takeId)) return
     setSelectingTakeIds((ids) => new Set(ids).add(takeId))
     try {
-      const { take } = await api(user, `${panelRoute}/takes/${encodeURIComponent(takeId)}/select`, {
+      const { take } = await api(user, `${panelRoute}/takes/${encodeURIComponent(takeId)}/select${groupingQuery}`, {
         method: 'PATCH', body: { selected },
       })
       setTakeUpdates((current) => ({ ...current, [take.id]: take }))
@@ -1029,7 +1054,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
   async function download(clips, stitched) {
     setStitching(true)
     try {
-      const blob = await api(user, `${route}/${stitched ? 'stitch' : 'download-takes'}`, {
+      const blob = await api(user, `${route}/${stitched ? 'stitch' : 'download-takes'}${groupingQuery}`, {
         method: 'POST', body: { takeIds: clips.map((clip) => clip.id) }, responseType: 'blob',
       })
       const url = URL.createObjectURL(blob)
@@ -1055,14 +1080,14 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
           await flushPanel(item.id)
           panels.push({ id: item.id, revision: currentRevision(item) })
         }
-        const { job } = await api(user, `${route}/batch-prompts`, { method: 'POST', body: { panels } })
+        const { job } = await api(user, `${route}/batch-prompts${groupingQuery}`, { method: 'POST', body: { panels } })
         trackProductionJob(user.uid, project.id, job)
         toast.success(`Queued prompts for ${items.length} panels`)
       } else {
         for (const item of items) {
           try {
             await flushPanel(item.id)
-            const { take } = await api(user, `${route}/panels/${item.id}/takes`, {
+            const { take } = await api(user, `${route}/panels/${item.id}/takes${groupingQuery}`, {
               method: 'POST',
               body: { revision: currentRevision(item), aspectRatio: data.aspectRatio },
             })
@@ -1083,7 +1108,7 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
 
   function startTake() {
     if (!canStartTake) return
-    return run('Could not queue video take', (revision) => api(user, `${panelRoute}/takes`, {
+    return run('Could not queue video take', (revision) => api(user, `${panelRoute}/takes${groupingQuery}`, {
       method: 'POST',
       body: {
         revision,
@@ -1236,6 +1261,19 @@ export function VideoWorkspace({ user, project, scriptId, scriptName, editingOnl
                 <span>{shortTime(panel.duration)}</span>
                 <span>Rev {data.tableRevision}</span>
                 <span className="vw-nle-base-lock" title="Project base video model"><LockKeyhole size={10} /> {data.model.name}</span>
+                <label className="vw-control-pill vw-model-pill" title="Shot grouping mode">
+                  <Clock size={11} aria-hidden="true" />
+                  <select
+                    value={groupingMode}
+                    disabled={promptBusy}
+                    aria-label="Panel grouping"
+                    onChange={(event) => changeGroupingMode(event.target.value)}
+                  >
+                    <option value="default">Default grouping</option>
+                    <option value="max-15s">Max 15s / panel</option>
+                  </select>
+                  <ChevronDown size={11} className="vw-select-chevron" aria-hidden="true" />
+                </label>
               </div>
             </div>
             <div className="vw-nle-head-actions">

@@ -20,6 +20,41 @@ test('video panels preserve order and split an overlong shot without exceeding t
   ])
 })
 
+test('groupVideoShots splits panels to respect model maxImages and supports max-15s grouping mode', () => {
+  const model = { id: 'happywan', minSeconds: 2, maxSeconds: 45, maxImages: 3 }
+  const assets = [1, 2, 3, 4, 5].map((n) => ({ id: `a${n}`, imageUrl: `https://example.test/a${n}.png` }))
+  const storyboard = {
+    scriptId: 'script',
+    shots: [
+      { id: 's1', shotNumber: 1, duration: 8, assetIds: ['a1', 'a2'] },
+      { id: 's2', shotNumber: 2, duration: 8, assetIds: ['a2', 'a3'] },
+      { id: 's3', shotNumber: 3, duration: 8, assetIds: ['a4'] },
+      { id: 's4', shotNumber: 4, duration: 8, assetIds: ['a5'] },
+    ],
+  }
+  const defaultPanels = groupVideoShots(storyboard, model, { groupingMode: 'default', assets })
+  assert.deepEqual(defaultPanels.map((p) => p.shots.map((s) => s.shotNumber)), [[1, 2], [3, 4]])
+  assert.deepEqual(defaultPanels.map((p) => p.duration), [16, 16])
+
+  const cappedPanels = groupVideoShots(storyboard, model, { groupingMode: 'max-15s', assets })
+  assert.deepEqual(cappedPanels.map((p) => p.shots.map((s) => s.shotNumber)), [[1], [2], [3], [4]])
+  assert.ok(cappedPanels.every((p) => p.duration <= 15))
+})
+
+test('groupVideoShots keeps a single shot intact when it alone exceeds maxImages', () => {
+  const model = { id: 'mini', minSeconds: 2, maxSeconds: 30, maxImages: 2 }
+  const storyboard = {
+    scriptId: 'script',
+    shots: [
+      { id: 's1', shotNumber: 1, duration: 5, assetIds: ['a1'] },
+      { id: 's2', shotNumber: 2, duration: 5, assetIds: ['a2', 'a3', 'a4'] },
+      { id: 's3', shotNumber: 3, duration: 5, assetIds: ['a5'] },
+    ],
+  }
+  const panels = groupVideoShots(storyboard, model)
+  assert.deepEqual(panels.map((p) => p.shots.map((s) => s.shotNumber)), [[1], [2], [3]])
+})
+
 test('Video Workspace saves references and prompts and switches the take model without changing panels', { timeout: 10_000 }, async (t) => {
   const store = openStore(':memory:')
   store.upsertUser('owner', 'owner@example.test', 'Owner')

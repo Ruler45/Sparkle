@@ -317,7 +317,7 @@ function PreflightArenaPanel({ user, project }) {
   const videoOpts = useResource(user, '/video-options')
   const scripts = scriptsRes.data ?? []
   const models = videoOpts.data?.models ?? []
-  const [scriptId, setScriptId] = useSessionDraft(user, project.id + ':preflight-script', '')
+  const [scriptId, setScriptId] = useSessionDraft(user, project.id + ':preflight-script', '', true)
   const activeScriptId = scripts.some(script => script.id === scriptId) ? scriptId : scripts[0]?.id || ''
   const preflight = useResource(
     user,
@@ -334,7 +334,7 @@ function PreflightArenaPanel({ user, project }) {
 
   const effectiveA = models.find(m => m.id === modelA)?.id || models[0]?.id || ''
   const effectiveB = models.find(m => m.id === modelB && m.id !== effectiveA)?.id || models.find(m => m.id === project.baseVideoModel && m.id !== effectiveA)?.id || models.find(m => m.id !== effectiveA)?.id || models[0]?.id || ''
-  const resolution = project.outputResolution || '480p'
+  const resolution = project.outputResolution || undefined
   const quoteScope = JSON.stringify([project.id, effectiveA, effectiveB, Number(duration), resolution, project.videoAspectRatio, project.outputAudioMode])
   const [quoting, setQuoting] = useState(false)
   useEffect(() => {

@@ -34,11 +34,12 @@ function getCardImageUrl(asset) {
   return getAssetImages(asset)[0]?.imageUrl ?? asset.imageUrl
 }
 
-function AssetImage({ asset }) {
+function AssetImage({ asset, onOpen }) {
   const imageUrl = getCardImageUrl(asset)
   return <div className="asset-preview">
-    {imageUrl ? <MediaPreview thumbnail src={imageUrl} alt={asset.name} loading="lazy" /> :
+    {imageUrl ? <MediaPreview src={imageUrl} alt={asset.name} loading="lazy" /> :
       <><ImageIcon size={29} aria-hidden="true" /><span>No image</span></>}
+    <button type="button" className="ac-card-open" onClick={onOpen} aria-label={'Open ' + asset.name} />
   </div>
 }
 
@@ -432,9 +433,7 @@ export default function AssetCenter() {
               return (
                 <li key={record.id} className={`ac-card${isSelected ? ' is-selected' : ''}`}>
                   <div className="ac-card-media">
-                    <button className="ac-card-open" type="button" onClick={() => openDialog({ type: project.canEdit ? 'edit' : 'details', asset: record })}>
-                      <AssetImage asset={record} key={record.imageUrl} />
-                    </button>
+                    <AssetImage asset={record} onOpen={() => openDialog({ type: project.canEdit ? 'edit' : 'details', asset: record })} />
                     {imageBusy && (
                       <span className="asset-generation-loader" role="status" aria-label={`Generating image for ${record.name}`}>
                         <LoaderCircle className="asset-spinner" size={20} />

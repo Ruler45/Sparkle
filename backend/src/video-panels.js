@@ -16,12 +16,38 @@ export const availableResolutions = (model, imageCount) => imageCount && model.r
 const unitsPerSecond = 1_000_000
 export const maxVideoPrompt = 12_000
 
-export function groupVideoShots(storyboard, model) {
+export function groupVideoShots(storyboard, model, options = {}) {
   if (!storyboard) return []
-  const maxUnits = model.maxSeconds * unitsPerSecond
+  const groupingMode = options.groupingMode === 'max-15s' ? 'max-15s' : 'default'
+  const effectiveMaxSeconds = groupingMode === 'max-15s' ? Math.min(model.maxSeconds, 15) : model.maxSeconds
+  const maxUnits = effectiveMaxSeconds * unitsPerSecond
+  const maxImages = model.maxImages === null || model.maxImages === undefined ? null : model.maxImages
+  const assetCatalog = Array.isArray(options.assets) ? new Map(options.assets.map((asset) => [asset.id, asset])) : null
+
+  function countReferences(assetIds) {
+    if (!assetCatalog) return assetIds.size
+    const urls = new Set()
+    for (const id of assetIds) {
+      const imageUrl = assetCatalog.get(id)?.imageUrl
+      if (!imageUrl) continue
+      try {
+        if (new URL(imageUrl).protocol === 'https:') urls.add(imageUrl)
+      } catch { /* This asset has no usable image reference. */ }
+    }
+    return urls.size
+  }
+
+  function exceedsImageLimit(currentIds, nextIds) {
+    if (maxImages === null || !nextIds?.length) return false
+    const combined = new Set(currentIds)
+    for (const id of nextIds) combined.add(id)
+    return countReferences(combined) > maxImages
+  }
+
   const panels = []
   let shots = []
   let total = 0
+  let currentAssetIds = new Set()
 
   function finishPanel() {
     if (!shots.length) return
@@ -32,10 +58,11 @@ export function groupVideoShots(storyboard, model) {
       duration: total / unitsPerSecond,
       renderSeconds: Math.max(model.minSeconds, Math.ceil(total / unitsPerSecond)),
       shots,
-      assetIds: [...new Set(shots.flatMap((shot) => shot.assetIds))],
+      assetIds: [...currentAssetIds],
     })
     shots = []
     total = 0
+    currentAssetIds = new Set()
   }
 
   for (const shot of storyboard.shots) {
@@ -43,11 +70,16 @@ export function groupVideoShots(storyboard, model) {
     if (!Number.isSafeInteger(duration) || duration / maxUnits > 250) {
       throw new RangeError(`Shot ${shot.shotNumber} is too long to group. Shorten it in the Storyboard Table.`)
     }
-    if (total + duration > maxUnits) finishPanel()
+    const shotAssetIds = Array.isArray(shot.assetIds) ? shot.assetIds : []
+    if (shots.length && (total + duration > maxUnits || exceedsImageLimit(currentAssetIds, shotAssetIds))) {
+      finishPanel()
+    }
     for (let offset = 0; offset < duration; offset += maxUnits) {
       const length = Math.min(maxUnits, duration - offset)
+      if (shots.length && total + length > maxUnits) finishPanel()
       shots.push({ ...shot, from: offset / unitsPerSecond, to: (offset + length) / unitsPerSecond, panelStart: total / unitsPerSecond, panelEnd: (total + length) / unitsPerSecond })
       total += length
+      for (const id of shotAssetIds) currentAssetIds.add(id)
       if (total === maxUnits) finishPanel()
     }
   }
